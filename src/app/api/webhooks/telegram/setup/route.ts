@@ -43,9 +43,12 @@ function verifyAdminAuth(req: NextRequest): boolean {
 
 export async function GET(req: NextRequest) {
   const clientIp = getClientIp(req);
-  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
+  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60, { failClosed: true });
   if (!rl.success) {
-    return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
+    return NextResponse.json(
+      { error: rl.backend === "fail_closed" ? "Distributed rate limiting unavailable." : "Rate limit exceeded." },
+      { status: rl.backend === "fail_closed" ? 503 : 429 }
+    );
   }
   if (!verifyAdminAuth(req)) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });
@@ -57,9 +60,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const clientIp = getClientIp(req);
-  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
+  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60, { failClosed: true });
   if (!rl.success) {
-    return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
+    return NextResponse.json(
+      { error: rl.backend === "fail_closed" ? "Distributed rate limiting unavailable." : "Rate limit exceeded." },
+      { status: rl.backend === "fail_closed" ? 503 : 429 }
+    );
   }
   if (!verifyAdminAuth(req)) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });
@@ -148,9 +154,12 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   const clientIp = getClientIp(req);
-  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
+  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60, { failClosed: true });
   if (!rl.success) {
-    return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
+    return NextResponse.json(
+      { error: rl.backend === "fail_closed" ? "Distributed rate limiting unavailable." : "Rate limit exceeded." },
+      { status: rl.backend === "fail_closed" ? 503 : 429 }
+    );
   }
   if (!verifyAdminAuth(req)) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });

@@ -76,6 +76,103 @@ export async function fetchWithNetworkRetry(
   throw lastErr;
 }
 
+export interface PaginatedTransactionsOptions {
+  type: "expense" | "income" | "all";
+  limit?: number;
+  cursor?: string | null;
+  month?: string | null;
+  category?: string | null;
+  search?: string | null;
+  accountId?: string | null;
+}
+
+export interface PaginatedTransactionsResult<T> {
+  ok: true;
+  data: T[];
+  nextCursor: string | null;
+  total?: number;
+}
+
+/**
+ * Fetches a single cursor-paginated page of transactions from `/api/v1/transactions`.
+ */
+export async function fetchTransactionsPage<T = Record<string, unknown>>(
+  options: PaginatedTransactionsOptions
+): Promise<PaginatedTransactionsResult<T> | { ok: false; error: string }> {
+  const qs = new URLSearchParams({
+    type: options.type,
+    limit: String(Math.min(100, Math.max(1, options.limit ?? 100))),
+  });
+  if (options.cursor) qs.set("cursor", options.cursor);
+  if (options.month) qs.set("month", options.month);
+  if (options.category && options.category !== "all") qs.set("category", options.category);
+  if (options.search?.trim()) qs.set("search", options.search.trim());
+  if (options.accountId) qs.set("account_id", options.accountId);
+
+  const res = await fetchWithNetworkRetry(`/api/v1/transactions?${qs.toString()}`);
+  const json = await readJsonSafe<{
+    success?: boolean;
+    data?: T[];
+    meta?: { nextCursor?: string | null; total?: number };
+  }>(res);
+
+  if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+    return {
+      ok: false,
+      error: extractApiErrorMessage(json, `Failed to load ${options.type} records.`),
+    };
+  }
+
+  return {
+    ok: true,
+    data: json.data,
+    nextCursor: json.meta?.nextCursor || null,
+    total: typeof json.meta?.total === "number" ? json.meta.total : undefined,
+  };
+}
+
+export interface PaginatedTransfersOptions {
+  limit?: number;
+  cursor?: string | null;
+  month?: string | null;
+  accountId?: string | null;
+}
+
+/**
+ * Fetches a single cursor-paginated page of transfers from `/api/v1/transfers`.
+ */
+export async function fetchTransfersPage<T = Record<string, unknown>>(
+  options?: PaginatedTransfersOptions
+): Promise<{ ok: true; data: T[]; nextCursor: string | null } | { ok: false; error: string }> {
+  const qs = new URLSearchParams({
+    limit: String(Math.min(200, Math.max(1, options?.limit ?? 100))),
+  });
+  if (options?.cursor) qs.set("cursor", options.cursor);
+  if (options?.month) qs.set("month", options.month);
+  if (options?.accountId) qs.set("account_id", options.accountId);
+
+  const res = await fetchWithNetworkRetry(`/api/v1/transfers?${qs.toString()}`);
+  const json = await readJsonSafe<{
+    success?: boolean;
+    data?: { transfers?: T[] };
+    meta?: { nextCursor?: string | null };
+  }>(res);
+
+  const rows = json?.data?.transfers;
+  if (!res.ok || !json?.success || !Array.isArray(rows)) {
+    return {
+      ok: false,
+      error: extractApiErrorMessage(json, "Failed to load transfer records."),
+    };
+  }
+
+  return {
+    ok: true,
+    data: rows,
+    nextCursor: json.meta?.nextCursor || null,
+  };
+}
+
 /**
  * Fetches all cursor-paginated transaction rows of a given type ("expense" | "income")
  * from the authenticated BFF `/api/v1/transactions` endpoint without row truncation.

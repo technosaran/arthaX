@@ -90,8 +90,14 @@ export async function POST(req: NextRequest) {
     return mediaTypeError;
   }
 
-  const rl = await rateLimit(`cache_set:${userId}`, 90, 60);
+  const rl = await rateLimit(`cache_set:${userId}`, 90, 60, { failClosed: true });
   if (!rl.success) {
+    if (rl.backend === "fail_closed") {
+      return NextResponse.json(
+        { error: "Distributed rate limiting is temporarily unavailable." },
+        { status: 503, headers: NO_CACHE_HEADERS }
+      );
+    }
     return NextResponse.json(
       { error: "Rate limit exceeded. Please try again shortly." },
       { status: 429, headers: NO_CACHE_HEADERS }
@@ -164,8 +170,19 @@ export async function DELETE(req: NextRequest) {
     return csrfError;
   }
 
-  const rl = await rateLimit(`cache_del:${userId}`, 60, 60);
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
+  }
+
+  const rl = await rateLimit(`cache_del:${userId}`, 60, 60, { failClosed: true });
   if (!rl.success) {
+    if (rl.backend === "fail_closed") {
+      return NextResponse.json(
+        { error: "Distributed rate limiting is temporarily unavailable." },
+        { status: 503, headers: NO_CACHE_HEADERS }
+      );
+    }
     return NextResponse.json(
       { error: "Rate limit exceeded. Please try again shortly." },
       { status: 429, headers: NO_CACHE_HEADERS }

@@ -821,6 +821,56 @@ export interface TaxGainHarvestingHoldingInput {
   current_nav?: number;
   equityAllocationPct?: number;
   equity_allocation_pct?: number;
+  classificationSource?: string;
+  classification_source?: string;
+  serverVerified?: boolean;
+  server_verified?: boolean;
+  isUserDeclared?: boolean;
+  is_user_declared?: boolean;
+  verifiedBy?: string;
+  verified_by?: string;
+  sourceReference?: string;
+  source_reference?: string;
+  amfiCode?: string;
+  amfi_code?: string;
+  classificationDate?: string;
+  classification_date?: string;
+}
+
+const UNTRUSTED_MF_VERIFIERS = new Set(["user", "client", "self", "manual", "browser"]);
+const PLACEHOLDER_MF_REFS = new Set(["", "unknown", "n/a", "na", "none", "null", "undefined", "-", "0", "000000"]);
+const AMFI_CODE_REGEX = /^\d{5,7}$/;
+
+function isVerifiedHarvestingMfProvenance(h: TaxGainHarvestingHoldingInput, refTimeMs: number): boolean {
+  const verifiedBy = String(h.verifiedBy ?? h.verified_by ?? "").trim().toLowerCase();
+  if (
+    h.serverVerified === false ||
+    h.server_verified === false ||
+    h.isUserDeclared === true ||
+    h.is_user_declared === true ||
+    (verifiedBy && UNTRUSTED_MF_VERIFIERS.has(verifiedBy))
+  ) {
+    return false;
+  }
+  const rawSource = String(h.classificationSource ?? h.classification_source ?? "").trim().toUpperCase();
+  if (rawSource !== "AMFI_VERIFIED" && rawSource !== "RTA_VERIFIED") {
+    return false;
+  }
+  const srcRef = String(
+    h.sourceReference ?? h.source_reference ?? (rawSource === "AMFI_VERIFIED" ? (h.amfiCode ?? h.amfi_code ?? "") : "")
+  ).trim();
+  if (PLACEHOLDER_MF_REFS.has(srcRef.toLowerCase())) {
+    return false;
+  }
+  if (rawSource === "AMFI_VERIFIED" && !AMFI_CODE_REGEX.test(srcRef)) {
+    return false;
+  }
+  const clsDateStr = h.classificationDate ?? h.classification_date;
+  if (!clsDateStr) return false;
+  const clsTimeMs = Date.parse(`${String(clsDateStr).slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(clsTimeMs) || !Number.isFinite(refTimeMs)) return false;
+  const ageDays = Math.floor((refTimeMs - clsTimeMs) / 86_400_000);
+  return ageDays >= -1 && ageDays <= 365;
 }
 
 export interface TaxGainHarvestingOpportunity {
@@ -887,6 +937,18 @@ export function analyzeTaxGainHarvesting(input: {
     if (asset === "hybrid_mf") {
       const eqPct = h.equityAllocationPct ?? h.equity_allocation_pct;
       if (eqPct === undefined || eqPct < 65) continue;
+    }
+    const hasProvenanceMetadata =
+      h.classificationSource !== undefined ||
+      h.classification_source !== undefined ||
+      h.serverVerified !== undefined ||
+      h.server_verified !== undefined ||
+      h.isUserDeclared !== undefined ||
+      h.is_user_declared !== undefined ||
+      h.verifiedBy !== undefined ||
+      h.verified_by !== undefined;
+    if (["equity_mf", "equity_etf", "hybrid_mf"].includes(asset) && hasProvenanceMetadata) {
+      if (!isVerifiedHarvestingMfProvenance(h, refTime)) continue;
     }
 
     let holdingDays = h.holdingDays ?? h.holding_days;

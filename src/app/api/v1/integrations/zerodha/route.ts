@@ -139,6 +139,7 @@ export async function POST(req: NextRequest) {
   if (csrfError) {
     return csrfError;
   }
+
   const { errorResponse: mediaTypeError } = validateMutationContentType(req);
   if (mediaTypeError) {
     return mediaTypeError;
@@ -178,7 +179,7 @@ export async function POST(req: NextRequest) {
       if (!loginRes.success || !loginRes.accessToken) {
         return apiError(loginRes.error || "Zerodha session renewal failed.", "BAD_REQUEST", 400, undefined, req);
       }
-      await supabaseAdmin
+      const { error: renewErr } = await supabaseAdmin
         .from("zerodha_integrations")
         .update({
           access_token: encryptSensitiveData(loginRes.accessToken, "broker-credentials"),
@@ -190,6 +191,11 @@ export async function POST(req: NextRequest) {
           updated_at: new Date().toISOString(),
         })
         .eq("user_id", userId);
+
+      if (renewErr) {
+        logger.error("Failed persisting renewed Zerodha session", "ZerodhaAPI", renewErr, { userId });
+        return apiError("Failed to persist renewed Zerodha session.", "DATABASE_ERROR", 500, undefined, req);
+      }
 
       const runSync = async () => {
         try {
@@ -312,6 +318,11 @@ export async function DELETE(req: NextRequest) {
   const csrfError = verifyMutationCsrfOrigin(req, userId);
   if (csrfError) {
     return csrfError;
+  }
+
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
   }
 
   const rl = await rateLimit(`api_zerodha_delete:${userId}`, 20, 60, { failClosed: true });

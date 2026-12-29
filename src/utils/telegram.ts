@@ -1,6 +1,20 @@
+import crypto from "crypto";
 import { formatINRFlex } from "@/utils/money";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
+
+export const TELEGRAM_LINK_TOKEN_TTL_SECONDS = 15 * 60;
+
+/**
+ * Computes a deterministic SHA-256 hex digest of a normalized Telegram link token
+ * so plaintext pairing tokens are never stored at rest in PostgreSQL.
+ */
+export function hashTelegramLinkToken(token: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(String(token || "").trim().toUpperCase().replace(/_/g, "-"))
+    .digest("hex");
+}
 
 export interface SendTelegramMessageOptions {
   chatId: string | number;

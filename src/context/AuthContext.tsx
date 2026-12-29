@@ -13,7 +13,6 @@ interface UserProfile {
   theme: string;
   telegram_chat_id?: string | null;
   telegram_username?: string | null;
-  telegram_link_token?: string | null;
 }
 
 interface AuthContextType {
@@ -73,8 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           prev.name === next.name &&
           prev.theme === next.theme &&
           prev.telegram_chat_id === next.telegram_chat_id &&
-          prev.telegram_username === next.telegram_username &&
-          prev.telegram_link_token === next.telegram_link_token
+          prev.telegram_username === next.telegram_username
         ) {
           return prev;
         }
@@ -96,7 +94,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const supabase = createClient();
         const { data, error } = await supabase
           .from("user_settings")
-          .select("name, theme, telegram_chat_id, telegram_username, telegram_link_token")
+          .select("name, theme, telegram_chat_id, telegram_username")
           .eq("id", userId)
           .maybeSingle();
 
@@ -113,36 +111,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             theme: rawTheme,
             telegram_chat_id: data.telegram_chat_id || null,
             telegram_username: data.telegram_username || null,
-            telegram_link_token: data.telegram_link_token || null,
           };
-          updateProfileSafely(newProf);
-          profileFetchedForRef.current = userId;
-          try {
-            const { telegram_link_token: _omitToken, ...cacheSafeProf } = newProf;
-            window.localStorage.setItem(`arthax_cached_profile_${userId}`, JSON.stringify(cacheSafeProf));
-          } catch {}
-
-          // Auto-heal: If database had placeholder 'User' and we have an authentic name, persist it
-          if (isPlaceholder && defaultName && defaultName.toLowerCase() !== "user") {
-            supabase.from("user_settings").update({ name: defaultName }).eq("id", userId).then(() => {});
-          }
-          if (data.theme === "ultra") {
-            supabase.from("user_settings").update({ theme: "dark" }).eq("id", userId).then(() => {});
-          }
-        } else if (!error) {
-          // Fallback upsert if profile record was not created
-          const nameToSet = defaultName || "User";
-          await supabase.from("user_settings").upsert({
-            id: userId,
-            name: nameToSet,
-            theme: "dark",
-          });
-          const newProf = { name: nameToSet, theme: "dark" };
           updateProfileSafely(newProf);
           profileFetchedForRef.current = userId;
           try {
             window.localStorage.setItem(`arthax_cached_profile_${userId}`, JSON.stringify(newProf));
           } catch {}
+
+          // Auto-heal: If database had placeholder 'User' and we have an authentic name, persist it
+          if (isPlaceholder && defaultName && defaultName.toLowerCase() !== "user") {
+            void supabase
+              .from("user_settings")
+              .update({ name: defaultName })
+              .eq("id", userId)
+              .then(({ error: nameUpdateErr }) => {
+                if (nameUpdateErr) {
+                  console.warn("[AuthContext] Failed auto-healing profile name:", nameUpdateErr.message);
+                }
+              });
+          }
+          if (data.theme === "ultra") {
+            void supabase
+              .from("user_settings")
+              .update({ theme: "dark" })
+              .eq("id", userId)
+              .then(({ error: themeUpdateErr }) => {
+                if (themeUpdateErr) {
+                  console.warn("[AuthContext] Failed normalizing legacy theme:", themeUpdateErr.message);
+                }
+              });
+          }
+        } else if (!error) {
+          // Fallback upsert if profile record was not created
+          const nameToSet = defaultName || "User";
+          const { error: upsertErr } = await supabase.from("user_settings").upsert({
+            id: userId,
+            name: nameToSet,
+            theme: "dark",
+          });
+          if (upsertErr) {
+            console.warn("[AuthContext] Fallback user_settings upsert failed:", upsertErr.message);
+          } else {
+            const newProf = { name: nameToSet, theme: "dark" };
+            updateProfileSafely(newProf);
+            profileFetchedForRef.current = userId;
+            try {
+              window.localStorage.setItem(`arthax_cached_profile_${userId}`, JSON.stringify(newProf));
+            } catch {}
+          }
         } else {
           // Fallback in case of temporary query error so profile is never blank
           if (defaultName) {
@@ -253,7 +269,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             theme?: string | null;
             telegram_chat_id?: string | null;
             telegram_username?: string | null;
-            telegram_link_token?: string | null;
           } | null;
         }) => {
           if (payload.new) {
@@ -264,12 +279,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 theme: incoming.theme === "light" ? "light" : "dark",
                 telegram_chat_id: incoming.telegram_chat_id !== undefined ? incoming.telegram_chat_id : (prev?.telegram_chat_id ?? null),
                 telegram_username: incoming.telegram_username !== undefined ? incoming.telegram_username : (prev?.telegram_username ?? null),
-                telegram_link_token: incoming.telegram_link_token !== undefined ? incoming.telegram_link_token : (prev?.telegram_link_token ?? null),
               };
               try {
                 if (user.id) {
-                  const { telegram_link_token: _omitToken, ...cacheSafeUpdated } = updated;
-                  window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(cacheSafeUpdated));
+                  window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(updated));
                 }
               } catch {}
               return updated;
@@ -318,12 +331,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           theme: updates.theme !== undefined ? updates.theme : (prev?.theme || "dark"),
           ...(updates.telegram_chat_id !== undefined ? { telegram_chat_id: updates.telegram_chat_id } : {}),
           ...(updates.telegram_username !== undefined ? { telegram_username: updates.telegram_username } : {}),
-          ...(updates.telegram_link_token !== undefined ? { telegram_link_token: updates.telegram_link_token } : {}),
         };
         try {
           if (user) {
-            const { telegram_link_token: _omitToken, ...cacheSafeMerged } = merged;
-            window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(cacheSafeMerged));
+            window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(merged));
           }
         } catch {}
         return merged;

@@ -103,6 +103,9 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
     // 2. Authentication Resolution
     let user = null;
     let userId = null;
+    let authTime: number | undefined;
+    let sessionId: string | undefined;
+    let aal: string | undefined;
 
     if (authMode === "cron") {
       const isCron = verifyAdminOrCron(req, null, "cron");
@@ -116,6 +119,9 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       const authRes = await getAuthenticatedUser(req);
       user = authRes.user;
       userId = authRes.userId;
+      authTime = authRes.authTime;
+      sessionId = authRes.sessionId;
+      aal = authRes.aal;
 
       if (authMode === "required" && (!user || !userId)) {
         logger.warn(`Unauthorized request on ${pathname}`, "SecurityGuard", {
@@ -316,6 +322,9 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       requestId,
       user,
       userId,
+      authTime,
+      sessionId,
+      aal,
       body,
       params,
       query: searchParams,

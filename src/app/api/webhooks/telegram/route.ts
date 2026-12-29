@@ -32,6 +32,7 @@ import {
   getUnlinkedInlineKeyboard,
   extractTelegramLinkCandidate,
   normalizeLinkTokenCandidates,
+  hashTelegramLinkToken,
   formatCurrencyINR,
   getTelegramFileBuffer,
   getAmbiguousExpenseKeyboard,
@@ -209,7 +210,7 @@ export async function POST(req: NextRequest) {
     const webAppUrl = getBaseUrl();
 
     // Deduplicate updates to prevent double processing (fail closed with 503 if Redis is unavailable)
-    if (update.update_id) {
+    if (update.update_id !== undefined && update.update_id !== null) {
       const updateKey = `tg_update:${update.update_id}`;
       const hasStrict = Object.prototype.hasOwnProperty.call(rateLimitMod, "checkAndSetIdempotencyStrict");
       const strictIdempFn = hasStrict
@@ -296,8 +297,11 @@ export async function POST(req: NextRequest) {
     const linkCandidate = (!userId || isExplicitLinkCmd) ? extractTelegramLinkCandidate(rawText) : null;
 
     if (linkCandidate) {
-      const linkRl = await rateLimit(`tg_link_attempt:${chatIdStr}`, 8, 300);
+      const linkRl = await rateLimit(`tg_link_attempt:${chatIdStr}`, 8, 300, { failClosed: true });
       if (!linkRl.success) {
+        if (linkRl.backend === "fail_closed") {
+          return NextResponse.json({ status: "rate_limit_unavailable" }, { status: 503 });
+        }
         await sendTelegramMessage({
           chatId,
           text: "⚠️ <b>Too Many Link Attempts</b>\n\nPlease wait 5 minutes before trying another pairing code.",
@@ -308,45 +312,89 @@ export async function POST(req: NextRequest) {
 
       let matchedUserId: string | null = null;
       let matchedUserName: string = "User";
+      let matchedTokenHash: string | null = null;
+      let tokenExpired = false;
 
       const tokenCandidates = normalizeLinkTokenCandidates(linkCandidate);
+      const tokenHashes = Array.from(new Set(tokenCandidates.map((c) => hashTelegramLinkToken(c))));
+      const nowIso = new Date().toISOString();
 
-      // Match strictly by secure Link Token in user_settings (Prevents Account Takeover)
-      const { data: targetUser } = await supabaseAdmin
+      // Match strictly by hashed, unexpired Link Token in user_settings (Prevents Account Takeover)
+      const { data: targetUser, error: lookupErr } = await supabaseAdmin
         .from("user_settings")
-        .select("id, name, telegram_link_token")
-        .in("telegram_link_token", tokenCandidates)
+        .select("id, name, telegram_link_token_hash, telegram_link_token_expires_at")
+        .in("telegram_link_token_hash", tokenHashes)
         .limit(1)
         .maybeSingle();
 
-      if (targetUser?.id) {
-        matchedUserId = targetUser.id;
-        matchedUserName = targetUser.name || "User";
+      if (lookupErr) {
+        logger.error("Telegram link token lookup failed", "TelegramBot", lookupErr, { chatId: chatIdStr });
+        return NextResponse.json({ success: false, error: "Temporary error verifying link code." }, { status: 500 });
       }
 
-      if (matchedUserId) {
+      if (targetUser?.id && targetUser.telegram_link_token_hash) {
+        const expMs = targetUser.telegram_link_token_expires_at
+          ? Date.parse(targetUser.telegram_link_token_expires_at)
+          : NaN;
+        if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+          tokenExpired = true;
+        } else {
+          matchedUserId = targetUser.id;
+          matchedUserName = targetUser.name || "User";
+          matchedTokenHash = targetUser.telegram_link_token_hash;
+        }
+      }
+
+      if (matchedUserId && matchedTokenHash) {
         // Clear any stale chat binding before linking this chatId to the new user
-        await supabaseAdmin
+        const { error: clearUsErr } = await supabaseAdmin
           .from("user_settings")
           .update({ telegram_chat_id: null, telegram_username: null })
           .eq("telegram_chat_id", chatIdStr)
           .neq("id", matchedUserId);
-        await supabaseAdmin
+        const { error: clearFmErr } = await supabaseAdmin
           .from("family_members")
           .update({ telegram_chat_id: null, telegram_username: null })
           .eq("telegram_chat_id", chatIdStr);
 
-        // Bind Telegram Chat ID to the matching user
-        await supabaseAdmin
+        if (clearUsErr || clearFmErr) {
+          logger.error("Failed clearing prior Telegram chat binding", "TelegramBot", clearUsErr || clearFmErr, {
+            matchedUserId,
+          });
+          return NextResponse.json({ success: false, error: "Failed to prepare Telegram link" }, { status: 500 });
+        }
+
+        // Atomically consume the one-time token (must still match hash and be unexpired)
+        const { data: boundRows, error: bindErr } = await supabaseAdmin
           .from("user_settings")
           .update({
             telegram_chat_id: chatIdStr,
             telegram_username: senderUsername || null,
-            telegram_linked_at: new Date().toISOString(),
-            telegram_link_token: null, // Consume one-time token
-            updated_at: new Date().toISOString(),
+            telegram_linked_at: nowIso,
+            telegram_link_token: null,
+            telegram_link_token_hash: null,
+            telegram_link_token_expires_at: null,
+            updated_at: nowIso,
           })
-          .eq("id", matchedUserId);
+          .eq("id", matchedUserId)
+          .eq("telegram_link_token_hash", matchedTokenHash)
+          .gt("telegram_link_token_expires_at", nowIso)
+          .select("id");
+
+        if (bindErr) {
+          logger.error("Failed binding Telegram chat to user_settings", "TelegramBot", bindErr, { matchedUserId });
+          return NextResponse.json({ success: false, error: "Failed to complete Telegram link" }, { status: 500 });
+        }
+        if (!boundRows || boundRows.length === 0) {
+          await sendTelegramMessage({
+            chatId,
+            text:
+              `⏳ <b>Link Code Expired or Already Used</b>\n\n` +
+              `Generate a fresh pairing code in <b>arthaX &gt; Settings &gt; Integrations &gt; Telegram</b>.`,
+            replyMarkup: getUnlinkedInlineKeyboard(webAppUrl),
+          });
+          return NextResponse.json({ success: false, error: "Expired or already consumed link code" }, { status: 409 });
+        }
 
         try {
           await invalidateCachedData([
@@ -380,13 +428,14 @@ export async function POST(req: NextRequest) {
       } else if (linkCandidate) {
         await sendTelegramMessage({
           chatId,
-          text:
-            `❌ <b>Invalid Link Code</b>\n\n` +
-            `We couldn't find an arthaX account matching <code>${escapeTelegramHtml(linkCandidate)}</code>.\n\n` +
-            `Open <b>arthaX &gt; Settings &gt; Integrations &gt; Telegram</b> to view your 6-character code or click the one-click connect button.`,
+          text: tokenExpired
+            ? `⏳ <b>Link Code Expired</b>\n\nThis pairing code has expired (codes are valid for 15 minutes).\n\nOpen <b>arthaX &gt; Settings &gt; Integrations &gt; Telegram</b> to generate a new code.`
+            : `❌ <b>Invalid Link Code</b>\n\n` +
+              `We couldn't find an arthaX account matching <code>${escapeTelegramHtml(linkCandidate)}</code>.\n\n` +
+              `Open <b>arthaX &gt; Settings &gt; Integrations &gt; Telegram</b> to generate a pairing code.`,
           replyMarkup: getUnlinkedInlineKeyboard(webAppUrl),
         });
-        return NextResponse.json({ success: false, error: "Invalid link code" });
+        return NextResponse.json({ success: false, error: tokenExpired ? "Expired link code" : "Invalid link code" });
       }
     }
 
@@ -484,6 +533,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (isCallback && rawText.startsWith("undo:")) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can undo or delete workspace transactions.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const parts = rawText.split(":");
       const undoType = parts[1]; // "expense" | "income"
       const targetId = parts[2];
@@ -586,6 +642,13 @@ export async function POST(req: NextRequest) {
             const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
 
             if (aiMediaParsed.intent === "income" && (aiMediaParsed.amount || 0) > 0) {
+              if (isFamilyMemberChat) {
+                await sendTelegramMessage({
+                  chatId,
+                  text: "🔒 Only the primary account owner can record workspace income.",
+                });
+                return NextResponse.json({ status: "forbidden_family_scope" });
+              }
               // Photo of Payment Received / Salary Slip / Credit Screenshot
               const targetAccount = matchAccount(aiMediaParsed.accountQuery, userAccounts);
               const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_income_atomic", {
@@ -621,6 +684,13 @@ export async function POST(req: NextRequest) {
             } else if ((aiMediaParsed.amount || 0) > 0) {
               // Photo of Receipt / Bill / Debit Screenshot
               const targetAccount = matchAccount(aiMediaParsed.accountQuery, userAccounts);
+              if (isFamilyMemberChat && targetAccount) {
+                await sendTelegramMessage({
+                  chatId,
+                  text: "🔒 Only the primary account owner can record expenses against owner bank accounts.",
+                });
+                return NextResponse.json({ status: "forbidden_family_scope" });
+              }
               const amt = aiMediaParsed.amount!;
               const rawPhotoTitle = aiMediaParsed.title || "Receipt Scan";
               const rawPhotoCategory = aiMediaParsed.category || "Other & Contingency";
@@ -817,6 +887,13 @@ export async function POST(req: NextRequest) {
       /^(?:portfolio|net worth|my net worth|total assets|wealth summary)$/i.test(rawText.trim());
 
     if (isPortfolioQuery) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view full workspace portfolio summaries.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       return handleTelegramPortfolioQuery({ userId, chatId, userName, voicePrefix, webAppUrl });
     }
 
@@ -829,6 +906,13 @@ export async function POST(req: NextRequest) {
       /^(?:stocks|my stocks|stock holdings|shares|stock portfolio)$/i.test(rawText.trim());
 
     if (isStocksQuery) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view owner stock holdings.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       return handleTelegramStocksQuery({ userId, chatId, voicePrefix, webAppUrl });
     }
 
@@ -844,6 +928,13 @@ export async function POST(req: NextRequest) {
     // E. Add Stock Holding (/addstock <symbol> <quantity> <price> [exchange])
     const addStockMatch = rawText.match(/^\/addstock\s+([a-zA-Z0-9_.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s+(NSE|BSE))?$/i);
     if (addStockMatch || (intentHint === "add_stock" && aiMediaParsed?.symbol && (aiMediaParsed?.quantity || 0) > 0 && (aiMediaParsed?.price || 0) > 0)) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can modify stock holdings.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const sym = (addStockMatch ? addStockMatch[1] : aiMediaParsed?.symbol)!.toUpperCase().trim();
       const qty = addStockMatch ? parseFloat(addStockMatch[2]) : (aiMediaParsed?.quantity || 1);
       const price = addStockMatch ? parseFloat(addStockMatch[3]) : (aiMediaParsed?.price || 0);
@@ -980,6 +1071,13 @@ export async function POST(req: NextRequest) {
       /^(?:mutual funds|my mf|mutual fund portfolio|sips|my sips)$/i.test(rawText.trim());
 
     if (isMfQuery) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view owner mutual fund holdings.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const { data: holdings } = await supabaseAdmin
         .from("mutual_fund_holdings")
         .select("scheme_name, units, avg_nav, current_nav, invested_amount, is_sip_active, sip_amount")
@@ -1035,6 +1133,13 @@ export async function POST(req: NextRequest) {
       /^(?:gold|silver|bullion|my gold|my silver|precious metals)$/i.test(rawText.trim());
 
     if (isBullionQuery) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view owner bullion holdings.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const { data: holdings } = await supabaseAdmin
         .from("bullion_holdings")
         .select("metal, weight_grams, total_buy_price, purity, quantity")
@@ -1193,6 +1298,13 @@ export async function POST(req: NextRequest) {
       /^(undo|cancel last|delete last|remove last|undo last)$/i.test(rawText.trim());
 
     if (isUndo) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can undo or delete workspace transactions.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const { data: latestExp } = await supabaseAdmin
         .from("expenses")
         .select("id, title, amount")
@@ -1233,6 +1345,13 @@ export async function POST(req: NextRequest) {
 
     // J. Status Command (/status or action:status)
     if (rawText === "/status" || rawText === "status" || rawText === "action:status") {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view workspace status.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const { data: accountsList } = await supabaseAdmin
         .from("accounts")
         .select("id, name, balance, classification, type, is_active, archived_at")
@@ -1268,7 +1387,14 @@ export async function POST(req: NextRequest) {
 
     // K. Disconnect Chat (/unlink)
     if (rawText === "/unlink") {
-      // Only clear user_settings when THIS chat is the primary user's linked chat (family members only unlink their own row)
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can unlink Telegram from this workspace.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
+      // Only clear user_settings when THIS chat is the primary user's linked chat
       await supabaseAdmin
         .from("user_settings")
         .update({ telegram_chat_id: null, telegram_username: null, telegram_linked_at: null })
@@ -1301,6 +1427,13 @@ export async function POST(req: NextRequest) {
       /^(?:what is my balance|check balance|my balance|balance|accounts|how much in|what are my balances)/i.test(rawText.trim());
 
     if (isBalance) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view owner bank account balances.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const targetAcc = userAccounts.find((a) => rawText.toLowerCase().includes(a.name.toLowerCase()));
       if (targetAcc) {
         await sendTelegramMessage({
@@ -1486,6 +1619,13 @@ export async function POST(req: NextRequest) {
     // P. AI Financial Advice (/ai <query>, /ask <query>, voice question, or advice intent)
     const isAiPrompt = rawText.startsWith("/ai") || rawText.startsWith("/ask") || (intentHint === "advice" && Boolean(aiMediaParsed?.adviceResponse));
     if (isAiPrompt) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can query AI financial insights.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const queryPrompt = rawText.replace(/^\/(?:ai|ask)\s*/i, "").trim() || voiceTranscription;
 
       if (!queryPrompt) {
@@ -1544,6 +1684,13 @@ export async function POST(req: NextRequest) {
     // Explicit "add ... to family" command (creates/updates Family card ONLY when user asks)
     const explicitAddFamilySpec = parseAddToFamilyIntent({ text: rawText });
     if (explicitAddFamilySpec) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can add or update family cards.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       try {
         const ensured = await ensureFamilyMemberCard({ userId, spec: explicitAddFamilySpec });
         const parsedAmountCtx = parseExpenseMessage(explicitAddFamilySpec.cleanedAmountText, userAccounts);
@@ -1656,6 +1803,13 @@ export async function POST(req: NextRequest) {
     if (isPureNumber) {
       const pureAmount = parseFloat(rawText.replace(/[^0-9.]/g, ""));
       if (Number.isFinite(pureAmount) && pureAmount > 0) {
+        if (isFamilyMemberChat) {
+          await sendTelegramMessage({
+            chatId,
+            text: "🔒 Only the primary account owner can log quick bank-account expenses.",
+          });
+          return NextResponse.json({ status: "forbidden_family_scope" });
+        }
         const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
         const defaultAccount = userAccounts[0] || null;
 
@@ -1757,6 +1911,13 @@ export async function POST(req: NextRequest) {
 
     // Case A: Transfer between accounts
     if (intent.type === "transfer") {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can execute transfers between accounts.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const fromAcc = matchAccount(intent.data.fromAccountQuery, userAccounts);
       const toAcc = matchAccount(intent.data.toAccountQuery, userAccounts);
 
@@ -1815,6 +1976,13 @@ export async function POST(req: NextRequest) {
 
     // Case B: Income (Credits / Salary / Freelance / Dividends)
     if (intent.type === "income") {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can record workspace income.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const targetAccount = matchAccount(intent.data.accountQuery, userAccounts);
       const todayDate = getLocalDateString(new Date(), "Asia/Kolkata");
       const notesContent = idempotencyTag
@@ -1870,6 +2038,13 @@ export async function POST(req: NextRequest) {
     // Case C: Expense (Standard purchase, debit alert, Swiggy, Uber, etc.)
     if (intent.type === "expense") {
       const targetAccount = matchAccount(intent.data.accountQuery, userAccounts);
+      if (isFamilyMemberChat && targetAccount) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can record expenses against owner bank accounts.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
       const notesContent = idempotencyTag
         ? `Automated via Telegram ${idempotencyTag} ("${rawText}")`
@@ -1944,7 +2119,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Case D: General Conversational Query -> Hybrid RAG + Gemini AI
-    if (process.env.GEMINI_API_KEY) {
+    if (process.env.GEMINI_API_KEY && !isFamilyMemberChat) {
       const ragData = await buildLiveUserRagContext(userId, rawText);
       const geminiRes = await generateFinancialAnswer({
         prompt: rawText,

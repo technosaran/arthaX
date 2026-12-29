@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { hasExplicitAuthTokenHeader } from "@/lib/backend/requestSecurity";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { verifyPersonalMcpTokenAsync } from "@/utils/mcpAuth";
@@ -94,9 +95,16 @@ function extractHeaderToken(req: NextRequest): string {
 /**
  * Authenticates remote MCP HTTP callers via signed personal token, configured key, or verified JWT.
  */
+export type McpAuthMethod =
+  | "mcp_token"
+  | "admin_key"
+  | "service_key"
+  | "bearer_jwt"
+  | "cookie_session";
+
 export async function resolveMcpUser(
   req?: NextRequest
-): Promise<{ userId: string | null; error: string | null }> {
+): Promise<{ userId: string | null; error: string | null; authMethod?: McpAuthMethod }> {
   if (!req) {
     return { userId: null, error: "No request provided" };
   }
@@ -107,7 +115,7 @@ export async function resolveMcpUser(
   if (raw.startsWith("ax_mcp_")) {
     const verified = await verifyPersonalMcpTokenAsync(raw);
     if (verified) {
-      return { userId: verified.sub, error: null };
+      return { userId: verified.sub, error: null, authMethod: "mcp_token" };
     }
     return {
       userId: null,
@@ -131,7 +139,7 @@ export async function resolveMcpUser(
           .filter((id) => UUID_REGEX.test(id))
       );
       if (allowedAdminUsers.has(requestedUserId)) {
-        return { userId: requestedUserId, error: null };
+        return { userId: requestedUserId, error: null, authMethod: "admin_key" };
       }
       return { userId: null, error: "Unauthorized: This user is not enabled for administrative MCP access." };
     }
@@ -156,7 +164,7 @@ export async function resolveMcpUser(
         error: "Server configuration error: Authorized owner user ID is not configured for service key access.",
       };
     }
-    return { userId: ownerUserId, error: null };
+    return { userId: ownerUserId, error: null, authMethod: "service_key" };
   }
 
   // 3. Verified Supabase Auth JWT or HTTP-only Session Cookies (disallowed on untrusted browser origins)
@@ -165,7 +173,9 @@ export async function resolveMcpUser(
     try {
       const auth = await getAuthenticatedUser(req);
       if (auth.userId && !auth.error) {
-        return { userId: auth.userId, error: null };
+        const authMethod: McpAuthMethod =
+          hasExplicitAuthTokenHeader(req) || Boolean(raw) ? "bearer_jwt" : "cookie_session";
+        return { userId: auth.userId, error: null, authMethod };
       }
     } catch {
       // Fall through to unified unauthorized error

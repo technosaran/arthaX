@@ -354,9 +354,11 @@ export const DELETE = createApiRoute({
         (currentInt?.access_token_encrypted ? decryptSensitiveData(currentInt.access_token_encrypted, "gmail-tokens") : null);
 
       if (tokenToRevoke && !tokenToRevoke.startsWith("token_")) {
-        await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`, {
+        await fetch("https://oauth2.googleapis.com/revoke", {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: tokenToRevoke }).toString(),
+          signal: AbortSignal.timeout(4000),
         }).catch(() => {});
       }
     } catch {

@@ -5,7 +5,7 @@ import { logger } from "@/utils/logger";
 
 export const GET = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 60, windowSeconds: 60, failClosed: false },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true, keyPrefix: "investment_statements_get" },
   handler: async ({ userId, req }) => {
     try {
       const { searchParams } = req.nextUrl;

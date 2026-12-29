@@ -6,6 +6,12 @@ import { generateFinancialAnswer, stripUnsafeHtmlAndNormalizePlainText } from "@
 import { buildLiveUserRagContext, retrieveFinancialRagHybridAsync } from "@/utils/financialRag";
 import { detectAndParseWhatIfQuery, runDeterministicNlWhatIf } from "@/lib/backend/nlWhatIfEngine";
 import { computeMonthlyCashflowTotals } from "@/utils/expenseFilter";
+import {
+  computeBullionHoldingValuation,
+  fetchBatchStockQuotes,
+  fetchLiveBullionRates,
+  resolveStockUnitPrice,
+} from "@/lib/backend/marketValuation";
 import { getMonthBounds } from "@/lib/backend/queryParams";
 import { getCurrentMonthYear } from "@/utils/monthUtils";
 import { addMoney, mulMoney, roundMoney, sumMoney } from "@/utils/money";
@@ -155,8 +161,8 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
         .gte("expense_date", monthStart)
         .lt("expense_date", nextMonthStart)
     ),
-    safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number }>(() =>
-      supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price").eq("user_id", userId)
+    safeTable<{ symbol?: string; exchange?: string | null; quantity?: number; current_price?: number; avg_buy_price?: number }>(() =>
+      supabaseAdmin.from("stock_holdings").select("symbol, exchange, quantity, avg_buy_price").eq("user_id", userId)
     ),
     safeTable<{ units?: number; current_nav?: number; avg_nav?: number; invested_amount?: number; sip_amount?: number }>(() =>
       supabaseAdmin
@@ -167,8 +173,11 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number; face_value?: number }>(() =>
       supabaseAdmin.from("bond_holdings").select("quantity, current_price, avg_buy_price, face_value").eq("user_id", userId)
     ),
-    safeTable<{ total_buy_price?: number; weight_grams?: number; quantity?: number; current_rate_per_gram?: number }>(() =>
-      supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity").eq("user_id", userId)
+    safeTable<{ metal?: string; purity?: string; purity_percentage?: number; total_buy_price?: number; weight_grams?: number; quantity?: number }>(() =>
+      supabaseAdmin
+        .from("bullion_holdings")
+        .select("metal, purity, purity_percentage, total_buy_price, weight_grams, quantity")
+        .eq("user_id", userId)
     ),
     safeTable<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>(() =>
       supabaseAdmin
@@ -222,8 +231,34 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     expRes.rows.map((r) => ({ ...r, amount: r.amount ?? 0 })),
     incRes.rows.map((r) => ({ ...r, amount: r.amount ?? 0 }))
   );
+  const stockPairs = stocksRes.rows
+    .filter((s) => s.symbol)
+    .map((s) => ({ symbol: String(s.symbol), exchange: s.exchange || "NSE" }));
+  const [quotesRes, bullionRatesRes] = await Promise.all([
+    stockPairs.length > 0 ? fetchBatchStockQuotes(stockPairs).catch(() => ({ quotes: {} })) : Promise.resolve({ quotes: {} }),
+    bullionRes.rows.length > 0 ? fetchLiveBullionRates().catch(() => ({ rates: null })) : Promise.resolve({ rates: null }),
+  ]);
+  const quotesMap = quotesRes.quotes;
+
   const stocksVal = sumMoney(
-    stocksRes.rows.map((s) => mulMoney(Number(s.quantity || 0), Number(s.current_price || s.avg_buy_price || 0)))
+    stocksRes.rows.map((s) => {
+      const qty = Number(s.quantity || 0);
+      if (qty <= 0) return 0;
+      const rowCurPrice = Number(s.current_price || 0);
+      if (s.symbol) {
+        const resolved = resolveStockUnitPrice(
+          {
+            symbol: s.symbol,
+            exchange: s.exchange || "NSE",
+            current_price: rowCurPrice > 0 ? rowCurPrice : null,
+            avg_buy_price: Number(s.avg_buy_price || 0),
+          },
+          quotesMap
+        );
+        return mulMoney(qty, resolved.unitPrice);
+      }
+      return mulMoney(qty, rowCurPrice > 0 ? rowCurPrice : Number(s.avg_buy_price || 0));
+    })
   );
   const mfVal = sumMoney(
     mfRes.rows.map((m) => {
@@ -242,12 +277,19 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     })
   );
   const bullionVal = sumMoney(
-    bullionRes.rows.map((b) => {
-      const rate = Number(b.current_rate_per_gram || 0);
-      const grams = Number(b.weight_grams || b.quantity || 0);
-      const mv = rate > 0 && grams > 0 ? mulMoney(grams, rate) : 0;
-      return mv > 0 ? mv : roundMoney(Number(b.total_buy_price || 0));
-    })
+    bullionRes.rows.map((b) =>
+      computeBullionHoldingValuation(
+        b as {
+          metal?: string | null;
+          purity?: string | null;
+          purity_percentage?: number | null;
+          weight_grams?: number | null;
+          quantity?: number | null;
+          total_buy_price?: number | null;
+        },
+        bullionRes_rates(bullionRatesRes)
+      ).currentValue
+    )
   );
 
   const propVal = sumMoney(propRes.rows.map((p) => Math.max(0, roundMoney(Number(p.current_valuation || 0)))));
@@ -297,6 +339,21 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     missingInformation,
   };
 }
+
+function bullionRes_rates(res: { rates: Awaited<ReturnType<typeof fetchLiveBullionRates>>["rates"] } | null | undefined) {
+  return res?.rates ?? null;
+}
+
+function scrubPiiBeforeLlm(raw: string): string {
+  return raw
+    .replace(/[A-Z]{5}\d{4}[A-Z]/gi, "[PAN]")
+    .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, "[ID]")
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[EMAIL]")
+    .replace(/\b\d{9,18}\b/g, "[ACCT]");
+}
+
+const AI_ADVISORY_DISCLAIMER =
+  "Note: Figures are grounded in your recorded workspace data; projections and tax/investment insights are educational simulations, not certified SEBI investment or CA tax advice.";
 
 export const POST = createApiRoute({
   auth: "required",
@@ -372,9 +429,9 @@ export const POST = createApiRoute({
     }
 
     const geminiRes = await generateFinancialAnswer({
-      question,
-      financialContext: liveSummary || undefined,
-      ragContext,
+      question: scrubPiiBeforeLlm(question),
+      financialContext: liveSummary ? scrubPiiBeforeLlm(liveSummary) : undefined,
+      ragContext: scrubPiiBeforeLlm(ragContext),
       accountsSummary,
     });
 
@@ -392,6 +449,7 @@ export const POST = createApiRoute({
       return apiSuccess(
         {
           answer: cleanAnswer,
+          disclaimer: AI_ADVISORY_DISCLAIMER,
           mode: "gemini_rag",
           liveSummary: liveSummary || null,
           simulation: simulationResult,
@@ -424,6 +482,7 @@ export const POST = createApiRoute({
     return apiSuccess(
       {
         answer: cleanFallback,
+        disclaimer: AI_ADVISORY_DISCLAIMER,
         mode: "rag_fallback",
         liveSummary: liveSummary || null,
         simulation: simulationResult,

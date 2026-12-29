@@ -10,6 +10,9 @@ const UpdateUserSettingsSchema = z.object({
   theme: z.enum(["dark", "light", "system"]).optional().default("dark"),
 });
 
+const SAFE_USER_SETTINGS_COLUMNS =
+  "id, name, theme, telegram_chat_id, telegram_username, telegram_linked_at, tax_rule_overrides, tax_regime_assumptions, retirement_assumptions, updated_at";
+
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 120, windowSeconds: 60 },
@@ -19,7 +22,7 @@ export const GET = createApiRoute({
       supabaseAdmin.from("income").select("id", { count: "exact", head: true }).eq("user_id", userId!),
       supabaseAdmin.from("expenses").select("id", { count: "exact", head: true }).eq("user_id", userId!),
       supabaseAdmin.from("budgets").select("id", { count: "exact", head: true }).eq("user_id", userId!),
-      supabaseAdmin.from("user_settings").select("*").eq("id", userId!).limit(1),
+      supabaseAdmin.from("user_settings").select(SAFE_USER_SETTINGS_COLUMNS).eq("id", userId!).limit(1),
     ]);
 
     if (accRes.error || incRes.error || expRes.error || budRes.error || settingsRes.error) {
@@ -69,7 +72,7 @@ const upsertHandler = createApiRoute({
     const { data, error } = await supabaseAdmin
       .from("user_settings")
       .upsert(payload)
-      .select("*")
+      .select(SAFE_USER_SETTINGS_COLUMNS)
       .single();
 
     if (error) {

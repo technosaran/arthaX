@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
@@ -52,6 +53,139 @@ const DocumentMetadataSchema = z.object({
   notes: z.string().max(1000).nullable().optional(),
 });
 
+const MAX_XLSX_ENTRIES = 256;
+const MAX_XLSX_UNCOMPRESSED_BYTES = 35 * 1024 * 1024;
+const MAX_XLSX_COMPRESSION_RATIO = 100;
+const MAX_XLSX_XML_SCAN_BYTES = 512 * 1024;
+
+const LINKED_ENTITY_TABLE_MAP: Record<string, string> = {
+  ACCOUNT: "accounts",
+  BANK_ACCOUNT: "accounts",
+  ACCOUNTS: "accounts",
+  LOAN: "loans",
+  LOANS: "loans",
+  FIXED_DEPOSIT: "fixed_deposits",
+  FD: "fixed_deposits",
+  FIXED_DEPOSITS: "fixed_deposits",
+  VEHICLE: "vehicles",
+  VEHICLES: "vehicles",
+  REAL_ESTATE: "real_estate_properties",
+  PROPERTY: "real_estate_properties",
+  REAL_ESTATE_PROPERTIES: "real_estate_properties",
+  INSURANCE: "insurance_policies",
+  INSURANCE_POLICY: "insurance_policies",
+  INSURANCE_POLICIES: "insurance_policies",
+  RETIREMENT: "retirement_accounts",
+  RETIREMENT_ACCOUNT: "retirement_accounts",
+  RETIREMENT_ACCOUNTS: "retirement_accounts",
+  GOAL: "family_goals",
+  FAMILY_GOAL: "family_goals",
+  FAMILY_GOALS: "family_goals",
+  STOCK: "stock_holdings",
+  STOCK_HOLDING: "stock_holdings",
+  STOCK_HOLDINGS: "stock_holdings",
+  MUTUAL_FUND: "mutual_fund_holdings",
+  MF: "mutual_fund_holdings",
+  MUTUAL_FUND_HOLDINGS: "mutual_fund_holdings",
+  BOND: "bond_holdings",
+  BOND_HOLDINGS: "bond_holdings",
+  BULLION: "bullion_holdings",
+  BULLION_HOLDINGS: "bullion_holdings",
+  EXPENSE: "expenses",
+  EXPENSES: "expenses",
+  INCOME: "income",
+  TRANSFER: "transfers",
+  TRANSFERS: "transfers",
+};
+
+function validateXlsxStructure(buf: Buffer): boolean {
+  if (buf.length < 22 || buf[0] !== 0x50 || buf[1] !== 0x4b || buf[2] !== 0x03 || buf[3] !== 0x04) {
+    return false;
+  }
+
+  let eocdOffset = -1;
+  const searchStart = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= searchStart; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return false;
+
+  const entryCount = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (entryCount <= 0 || entryCount > MAX_XLSX_ENTRIES || cdOffset + cdSize > eocdOffset) {
+    return false;
+  }
+
+  let cursor = cdOffset;
+  let totalUncompressed = 0;
+  let hasContentTypes = false;
+  let hasWorkbook = false;
+
+  for (let idx = 0; idx < entryCount; idx += 1) {
+    if (cursor + 46 > cdOffset + cdSize || buf.readUInt32LE(cursor) !== 0x02014b50) {
+      return false;
+    }
+
+    const compMethod = buf.readUInt16LE(cursor + 10);
+    const compSize = buf.readUInt32LE(cursor + 20);
+    const uncompSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+
+    if (compMethod !== 0 && compMethod !== 8) return false;
+    if (compSize === 0 && uncompSize > 1024) return false;
+    if (compSize > 0 && uncompSize / compSize > MAX_XLSX_COMPRESSION_RATIO) return false;
+
+    totalUncompressed += uncompSize;
+    if (totalUncompressed > MAX_XLSX_UNCOMPRESSED_BYTES) return false;
+
+    const nameEnd = cursor + 46 + nameLen;
+    if (nameEnd > cdOffset + cdSize) return false;
+    const entryName = buf.subarray(cursor + 46, nameEnd).toString("utf8");
+    const lowerName = entryName.toLowerCase();
+    if (lowerName.includes("..")) return false;
+
+    if (entryName === "[Content_Types].xml") hasContentTypes = true;
+    if (entryName === "xl/workbook.xml" || lowerName.startsWith("xl/")) hasWorkbook = true;
+
+    if ((lowerName.endsWith(".xml") || lowerName.endsWith(".rels")) && uncompSize > 0 && uncompSize <= MAX_XLSX_XML_SCAN_BYTES) {
+      if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+        return false;
+      }
+      const lNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const lExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+      const dataEnd = dataStart + compSize;
+      if (dataEnd > buf.length) return false;
+
+      const compressedSlice = buf.subarray(dataStart, dataEnd);
+      let xmlText: string;
+      try {
+        const raw =
+          compMethod === 8
+            ? zlib.inflateRawSync(compressedSlice, { maxOutputLength: MAX_XLSX_XML_SCAN_BYTES })
+            : compressedSlice;
+        xmlText = raw.toString("utf8");
+      } catch {
+        return false;
+      }
+      if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) {
+        return false;
+      }
+    }
+
+    cursor = nameEnd + extraLen + commentLen;
+  }
+
+  return hasContentTypes && hasWorkbook;
+}
+
 function hasValidMagicBytes(mime: string, buf: Buffer): boolean {
   if (buf.length === 0) return false;
   if (mime === "application/pdf") {
@@ -64,7 +198,7 @@ function hasValidMagicBytes(mime: string, buf: Buffer): boolean {
     return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
   }
   if (mime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
-    return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+    return validateXlsxStructure(buf);
   }
   if (mime === "text/csv") {
     const sample = buf.subarray(0, Math.min(buf.length, 512));
@@ -241,6 +375,38 @@ export const POST = createApiRoute({
     const parsed = DocumentMetadataSchema.safeParse(payloadRaw);
     if (!parsed.success) {
       return apiError("Invalid document vault metadata.", "VALIDATION_ERROR", 422, parsed.error.format(), req);
+    }
+
+    if (parsed.data.linked_entity_id) {
+      if (!isValidUuid(parsed.data.linked_entity_id)) {
+        return apiError("linked_entity_id must be a valid UUID.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+      const normalizedType = (parsed.data.linked_entity_type || "").trim().toUpperCase();
+      const targetTable = LINKED_ENTITY_TABLE_MAP[normalizedType];
+      if (!targetTable) {
+        return apiError(
+          "linked_entity_type must be a supported workspace entity type when linked_entity_id is set.",
+          "VALIDATION_ERROR",
+          400,
+          undefined,
+          req
+        );
+      }
+      const { data: ownedEntity, error: ownedErr } = await supabaseAdmin
+        .from(targetTable as "accounts")
+        .select("id")
+        .eq("id", parsed.data.linked_entity_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (ownedErr || !ownedEntity) {
+        return apiError(
+          "Referenced linked entity was not found in your workspace.",
+          "NOT_FOUND",
+          404,
+          undefined,
+          req
+        );
+      }
     }
 
     let nextVersion = 1;

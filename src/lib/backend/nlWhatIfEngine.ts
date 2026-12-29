@@ -7,6 +7,7 @@ export interface ParsedWhatIfIntent {
   validationError?: string;
   scenarioLabel: string;
   assumptions: string[];
+  unparsedClauses?: string[];
   params: Record<string, number>;
 }
 
@@ -294,11 +295,23 @@ export function detectAndParseWhatIfQuery(question: string): ParsedWhatIfIntent 
     labels.push(`Loan Prepayment (₹${params.loan_prepayment_amount.toLocaleString("en-IN")})`);
   }
 
+  const unparsedClauses: string[] = [];
+  if (/\b(retire|retirement\s*age|early\s*retirement)\b/i.test(q)) {
+    unparsedClauses.push("Retirement-age shift is not modeled in NL What-If; use the Wealth Vault Retirement Planner.");
+  }
+  if (/\b(tax\s*(?:regime|slab|bracket|rate)|old\s*regime|new\s*regime)\b/i.test(q)) {
+    unparsedClauses.push("Tax regime / bracket changes are not modeled in NL What-If; use the Tax Intelligence comparator.");
+  }
+  if (/\b(rent\s*vs\s*buy|rental\s*yield|refinanc|balance\s*transfer)\b/i.test(q)) {
+    unparsedClauses.push("Rental-yield / loan-refinancing offsets are not automatically parsed; model via custom parameters.");
+  }
+
   return {
     isWhatIf: labels.length > 0,
     isValid: true,
     scenarioLabel: labels.join(" + "),
     assumptions,
+    ...(unparsedClauses.length > 0 ? { unparsedClauses } : {}),
     params,
   };
 }
@@ -407,6 +420,7 @@ export function runDeterministicNlWhatIf(
     mutatedRecords: false,
     personalizedBaselineAvailable: true,
     missingInformation: missingInfo,
+    unparsedClauses: parsed.unparsedClauses || [],
     assumptions: parsed.assumptions,
     accountingBreakdown: {
       purchasedAssetInitialValue: purchasedAssetInitial,
@@ -438,6 +452,7 @@ export function runDeterministicNlWhatIf(
       `Monthly Surplus: ₹${sim.simulated.monthly_surplus.toLocaleString("en-IN")} | ` +
       `Emergency Runway: ${sim.simulated.emergency_runway_months !== null ? `${sim.simulated.emergency_runway_months} months` : "N/A"}.` +
       `${missingInfo.length > 0 ? ` Caveats (Missing Data): ${missingInfo.join(" ")}` : ""} ` +
+      `${parsed.unparsedClauses?.length ? ` Unmodeled Clauses: ${parsed.unparsedClauses.join(" ")} ` : ""}` +
       `Assumptions: ${parsed.assumptions.join(" ")}`,
   };
 }

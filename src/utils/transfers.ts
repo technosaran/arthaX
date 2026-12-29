@@ -15,7 +15,7 @@
 
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
-import { validateMonetaryAmount } from "@/utils/money";
+import { validateMonetaryAmount, toCents } from "@/utils/money";
 import { clampDateStringToLaunchCutoff } from "@/utils/launchCutoff";
 
 export interface TransferReconciliationResult {
@@ -418,7 +418,12 @@ export async function reconcileInternalTransfers(
       if (tx.direction === "DEBIT") {
         debits.push(tx);
       } else if (tx.direction === "CREDIT") {
-        const amtCents = Math.round(Number(tx.amount) * 100);
+        let amtCents = 0;
+        try {
+          amtCents = Number(toCents(tx.amount));
+        } catch {
+          amtCents = Math.round(Number(tx.amount) * 100);
+        }
         const list = creditsByAmountCents.get(amtCents) || [];
         list.push({ ...tx, ts: Date.parse(tx.transaction_date) });
         creditsByAmountCents.set(amtCents, list);
@@ -438,7 +443,12 @@ export async function reconcileInternalTransfers(
 
       const debitDate = Date.parse(debit.transaction_date);
       const debitAmount = Number(debit.amount);
-      const debitAmountCents = Math.round(debitAmount * 100);
+      let debitAmountCents = 0;
+      try {
+        debitAmountCents = Number(toCents(debit.amount));
+      } catch {
+        debitAmountCents = Math.round(debitAmount * 100);
+      }
       const candidates = creditsByAmountCents.get(debitAmountCents);
       if (!candidates) continue;
 
@@ -468,7 +478,7 @@ export async function reconcileInternalTransfers(
         matchedDebitIds.add(debit.id);
 
         // 1. Mark both canonical transactions as internal transfers
-        // Safe concurrency: ensure transfer_counterpart_id is still null before claiming when supported
+        // Safe concurrency: ensure transfer_counterpart_id is still null and verify updated row count when supported
         const debBase = supabaseAdmin
           .from("canonical_transactions")
           .update({
@@ -478,10 +488,20 @@ export async function reconcileInternalTransfers(
           })
           .eq("id", debit.id)
           .eq("user_id", userId);
-        const debWithIs = debBase as unknown as { is?: (col: string, val: null) => typeof debBase };
-        const { error: updDebErr } = await (typeof debWithIs.is === "function" ? debWithIs.is("transfer_counterpart_id", null) : debBase);
+        const debWithIs = debBase as unknown as {
+          is?: (col: string, val: null) => typeof debBase & { select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }> };
+          select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }>;
+        };
+        const debFilterStep = typeof debWithIs.is === "function" ? debWithIs.is("transfer_counterpart_id", null) : debBase;
+        const debSelectStep = debFilterStep as unknown as { select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }> };
+        const debResult = await (typeof debSelectStep.select === "function" ? debSelectStep.select("id") : debFilterStep);
+        const updDebErr = debResult?.error;
+        const debUpdatedNone =
+          typeof debSelectStep.select === "function" &&
+          (!Array.isArray((debResult as { data?: unknown[] | null })?.data) ||
+            ((debResult as { data?: unknown[] | null })?.data?.length ?? 0) === 0);
 
-        if (updDebErr) {
+        if (updDebErr || debUpdatedNone) {
           matchedCreditIds.delete(bestCredit.id);
           matchedDebitIds.delete(debit.id);
           continue;
@@ -496,10 +516,20 @@ export async function reconcileInternalTransfers(
           })
           .eq("id", bestCredit.id)
           .eq("user_id", userId);
-        const credWithIs = credBase as unknown as { is?: (col: string, val: null) => typeof credBase };
-        const { error: updCredErr } = await (typeof credWithIs.is === "function" ? credWithIs.is("transfer_counterpart_id", null) : credBase);
+        const credWithIs = credBase as unknown as {
+          is?: (col: string, val: null) => typeof credBase & { select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }> };
+          select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }>;
+        };
+        const credFilterStep = typeof credWithIs.is === "function" ? credWithIs.is("transfer_counterpart_id", null) : credBase;
+        const credSelectStep = credFilterStep as unknown as { select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }> };
+        const credResult = await (typeof credSelectStep.select === "function" ? credSelectStep.select("id") : credFilterStep);
+        const updCredErr = credResult?.error;
+        const credUpdatedNone =
+          typeof credSelectStep.select === "function" &&
+          (!Array.isArray((credResult as { data?: unknown[] | null })?.data) ||
+            ((credResult as { data?: unknown[] | null })?.data?.length ?? 0) === 0);
 
-        if (updCredErr) {
+        if (updCredErr || credUpdatedNone) {
           // Revert debit update if credit update failed
           await supabaseAdmin
             .from("canonical_transactions")
@@ -564,21 +594,41 @@ export async function reconcileInternalTransfers(
         }
 
         // 3. Clean up any premature expense or income generated prior to match
-        const { error: delExpErr } = await supabaseAdmin
+        const expDelQuery = supabaseAdmin
           .from("expenses")
           .delete()
           .eq("user_id", userId)
           .eq("canonical_transaction_id", debit.id);
+        const expDelSelectable = expDelQuery as unknown as { select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }> };
+        const expDelRes = await (typeof expDelSelectable.select === "function" ? expDelSelectable.select("id") : expDelQuery);
 
-        if (!delExpErr) cleanedExpenses++;
+        if (!expDelRes?.error) {
+          if (typeof expDelSelectable.select === "function") {
+            cleanedExpenses += Array.isArray((expDelRes as { data?: unknown[] | null })?.data)
+              ? (expDelRes as { data: unknown[] }).data.length
+              : 0;
+          } else {
+            cleanedExpenses++;
+          }
+        }
 
-        const { error: delIncErr } = await supabaseAdmin
+        const incDelQuery = supabaseAdmin
           .from("income")
           .delete()
           .eq("user_id", userId)
           .eq("canonical_transaction_id", bestCredit.id);
+        const incDelSelectable = incDelQuery as unknown as { select?: (cols: string) => Promise<{ data?: unknown[] | null; error?: unknown }> };
+        const incDelRes = await (typeof incDelSelectable.select === "function" ? incDelSelectable.select("id") : incDelQuery);
 
-        if (!delIncErr) cleanedIncome++;
+        if (!incDelRes?.error) {
+          if (typeof incDelSelectable.select === "function") {
+            cleanedIncome += Array.isArray((incDelRes as { data?: unknown[] | null })?.data)
+              ? (incDelRes as { data: unknown[] }).data.length
+              : 0;
+          } else {
+            cleanedIncome++;
+          }
+        }
 
         matchedCount++;
       }

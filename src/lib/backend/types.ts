@@ -17,6 +17,9 @@ export interface ApiContext<TBody = unknown, TParams = Record<string, string>> {
   requestId: string;
   user: User | null;
   userId: string | null;
+  authTime?: number;
+  sessionId?: string;
+  aal?: string;
   body: TBody;
   params: TParams;
   query: URLSearchParams;

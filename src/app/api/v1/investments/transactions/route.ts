@@ -3,7 +3,9 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { roundMoney } from "@/utils/money";
+import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
+import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
+import { addMoney, divMoney, mulMoney, roundMoney } from "@/utils/money";
 
 const CorporateActionSchema = z.object({
   assetClass: z.enum(["STOCK", "MUTUAL_FUND"]),
@@ -15,10 +17,13 @@ const CorporateActionSchema = z.object({
     "BUY",
     "SELL",
     "DIVIDEND",
+    "DIVIDEND_REINVEST",
     "SPLIT",
     "BONUS",
     "RIGHTS",
     "DEMERGER",
+    "MERGER_IN",
+    "MERGER_OUT",
     "BUYBACK",
     "SWITCH_IN",
     "SWITCH_OUT",
@@ -27,6 +32,7 @@ const CorporateActionSchema = z.object({
   priceOrNav: z.number().finite().nonnegative().default(0),
   amount: z.number().finite().nonnegative().optional(),
   splitRatio: z.number().finite().positive().max(1000).optional().nullable(),
+  costSplitRatio: z.number().finite().gt(0).lt(1).optional().nullable(),
   charges: z.number().finite().nonnegative().default(0),
   transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   notes: z.string().max(400).optional().nullable(),
@@ -38,9 +44,19 @@ export const POST = createApiRoute({
   idempotent: true,
   schema: CorporateActionSchema,
   handler: async ({ userId, body, req }) => {
+    if (isBeforeLaunchCutoff(body.transactionDate)) {
+      return apiError(
+        "Investment transactions prior to January 1, 2027 are not permitted (live launch cutoff).",
+        "VALIDATION_ERROR",
+        400,
+        undefined,
+        req
+      );
+    }
+
     const qty = Number(body.quantity || 0);
     const price = Number(body.priceOrNav || 0);
-    const totalAmt = body.amount !== undefined ? roundMoney(body.amount) : roundMoney(qty * price);
+    const totalAmt = body.amount !== undefined ? roundMoney(body.amount) : roundMoney(mulMoney(qty, price));
 
     if (body.assetClass === "STOCK") {
       const sym = body.symbolOrCode.trim().toUpperCase();
@@ -55,7 +71,7 @@ export const POST = createApiRoute({
       }
       const { data: holding } = await holdingQuery.maybeSingle();
 
-      if (body.type === "SELL" || body.type === "BUYBACK") {
+      if (body.type === "SELL" || body.type === "BUYBACK" || body.type === "MERGER_OUT") {
         if (!holding || Number(holding.quantity) < qty) {
           return apiError(
             `Insufficient shares held for ${sym} to record ${body.type}.`,
@@ -80,54 +96,66 @@ export const POST = createApiRoute({
           amount: totalAmt,
           charges: body.charges,
           brokerage_charges: body.charges,
-          split_ratio: body.splitRatio ?? null,
+          split_ratio: body.splitRatio ?? body.costSplitRatio ?? null,
           transaction_date: body.transactionDate,
           notes: body.notes ?? null,
         })
         .select("*")
         .single();
 
-      if (txErr) {
+      if (txErr || !tx) {
         return apiError(`Failed to record stock ${body.type} entry.`, "DATABASE_ERROR", 500, undefined, req);
       }
 
-      // Synchronize stock holding quantities & average cost deterministically
       if (holding) {
         const curQty = Number(holding.quantity || 0);
         const curAvg = Number(holding.avg_buy_price || 0);
         let nextQty = curQty;
         let nextAvg = curAvg;
 
-        if (body.type === "BUY" || body.type === "RIGHTS") {
-          const totalCost = curQty * curAvg + qty * price + body.charges;
-          nextQty = curQty + qty;
-          nextAvg = nextQty > 0 ? roundMoney(totalCost / nextQty) : curAvg;
+        if (body.type === "BUY" || body.type === "RIGHTS" || body.type === "MERGER_IN" || body.type === "DIVIDEND_REINVEST") {
+          const totalCost = addMoney(mulMoney(curQty, curAvg), addMoney(totalAmt > 0 ? totalAmt : mulMoney(qty, price), body.charges));
+          nextQty = Number((curQty + qty).toFixed(4));
+          nextAvg = nextQty > 0 ? roundMoney(divMoney(totalCost, nextQty)) : curAvg;
         } else if (body.type === "BONUS") {
-          nextQty = curQty + qty;
-          nextAvg = nextQty > 0 ? roundMoney((curQty * curAvg) / nextQty) : curAvg;
+          nextQty = Number((curQty + qty).toFixed(4));
+          nextAvg = nextQty > 0 ? roundMoney(divMoney(mulMoney(curQty, curAvg), nextQty)) : curAvg;
         } else if (body.type === "SPLIT" && body.splitRatio && body.splitRatio > 0) {
-          nextQty = Math.round(curQty * body.splitRatio * 10000) / 10000;
-          nextAvg = body.splitRatio > 0 ? roundMoney(curAvg / body.splitRatio) : curAvg;
-        } else if (body.type === "SELL" || body.type === "BUYBACK") {
-          nextQty = Math.max(0, Math.round((curQty - qty) * 10000) / 10000);
+          nextQty = Number((curQty * body.splitRatio).toFixed(4));
+          nextAvg = roundMoney(divMoney(curAvg, body.splitRatio));
+        } else if (body.type === "DEMERGER") {
+          const splitFrac = body.costSplitRatio ?? (body.splitRatio && body.splitRatio > 0 && body.splitRatio < 1 ? body.splitRatio : null);
+          if (splitFrac !== null) {
+            nextAvg = roundMoney(mulMoney(curAvg, 1 - splitFrac));
+          }
+        } else if (body.type === "SELL" || body.type === "BUYBACK" || body.type === "MERGER_OUT") {
+          nextQty = Math.max(0, Number((curQty - qty).toFixed(4)));
         }
 
-        if (nextQty <= 0 && (body.type === "SELL" || body.type === "BUYBACK")) {
-          await supabaseAdmin
+        const updatePayload =
+          nextQty <= 0 && (body.type === "SELL" || body.type === "BUYBACK" || body.type === "MERGER_OUT")
+            ? { quantity: 0, updated_at: new Date().toISOString() }
+            : { quantity: nextQty, avg_buy_price: nextAvg, updated_at: new Date().toISOString() };
+
+        const { conflict, error: updErr } = await executeOptimisticHoldingWrite(
+          supabaseAdmin
             .from("stock_holdings")
-            .update({ quantity: 0, updated_at: new Date().toISOString() })
+            .update(updatePayload)
             .eq("id", holding.id)
-            .eq("user_id", userId!);
-        } else {
-          await supabaseAdmin
-            .from("stock_holdings")
-            .update({
-              quantity: nextQty,
-              avg_buy_price: nextAvg,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", holding.id)
-            .eq("user_id", userId!);
+            .eq("user_id", userId!)
+            .eq("quantity", holding.quantity)
+        );
+        if (conflict || updErr) {
+          await rollbackTransactionRow("stock_transactions", String(tx.id), userId!);
+          return apiError(
+            conflict
+              ? "Holding quantity changed concurrently; rolled back transaction. Please retry."
+              : "Failed updating stock holding after transaction; rolled back.",
+            conflict ? "CONFLICT" : "DATABASE_ERROR",
+            conflict ? 409 : 500,
+            undefined,
+            req
+          );
         }
       }
 
@@ -147,7 +175,7 @@ export const POST = createApiRoute({
     }
     const { data: mfHolding } = await mfQuery.maybeSingle();
 
-    if (body.type === "SELL" || body.type === "SWITCH_OUT") {
+    if (body.type === "SELL" || body.type === "SWITCH_OUT" || body.type === "MERGER_OUT") {
       if (!mfHolding || Number(mfHolding.units) < qty) {
         return apiError(
           `Insufficient mutual fund units held to record ${body.type}.`,
@@ -171,14 +199,14 @@ export const POST = createApiRoute({
         nav: price,
         amount: totalAmt,
         charges: body.charges,
-        split_ratio: body.splitRatio ?? null,
+        split_ratio: body.splitRatio ?? body.costSplitRatio ?? null,
         transaction_date: body.transactionDate,
         notes: body.notes ?? null,
       })
       .select("*")
       .single();
 
-    if (mfTxErr) {
+    if (mfTxErr || !mfTx) {
       return apiError(`Failed to record mutual fund ${body.type} entry.`, "DATABASE_ERROR", 500, undefined, req);
     }
 
@@ -188,30 +216,56 @@ export const POST = createApiRoute({
       let nextUnits = curUnits;
       let nextAvg = curAvg;
 
-      if (body.type === "BUY" || body.type === "SWITCH_IN" || body.type === "RIGHTS") {
-        const totalCost = curUnits * curAvg + totalAmt + body.charges;
-        nextUnits = curUnits + qty;
-        nextAvg = nextUnits > 0 ? roundMoney(totalCost / nextUnits) : curAvg;
+      if (
+        body.type === "BUY" ||
+        body.type === "SWITCH_IN" ||
+        body.type === "RIGHTS" ||
+        body.type === "DIVIDEND_REINVEST" ||
+        body.type === "MERGER_IN"
+      ) {
+        const totalCost = addMoney(mulMoney(curUnits, curAvg), addMoney(totalAmt, body.charges));
+        nextUnits = Number((curUnits + qty).toFixed(4));
+        nextAvg = nextUnits > 0 ? roundMoney(divMoney(totalCost, nextUnits)) : curAvg;
       } else if (body.type === "BONUS") {
-        nextUnits = curUnits + qty;
-        nextAvg = nextUnits > 0 ? roundMoney((curUnits * curAvg) / nextUnits) : curAvg;
+        nextUnits = Number((curUnits + qty).toFixed(4));
+        nextAvg = nextUnits > 0 ? roundMoney(divMoney(mulMoney(curUnits, curAvg), nextUnits)) : curAvg;
       } else if (body.type === "SPLIT" && body.splitRatio && body.splitRatio > 0) {
-        nextUnits = Math.round(curUnits * body.splitRatio * 10000) / 10000;
-        nextAvg = roundMoney(curAvg / body.splitRatio);
-      } else if (body.type === "SELL" || body.type === "SWITCH_OUT") {
-        nextUnits = Math.max(0, Math.round((curUnits - qty) * 10000) / 10000);
+        nextUnits = Number((curUnits * body.splitRatio).toFixed(4));
+        nextAvg = roundMoney(divMoney(curAvg, body.splitRatio));
+      } else if (body.type === "DEMERGER") {
+        const splitFrac = body.costSplitRatio ?? (body.splitRatio && body.splitRatio > 0 && body.splitRatio < 1 ? body.splitRatio : null);
+        if (splitFrac !== null) {
+          nextAvg = roundMoney(mulMoney(curAvg, 1 - splitFrac));
+        }
+      } else if (body.type === "SELL" || body.type === "SWITCH_OUT" || body.type === "MERGER_OUT") {
+        nextUnits = Math.max(0, Number((curUnits - qty).toFixed(4)));
       }
 
-      await supabaseAdmin
-        .from("mutual_fund_holdings")
-        .update({
-          units: nextUnits,
-          avg_nav: nextAvg,
-          invested_amount: roundMoney(nextUnits * nextAvg),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", mfHolding.id)
-        .eq("user_id", userId!);
+      const { conflict, error: mfUpdErr } = await executeOptimisticHoldingWrite(
+        supabaseAdmin
+          .from("mutual_fund_holdings")
+          .update({
+            units: nextUnits,
+            avg_nav: nextAvg,
+            invested_amount: roundMoney(mulMoney(nextUnits, nextAvg)),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", mfHolding.id)
+          .eq("user_id", userId!)
+          .eq("units", mfHolding.units)
+      );
+      if (conflict || mfUpdErr) {
+        await rollbackTransactionRow("mutual_fund_transactions", String(mfTx.id), userId!);
+        return apiError(
+          conflict
+            ? "Mutual fund units changed concurrently; rolled back transaction. Please retry."
+            : "Failed updating mutual fund holding after transaction; rolled back.",
+          conflict ? "CONFLICT" : "DATABASE_ERROR",
+          conflict ? 409 : 500,
+          undefined,
+          req
+        );
+      }
     }
 
     await invalidateUserCaches(userId!, ["PORTFOLIO", "ANALYTICS", "TAX"]);

@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
+import { postReversalJournalForSource, postTransferJournal } from "@/lib/backend/ledgerJournal";
 import { logger } from "@/utils/logger";
 
 const CreateTransferSchema = z
@@ -138,6 +139,19 @@ export const POST = createApiRoute({
       return apiError("Failed to record transfer.", "DATABASE_ERROR", 500, undefined, req);
     }
 
+    const transferId = (result as { transfer_id?: string; id?: string } | null)?.transfer_id ?? (result as { id?: string } | null)?.id;
+    if (transferId) {
+      await postTransferJournal({
+        userId: userId!,
+        transferId: String(transferId),
+        fromAccountId: body.from_account_id,
+        toAccountId: body.to_account_id,
+        amount: body.amount,
+        date: transferDate,
+        notes: body.notes,
+      }).catch(() => {});
+    }
+
     await invalidateUserCaches(
       userId,
       ["ACCOUNTS", "TRANSFERS", "LEDGER", "PORTFOLIO", "ANALYTICS"],
@@ -179,6 +193,18 @@ export const DELETE = createApiRoute({
 
     const resultObj = (typeof result === "object" && result !== null ? result : {}) as Record<string, unknown>;
     const rawDate = resultObj.transfer_date ?? resultObj.date;
+    const reversalDate =
+      typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+        ? rawDate.slice(0, 10)
+        : getLocalDateString(new Date(), "Asia/Kolkata");
+    await postReversalJournalForSource({
+      userId: userId!,
+      sourceTable: "transfers",
+      sourceId: id,
+      reversalDate,
+      reason: "transfer_deleted",
+      idempotencySuffix: `del_${id}`,
+    }).catch(() => {});
     const monthPrefix =
       typeof rawDate === "string" && /^\d{4}-\d{2}/.test(rawDate) ? rawDate.slice(0, 7) : undefined;
 

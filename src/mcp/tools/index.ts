@@ -196,6 +196,9 @@ export function registerMcpTools(
       date: ISO_DATE_SCHEMA.optional().describe("Date of expense (YYYY-MM-DD, defaults to today)"),
       notes: z.string().max(500).optional().describe("Optional context or notes"),
       tags: z.array(z.string().max(64)).max(20).optional().describe("Optional categorization tags"),
+      excludeFromCashflow: z.boolean().optional().describe("Exclude from monthly cashflow analytics"),
+      refundAmount: z.number().min(0).optional().describe("Partial refund offset in INR"),
+      idempotencyKey: z.string().min(4).max(128).optional().describe("Optional idempotency key"),
     },
     async (params) => {
       try {
@@ -227,6 +230,7 @@ export function registerMcpTools(
       frequency: z.string().max(40).optional().default("ONE_TIME").describe("Frequency (e.g. ONE_TIME, MONTHLY)"),
       notes: z.string().max(500).optional().describe("Optional notes"),
       tags: z.array(z.string().max(64)).max(20).optional().describe("Optional tags"),
+      idempotencyKey: z.string().min(4).max(128).optional().describe("Optional idempotency key"),
     },
     async (params) => {
       try {
@@ -255,6 +259,7 @@ export function registerMcpTools(
       amount: z.number().positive().describe("Transfer amount strictly > 0"),
       date: ISO_DATE_SCHEMA.optional().describe("Date of transfer (YYYY-MM-DD, defaults to today)"),
       notes: z.string().max(500).optional().describe("Optional transfer notes"),
+      idempotencyKey: z.string().min(4).max(128).optional().describe("Optional idempotency key"),
     },
     async (params) => {
       try {

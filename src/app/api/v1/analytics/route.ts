@@ -2,7 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 import { getCurrentMonthYear, formatMonthDisplay, getLocalDateString } from "@/utils/monthUtils";
-import { apiSuccess, apiError } from "@/utils/apiResponse";
+import { apiSuccess, apiError, safeServerErrorMessage } from "@/utils/apiResponse";
 import { NextRequest } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backend/queryParams";
@@ -818,7 +818,7 @@ async function handleAnalytics({
       if (realEstateResult.status === "ERROR") {
         degradedSources.push("real_estate_properties");
         staleWarnings.push(
-          `Real estate holdings could not be loaded (${realEstateResult.errorMessage || "query error"}); property valuation excluded from Net Worth.`
+          `Real estate holdings could not be loaded (${safeServerErrorMessage(realEstateResult.errorMessage, "query error")}); property valuation excluded from Net Worth.`
         );
       } else if (realEstateResult.status === "MISSING_TABLE") {
         degradedSources.push("real_estate_properties");
@@ -828,7 +828,7 @@ async function handleAnalytics({
       if (retirementResult.status === "ERROR") {
         degradedSources.push("retirement_accounts");
         staleWarnings.push(
-          `Retirement accounts could not be loaded (${retirementResult.errorMessage || "query error"}); EPF/PPF/NPS corpus excluded from Net Worth.`
+          `Retirement accounts could not be loaded (${safeServerErrorMessage(retirementResult.errorMessage, "query error")}); EPF/PPF/NPS corpus excluded from Net Worth.`
         );
       } else if (retirementResult.status === "MISSING_TABLE") {
         degradedSources.push("retirement_accounts");

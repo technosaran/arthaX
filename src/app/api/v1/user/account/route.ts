@@ -7,8 +7,15 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getSafeRedisStrictBridge } from "@/lib/backend/redisStrictBridge";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/redis";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
-import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { isMissingRelationError, isMissingRpcError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
+import {
+  MAX_RECENT_AUTH_SECONDS,
+  clearStepUpCookie,
+  evaluateStepUpStatus,
+  recordSecurityEvent,
+  verifyPasswordCredential,
+} from "@/lib/backend/stepUpAuth";
 import {
   VAULT_BUCKET,
   bestEffortRevokeExternalIntegrations,
@@ -20,6 +27,7 @@ const DeleteAccountSchema = z.object({
   confirmation: z.string().refine((val) => val.trim().toUpperCase() === "DELETE MY ACCOUNT", {
     message: 'Confirmation phrase must be "DELETE MY ACCOUNT".',
   }),
+  password: z.string().min(1).max(256).optional(),
 });
 
 type StageStatus = "pending" | "completed" | "skipped" | "failed" | "retryable";
@@ -93,11 +101,47 @@ async function clearDeletionCheckpoint(userId: string): Promise<void> {
 export const DELETE = createApiRoute({
   auth: "required",
   rateLimit: { limit: 5, windowSeconds: 3600, failClosed: true, keyPrefix: "account_delete" },
+  maxBodySize: 16 * 1024,
   schema: DeleteAccountSchema,
-  handler: async ({ userId, body, req }) => {
+  handler: async ({ user, userId, authTime, sessionId, aal, body, req }) => {
     if (!body || body.confirmation.trim().toUpperCase() !== "DELETE MY ACCOUNT") {
       return apiError('Confirmation phrase must be "DELETE MY ACCOUNT".', "VALIDATION_ERROR", 400, undefined, req);
     }
+    const stepUpStatus = await evaluateStepUpStatus(req, { user, userId, authTime, sessionId, aal });
+    if (!stepUpStatus.verified) {
+      if (!body.password) {
+        return apiError(
+          "Recent authentication required (within 15 minutes) or valid password confirmation is required to delete your account.",
+          "STEP_UP_AUTH_REQUIRED",
+          403,
+          { stepUpRequired: true, maxAgeSeconds: MAX_RECENT_AUTH_SECONDS },
+          req
+        );
+      }
+      const passwordOk = await verifyPasswordCredential(user?.email, body.password);
+      if (!passwordOk) {
+        await recordSecurityEvent({
+          userId: userId!,
+          eventType: "ACCOUNT_DELETE_STEP_UP_FAILED",
+          severity: "HIGH",
+          req,
+        });
+        return apiError(
+          "Invalid password confirmation for account deletion.",
+          "INVALID_STEP_UP_PASSWORD",
+          403,
+          undefined,
+          req
+        );
+      }
+    }
+    await recordSecurityEvent({
+      userId: userId!,
+      eventType: "ACCOUNT_DELETION_INITIATED",
+      severity: "CRITICAL",
+      req,
+      metadata: { via: stepUpStatus.verified ? stepUpStatus.via : "password" },
+    });
     logger.warn(`[Audit Trail] User ${userId} initiated full account deletion`, "AccountDeleteAPI");
 
     const priorCheckpoint = await loadDeletionCheckpoint(userId!);
@@ -214,20 +258,31 @@ export const DELETE = createApiRoute({
         settingsErr
       );
     }
-    try {
-      const { error: revErr } = await supabaseAdmin.rpc("fn_purge_user_revisions_for_account_deletion", {
-        p_user_id: userId!,
-      });
-      if (revErr && !isMissingRelationError(revErr) && !String(revErr.message || "").toLowerCase().includes("could not find the function")) {
-        return failStage(
-          "wipe_settings",
-          safeServerErrorMessage(revErr, "Failed to purge immutable revision history during account deletion."),
-          "DATABASE_ERROR",
-          revErr
-        );
+    if (typeof (supabaseAdmin as { rpc?: unknown }).rpc === "function") {
+      try {
+        const revRes = (await supabaseAdmin.rpc("fn_purge_user_revisions_for_account_deletion", {
+          p_user_id: userId!,
+        })) as { error?: { code?: string | null; message?: string | null } | null } | undefined;
+        const revErr = revRes?.error;
+        if (revErr && !isMissingRpcError(revErr) && !isMissingRelationError(revErr)) {
+          return failStage(
+            "wipe_settings",
+            safeServerErrorMessage(revErr, "Failed to purge immutable revision history during account deletion."),
+            "DATABASE_ERROR",
+            revErr
+          );
+        }
+      } catch (revEx: unknown) {
+        const errLike = revEx as { code?: string | null; message?: string | null } | null;
+        if (!isMissingRpcError(errLike) && !isMissingRelationError(errLike)) {
+          return failStage(
+            "wipe_settings",
+            safeServerErrorMessage(revEx, "Failed to purge immutable revision history during account deletion."),
+            "DATABASE_ERROR",
+            revEx
+          );
+        }
       }
-    } catch {
-      // Non-fatal in mocked unit tests without SQL RPC
     }
     checkpoint.stages.wipe_settings = "completed";
     await saveDeletionCheckpoint(checkpoint);
@@ -344,7 +399,7 @@ export const DELETE = createApiRoute({
     checkpoint.stages.delete_auth_user = "completed";
     await clearDeletionCheckpoint(userId!);
 
-    return apiSuccess(
+    const response = apiSuccess(
       {
         deleted: true,
         resumedFromCheckpoint: Boolean(priorCheckpoint),
@@ -355,5 +410,6 @@ export const DELETE = createApiRoute({
       200,
       req
     );
+    return clearStepUpCookie(response);
   },
 });

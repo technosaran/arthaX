@@ -10,6 +10,12 @@ import { buildTagsWithSemantics, ExpenseSplitItem } from "@/utils/transactionSem
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
+import { getLocalDateString } from "@/utils/monthUtils";
+import {
+  postExpenseJournal,
+  postIncomeJournal,
+  postReversalJournalForSource,
+} from "@/lib/backend/ledgerJournal";
 import { z } from "zod";
 
 function isExpensePotentiallyFamily(row: {
@@ -310,12 +316,29 @@ export const POST = createApiRoute({
           .eq("id", createdExpenseId)
           .eq("user_id", userId!);
         if (semanticErr) {
+          try {
+            await supabaseAdmin.rpc("fn_delete_expense_atomic", {
+              p_expense_id: createdExpenseId,
+              p_user_id: userId!,
+            });
+          } catch {}
           logger.error("Failed persisting expense semantic attributes", "TransactionsAPI", semanticErr, {
             userId,
             expenseId: createdExpenseId,
           });
           return apiError("Failed to persist expense metadata.", "DATABASE_ERROR", 500, undefined, req);
         }
+      }
+      if (createdExpenseId) {
+        await postExpenseJournal({
+          userId: userId!,
+          expenseId: createdExpenseId,
+          accountId: data.account_id || null,
+          amount: data.amount,
+          date: data.date,
+          title: data.title,
+          category: data.category,
+        }).catch(() => {});
       }
       rpcResponse = result;
     } else {
@@ -333,6 +356,18 @@ export const POST = createApiRoute({
       if (rpcErr) {
         logger.error("Failed to record income RPC", "TransactionsAPI", { error: rpcErr.message });
         return apiError("Failed to record income.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
+      const createdIncomeId = (result as { income_id?: string } | null)?.income_id;
+      if (createdIncomeId) {
+        await postIncomeJournal({
+          userId: userId!,
+          incomeId: createdIncomeId,
+          accountId: data.account_id || null,
+          amount: data.amount,
+          date: data.date,
+          title: data.title,
+          category: data.category,
+        }).catch(() => {});
       }
       rpcResponse = result;
     }
@@ -441,6 +476,18 @@ export const DELETE = createApiRoute({
 
     const resultObj = (typeof result === "object" && result !== null ? result : {}) as Record<string, unknown>;
     const rawDate = resultObj.expense_date ?? resultObj.received_date ?? resultObj.date;
+    const reversalDate =
+      typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+        ? rawDate.slice(0, 10)
+        : getLocalDateString(new Date(), "Asia/Kolkata");
+    await postReversalJournalForSource({
+      userId: userId!,
+      sourceTable: type === "expense" ? "expenses" : "income",
+      sourceId: id,
+      reversalDate,
+      reason: "transaction_deleted",
+      idempotencySuffix: `del_${id}`,
+    }).catch(() => {});
     const monthPrefix =
       typeof rawDate === "string" && /^\d{4}-\d{2}/.test(rawDate) ? rawDate.slice(0, 7) : undefined;
 
@@ -602,6 +649,41 @@ export const PATCH = createApiRoute({
       (typeof result === "object" && "success" in result && (result as { success?: boolean }).success === false)
     ) {
       return apiNotFound("Transaction not found or unauthorized.", req);
+    }
+
+    const patchNonce = req.headers.get("idempotency-key")?.trim() || crypto.randomUUID();
+    await postReversalJournalForSource({
+      userId: userId!,
+      sourceTable: body.type === "expense" ? "expenses" : "income",
+      sourceId: body.id,
+      reversalDate: body.date,
+      reason: "transaction_adjusted",
+      idempotencySuffix: `adj_rev_${patchNonce}`,
+    }).catch(() => {});
+    if (body.type === "expense") {
+      await postExpenseJournal({
+        userId: userId!,
+        expenseId: body.id,
+        accountId: body.account_id || null,
+        amount: body.amount,
+        date: body.date,
+        title: body.title,
+        category: body.category,
+        entryType: "ADJUSTMENT",
+        idempotencySuffix: `adj_${patchNonce}`,
+      }).catch(() => {});
+    } else {
+      await postIncomeJournal({
+        userId: userId!,
+        incomeId: body.id,
+        accountId: body.account_id || null,
+        amount: body.amount,
+        date: body.date,
+        title: body.title,
+        category: body.category,
+        entryType: "ADJUSTMENT",
+        idempotencySuffix: `adj_${patchNonce}`,
+      }).catch(() => {});
     }
 
     const monthPrefix = body.date.slice(0, 7);

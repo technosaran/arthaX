@@ -9,6 +9,8 @@ import { fetchBinanceApiRestrictions, fetchBinanceSpotAccount } from "@/utils/bi
 import { encryptSensitiveData } from "@/utils/crypto";
 import { z } from "zod";
 
+const MAX_BINANCE_CONNECT_BODY_BYTES = 16 * 1024;
+
 const ConnectSchema = z.object({
   apiKey: z.string().min(10, "Valid Binance API Key is required").max(128),
   apiSecret: z.string().min(10, "Valid Binance API Secret is required").max(128),
@@ -36,9 +38,20 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const contentLengthHeader = req.headers.get("content-length");
+    if (contentLengthHeader) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_BINANCE_CONNECT_BODY_BYTES) {
+        return apiError("Request body too large.", "PAYLOAD_TOO_LARGE", 413, undefined, req);
+      }
+    }
     let body: unknown;
     try {
-      body = await req.json();
+      const rawText = await req.text();
+      if (Buffer.byteLength(rawText, "utf8") > MAX_BINANCE_CONNECT_BODY_BYTES) {
+        return apiError("Request body too large.", "PAYLOAD_TOO_LARGE", 413, undefined, req);
+      }
+      body = JSON.parse(rawText);
     } catch {
       return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
     }

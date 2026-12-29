@@ -129,9 +129,10 @@ export async function bestEffortRevokeExternalIntegrations(userId: string): Prom
         decryptSensitiveData(row.access_token_encrypted || "", "gmail-tokens");
       if (!tokenToRevoke) continue;
       try {
-        const res = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`, {
+        const res = await fetch("https://oauth2.googleapis.com/revoke", {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: tokenToRevoke }).toString(),
           signal: AbortSignal.timeout(4000),
         });
         if (res.ok) gmailRevoked += 1;

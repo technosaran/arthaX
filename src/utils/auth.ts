@@ -11,6 +11,8 @@ export interface AuthResult {
   userId: string | null;
   error: string | null;
   authTime?: number;
+  sessionId?: string;
+  aal?: string;
 }
 
 /**
@@ -84,12 +86,18 @@ function claimsToUser(claims: Record<string, unknown> | undefined | null): User 
       return null;
     }
   }
+  const lastSignInAt =
+    typeof claims.last_sign_in_at === "string" && claims.last_sign_in_at.trim()
+      ? claims.last_sign_in_at
+      : undefined;
+
   return {
     id: sub,
     aud: "authenticated",
     role: "authenticated",
     email: typeof claims.email === "string" ? claims.email : undefined,
     phone: typeof claims.phone === "string" ? claims.phone : undefined,
+    last_sign_in_at: lastSignInAt,
     app_metadata:
       claims.app_metadata && typeof claims.app_metadata === "object"
         ? (claims.app_metadata as User["app_metadata"])
@@ -106,13 +114,9 @@ function extractAuthTimeSeconds(
   claims?: Record<string, unknown> | null,
   user?: User | null
 ): number | undefined {
-  if (claims) {
-    if (typeof claims.auth_time === "number" && Number.isFinite(claims.auth_time)) {
-      return claims.auth_time;
-    }
-    if (typeof claims.iat === "number" && Number.isFinite(claims.iat)) {
-      return claims.iat;
-    }
+  // Never fall back to claims.iat: token refresh mints a new iat without interactive re-auth.
+  if (claims && typeof claims.auth_time === "number" && Number.isFinite(claims.auth_time)) {
+    return claims.auth_time;
   }
   const lastSignIn = user?.last_sign_in_at;
   if (typeof lastSignIn === "string" && lastSignIn.trim()) {
@@ -122,6 +126,17 @@ function extractAuthTimeSeconds(
     }
   }
   return undefined;
+}
+
+function extractClaimMetadata(claims?: Record<string, unknown> | null): {
+  sessionId?: string;
+  aal?: string;
+} {
+  if (!claims) return {};
+  return {
+    sessionId: typeof claims.session_id === "string" && claims.session_id.trim() ? claims.session_id : undefined,
+    aal: typeof claims.aal === "string" && claims.aal.trim() ? claims.aal : undefined,
+  };
 }
 
 export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResult> {
@@ -153,11 +168,13 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
         );
         const claimedUser = claimsToUser(claimsRes.data?.claims);
         if (claimedUser && !claimsRes.error) {
+          const meta = extractClaimMetadata(claimsRes.data?.claims);
           return {
             user: claimedUser,
             userId: claimedUser.id,
             error: null,
             authTime: extractAuthTimeSeconds(claimsRes.data?.claims, claimedUser),
+            ...meta,
           };
         }
         return {
@@ -208,11 +225,13 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
       );
       const claimedUser = claimsToUser(claimsRes.data?.claims);
       if (claimedUser && !claimsRes.error) {
+        const meta = extractClaimMetadata(claimsRes.data?.claims);
         return {
           user: claimedUser,
           userId: claimedUser.id,
           error: null,
           authTime: extractAuthTimeSeconds(claimsRes.data?.claims, claimedUser),
+          ...meta,
         };
       }
       return { user: null, userId: null, error: claimsRes.error?.message || "Unauthorized" };

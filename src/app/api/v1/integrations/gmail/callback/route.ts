@@ -17,8 +17,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ success: false, error: "Untrusted request origin." }, { status: 400 });
   }
   const clientIp = getClientIp(req);
-  const rl = await rateLimit(`gmail_oauth_cb:${clientIp}`, 30, 60);
+  const rl = await rateLimit(`gmail_oauth_cb:${clientIp}`, 30, 60, { failClosed: true });
   if (!rl.success) {
+    if (rl.backend === "fail_closed") {
+      return NextResponse.json(
+        { success: false, error: "Distributed rate limiting is temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    }
     return NextResponse.redirect(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Too many OAuth callback requests. Please wait a minute.")}`
     );

@@ -4,6 +4,8 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
+import { calculateAccruedInterestTS, solveBondYtmTS } from "@/lib/engine/fixedIncomeEngine";
+import { getLocalDateString } from "@/utils/monthUtils";
 import { logger } from "@/utils/logger";
 import {
   roundMoney,
@@ -107,9 +109,13 @@ export const GET = createApiRoute({
     let totalCurrentValue = 0;
     let totalFaceValue = 0;
     let totalAnnualInterest = 0;
+    let totalAccruedInterest = 0;
     let weightedCouponNumerator = 0;
     let weightedYtmNumerator = 0;
     let weightedYtmDenominator = 0;
+    const todayIso = getLocalDateString(new Date(), "Asia/Kolkata");
+    const todayUtc = new Date(`${todayIso}T00:00:00Z`);
+    const enrichedHoldings: Array<Record<string, unknown>> = [];
 
     const platformBreakdown: Record<string, { count: number; invested: number }> = {
       INDIABONDS: { count: 0, invested: 0 },
@@ -145,6 +151,47 @@ export const GET = createApiRoute({
       const bondInvested = Number(bond.invested_amount) > 0 ? Number(bond.invested_amount) : mulMoney(qty, buyPrice);
       const bondCurrent = mulMoney(qty, curPrice);
       const bondAnnualCoupon = divMoney(mulMoney(bondFaceTotal, couponRate), 100);
+
+      const freqNum =
+        bond.coupon_frequency === "MONTHLY" ? 12
+        : bond.coupon_frequency === "QUARTERLY" ? 4
+        : bond.coupon_frequency === "SEMI_ANNUAL" ? 2
+        : 1;
+      const matDt = bond.maturity_date ? new Date(`${String(bond.maturity_date).slice(0, 10)}T00:00:00Z`) : null;
+      const yrsToMat = matDt && matDt > todayUtc ? Math.max(0.01, (matDt.getTime() - todayUtc.getTime()) / (365 * 86_400_000)) : 0;
+
+      let accruedInterest = 0;
+      let daysAccrued = 0;
+      const rawLastCpn = (bond as Record<string, unknown>).last_coupon_date as string | null | undefined;
+      let inferredLastCpn: Date | null = rawLastCpn ? new Date(`${String(rawLastCpn).slice(0, 10)}T00:00:00Z`) : null;
+      if (!inferredLastCpn && bond.next_coupon_date && bond.coupon_frequency !== "CUMULATIVE_AT_MATURITY") {
+        const nextDt = new Date(`${String(bond.next_coupon_date).slice(0, 10)}T00:00:00Z`);
+        if (Number.isFinite(nextDt.getTime())) {
+          const stepMonths = Math.max(1, Math.floor(12 / freqNum));
+          const prevDt = new Date(nextDt.getTime());
+          prevDt.setUTCMonth(prevDt.getUTCMonth() - stepMonths);
+          if (prevDt < todayUtc) inferredLastCpn = prevDt;
+        }
+      }
+      if (inferredLastCpn && couponRate > 0 && qty > 0) {
+        const accRes = calculateAccruedInterestTS(faceVal, couponRate, inferredLastCpn, todayUtc, freqNum, "ACTUAL_ACTUAL");
+        accruedInterest = mulMoney(accRes.accrued_interest, qty);
+        daysAccrued = accRes.days_accrued;
+      }
+      const ytmRes =
+        yrsToMat > 0 && curPrice > 0 && faceVal > 0
+          ? solveBondYtmTS(curPrice, faceVal, couponRate, yrsToMat, freqNum)
+          : { ytm_pct: null, macaulay_duration_years: null, modified_duration_years: null, status: "UNKNOWN" };
+
+      totalAccruedInterest = addMoney(totalAccruedInterest, accruedInterest);
+      enrichedHoldings.push({
+        ...bond,
+        accrued_interest: accruedInterest,
+        days_accrued: daysAccrued,
+        ytm_computed: ytmRes.ytm_pct,
+        macaulay_duration_years: ytmRes.macaulay_duration_years,
+        modified_duration_years: ytmRes.modified_duration_years,
+      });
 
       totalInvested = addMoney(totalInvested, bondInvested);
       totalCurrentValue = addMoney(totalCurrentValue, bondCurrent);
@@ -209,7 +256,7 @@ export const GET = createApiRoute({
     const totalReturnsPercent = totalInvested > 0 ? percentMoney(totalPnl, totalInvested, { clamp: false }) : 0;
 
     return {
-      holdings,
+      holdings: enrichedHoldings,
       transactions,
       accounts,
       zerodhaDematAccount: zerodhaAccount || null,
@@ -219,6 +266,7 @@ export const GET = createApiRoute({
         totalCurrentValue: roundMoney(totalCurrentValue),
         totalFaceValue: roundMoney(totalFaceValue),
         totalAnnualInterest: roundMoney(totalAnnualInterest),
+        totalAccruedInterest: roundMoney(totalAccruedInterest),
         monthlyPassiveIncome: roundMoney(divMoney(totalAnnualInterest, 12)),
         weightedCouponRate: roundMoney(weightedCouponRate),
         weightedYtm: roundMoney(weightedYtm),

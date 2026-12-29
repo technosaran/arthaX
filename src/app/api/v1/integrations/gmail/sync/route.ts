@@ -169,13 +169,26 @@ export const POST = createApiRoute({
     }
 
     if (!syncResult.success && syncResult.status === "FAILED") {
+      const safeSyncDetails = {
+        status: syncResult.status,
+        statementsCount: syncResult.statementsCount,
+        casStatementsCount: syncResult.casStatementsCount ?? 0,
+        transactionsImported: syncResult.transactionsImported ?? 0,
+        failedCount: syncResult.failedCount ?? 0,
+        passwordRequired: Boolean(syncResult.passwordRequired),
+        passwordBanks: syncResult.passwordBanks,
+        passwordHints: syncResult.passwordHints,
+        passwordRequiredStatements: syncResult.passwordRequiredStatements,
+        rateLimited: Boolean(syncResult.rateLimited),
+        retryAfterSeconds: syncResult.retryAfterSeconds,
+      };
       if (syncResult.rateLimited) {
         const retrySecs = syncResult.retryAfterSeconds || 65;
         const rateRes = apiError(
-          syncResult.error || "Gmail API rate limit reached. Please retry after a short cooldown.",
+          "Gmail API rate limit reached. Please retry after a short cooldown.",
           "RATE_LIMIT_EXCEEDED",
           429,
-          syncResult,
+          safeSyncDetails,
           req
         );
         rateRes.headers.set("Retry-After", String(retrySecs));
@@ -187,11 +200,11 @@ export const POST = createApiRoute({
         isPassword
           ? (syncResult.error || "Gmail statement is password-protected.")
           : isUnavailable
-            ? (syncResult.error || "Calculation engine is temporarily unavailable. Please try again shortly.")
+            ? "Calculation engine is temporarily unavailable. Please try again shortly."
             : safeServerErrorMessage(syncResult.error, "Gmail statement synchronization failed"),
         isPassword ? "PASSWORD_REQUIRED" : isUnavailable ? "SERVICE_UNAVAILABLE" : "SYNC_FAILED",
         isPassword ? 422 : isUnavailable ? 503 : 500,
-        syncResult,
+        safeSyncDetails,
         req
       );
     }

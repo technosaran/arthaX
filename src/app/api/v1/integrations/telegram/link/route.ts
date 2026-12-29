@@ -7,6 +7,7 @@ import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { extractRequestId, safeServerErrorMessage } from "@/utils/apiResponse";
+import { hashTelegramLinkToken, TELEGRAM_LINK_TOKEN_TTL_SECONDS } from "@/utils/telegram";
 import { logger } from "@/utils/logger";
 
 function generateCode(): string {
@@ -25,19 +26,16 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  // Rate limit: 60 requests per minute per user
-  const rl = await rateLimit(`tg_link_get:${userId}`, 60, 60);
+  // Rate limit: 60 requests per minute per user (fail closed on Redis outage)
+  const rl = await rateLimit(`tg_link_get:${userId}`, 60, 60, { failClosed: true });
   if (!rl.success) {
-    return NextResponse.json(
-      { success: false, error: "Too many requests. Please slow down.", requestId },
-      { status: 429, headers: { "X-Request-Id": requestId } }
-    );
+    return apiRateLimitFailure(rl, "Too many requests. Please slow down.", req);
   }
 
   try {
     const { data: settings, error: settingsErr } = await supabaseAdmin
       .from("user_settings")
-      .select("id, name, telegram_chat_id, telegram_username, telegram_link_token, telegram_linked_at")
+      .select("id, name, telegram_chat_id, telegram_username, telegram_linked_at, telegram_link_token_expires_at")
       .eq("id", userId)
       .maybeSingle();
 
@@ -53,19 +51,12 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const linkToken = settings?.telegram_link_token || null;
-
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
-    const targetToken = linkToken || "";
-    const deepLink = targetToken
-      ? `https://telegram.me/${botUsername}?start=${encodeURIComponent(targetToken)}`
-      : `https://telegram.me/${botUsername}`;
-    const appUri = targetToken
-      ? `tg://resolve?domain=${botUsername}&start=${encodeURIComponent(targetToken)}`
-      : `tg://resolve?domain=${botUsername}`;
-    const webTelegramUrl = targetToken
-      ? `https://web.telegram.org/a/#?tgaddr=${encodeURIComponent(`tg://resolve?domain=${botUsername}&start=${targetToken}`)}`
-      : `https://web.telegram.org/a/#?tgaddr=${encodeURIComponent(`tg://resolve?domain=${botUsername}`)}`;
+    const expiresAt = (settings as { telegram_link_token_expires_at?: string | null } | null)?.telegram_link_token_expires_at || null;
+    const hasActiveToken = Boolean(expiresAt && Number.isFinite(Date.parse(expiresAt)) && Date.parse(expiresAt) > Date.now());
+    const deepLink = `https://telegram.me/${botUsername}`;
+    const appUri = `tg://resolve?domain=${botUsername}`;
+    const webTelegramUrl = `https://web.telegram.org/a/#?tgaddr=${encodeURIComponent(appUri)}`;
 
     return NextResponse.json(
       {
@@ -74,7 +65,9 @@ export async function GET(req: NextRequest) {
         telegram_username: settings?.telegram_username || null,
         telegram_chat_id: settings?.telegram_chat_id || null,
         telegram_linked_at: settings?.telegram_linked_at || null,
-        link_token: linkToken || null,
+        link_token: null,
+        has_active_token: hasActiveToken,
+        link_token_expires_at: hasActiveToken ? expiresAt : null,
         bot_username: botUsername,
         deep_link: deepLink,
         app_uri: appUri,
@@ -162,14 +155,15 @@ export async function POST(req: NextRequest) {
     const userName = user.user_metadata?.full_name || user.email?.split("@")[0] || "User";
 
     if (action === "unlink") {
-      const freshToken = generateCode();
       const { error: unlinkErr } = await supabaseAdmin
         .from("user_settings")
         .update({
           telegram_chat_id: null,
           telegram_username: null,
           telegram_linked_at: null,
-          telegram_link_token: freshToken,
+          telegram_link_token: null,
+          telegram_link_token_hash: null,
+          telegram_link_token_expires_at: null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", userId);
@@ -207,7 +201,7 @@ export async function POST(req: NextRequest) {
         {
           success: true,
           is_linked: false,
-          link_token: freshToken,
+          link_token: null,
           message: "Telegram disconnected successfully.",
           requestId,
         },
@@ -215,15 +209,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Default: generate fresh token
+    // Default: generate fresh short-lived, single-use token (only SHA-256 hash is persisted)
+    const { data: existingSettings } = await supabaseAdmin
+      .from("user_settings")
+      .select("id, name")
+      .eq("id", userId)
+      .maybeSingle();
+
     const newToken = generateCode();
+    const tokenHash = hashTelegramLinkToken(newToken);
+    const expiresAt = new Date(Date.now() + TELEGRAM_LINK_TOKEN_TTL_SECONDS * 1000).toISOString();
+    const preservedName =
+      (existingSettings as { name?: string | null } | null)?.name?.trim() || userName;
+
     const { error: upsertErr } = await supabaseAdmin
       .from("user_settings")
       .upsert(
         {
           id: userId,
-          name: userName,
-          telegram_link_token: newToken,
+          name: preservedName,
+          telegram_link_token: null,
+          telegram_link_token_hash: tokenHash,
+          telegram_link_token_expires_at: expiresAt,
           updated_at: new Date().toISOString(),
         },
         { onConflict: "id" }
@@ -254,6 +261,7 @@ export async function POST(req: NextRequest) {
       {
         success: true,
         link_token: newToken,
+        expires_at: expiresAt,
         bot_username: botUsername,
         deep_link: deepLink,
         app_uri: appUri,

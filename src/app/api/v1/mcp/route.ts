@@ -12,6 +12,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { rateLimit } from "@/utils/rateLimit";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { getCorsHeaders, resolveMcpUser } from "@/lib/backend/mcpRouteAuth";
+import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 
 const MAX_MCP_BODY_BYTES = 1024 * 1024;
@@ -87,8 +88,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const contentType = (req.headers.get("content-type") || "").toLowerCase();
-  if (contentType && !contentType.includes("application/json")) {
+  const rawContentType = (req.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (rawContentType !== "application/json" && !rawContentType.endsWith("+json")) {
     return NextResponse.json(
       {
         jsonrpc: "2.0",
@@ -118,6 +119,20 @@ export async function POST(req: NextRequest) {
         headers: corsHeaders,
       }
     );
+  }
+
+  if (auth.authMethod === "cookie_session") {
+    const csrfError = verifyMutationCsrfOrigin(req, auth.userId);
+    if (csrfError) {
+      return NextResponse.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32003, message: "Cross-origin cookie-authenticated MCP request rejected." },
+        },
+        { status: 403, headers: corsHeaders }
+      );
+    }
   }
 
   const userRl = await rateLimit(`mcp_user:${auth.userId}`, 60, 60, { failClosed: true });

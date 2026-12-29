@@ -6,8 +6,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
 import { getLocalDateString } from "../../utils/monthUtils";
+import { isBeforeLaunchCutoff } from "../../utils/launchCutoff";
 import { invalidateUserCaches } from "../../lib/backend/cacheInvalidation";
 import { resolveFamilyExpenseAttribution, type FamilyMemberMatcherInput } from "../../utils/familyMatcher";
+import { buildTagsWithSemantics } from "../../utils/transactionSemantics";
+import {
+  postExpenseJournal,
+  postIncomeJournal,
+  postTransferJournal,
+} from "../../lib/backend/ledgerJournal";
 
 export interface RecordExpenseParams {
   accountId: string;
@@ -17,6 +24,9 @@ export interface RecordExpenseParams {
   date?: string;
   notes?: string;
   tags?: string[];
+  excludeFromCashflow?: boolean;
+  refundAmount?: number;
+  idempotencyKey?: string;
 }
 
 export interface RecordIncomeParams {
@@ -28,6 +38,7 @@ export interface RecordIncomeParams {
   frequency?: string;
   notes?: string;
   tags?: string[];
+  idempotencyKey?: string;
 }
 
 export interface RecordTransferParams {
@@ -36,6 +47,7 @@ export interface RecordTransferParams {
   amount: number;
   date?: string;
   notes?: string;
+  idempotencyKey?: string;
 }
 
 function validatePositiveFiniteAmount(amount: number) {
@@ -45,11 +57,14 @@ function validatePositiveFiniteAmount(amount: number) {
 }
 
 function resolveIstOrValidatedDate(dateStr?: string): string {
-  if (!dateStr) return getLocalDateString(new Date(), "Asia/Kolkata");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+  const resolved = !dateStr ? getLocalDateString(new Date(), "Asia/Kolkata") : dateStr;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(resolved)) {
     throw new Error("Invalid date format: expected YYYY-MM-DD.");
   }
-  return dateStr;
+  if (isBeforeLaunchCutoff(resolved)) {
+    throw new Error("Transactions prior to January 1, 2027 are not permitted (live launch cutoff).");
+  }
+  return resolved;
 }
 
 function extractRpcId(data: unknown, key: string): unknown {
@@ -84,12 +99,20 @@ export async function handleRecordExpense(
     // Fail open when mock/schema lacks family_members
   }
 
+  const baseTags =
+    params.excludeFromCashflow !== undefined || params.refundAmount !== undefined
+      ? buildTagsWithSemantics(params.tags || [], {
+          excludeFromCashflow: Boolean(params.excludeFromCashflow),
+          refundAmount: params.refundAmount ?? 0,
+        })
+      : params.tags || [];
+
   const familyAttr = resolveFamilyExpenseAttribution({
     members: familyMembers,
     title: params.title,
     category: params.category,
     notes: params.notes,
-    tags: params.tags || [],
+    tags: baseTags,
   });
 
   const { data, error } = await db.rpc("fn_record_expense_atomic", {
@@ -105,6 +128,21 @@ export async function handleRecordExpense(
 
   if (error) {
     throw new Error(`Failed to record expense: ${error.message}`);
+  }
+
+  const expenseId = extractRpcId(data, "expense_id");
+  if (typeof expenseId === "string" && expenseId) {
+    await postExpenseJournal({
+      userId,
+      expenseId,
+      accountId: params.accountId,
+      amount: params.amount,
+      date: expenseDate,
+      title: familyAttr.title,
+      category: familyAttr.category,
+      idempotencySuffix: params.idempotencyKey || "mcp",
+      db,
+    }).catch(() => {});
   }
 
   try {
@@ -160,6 +198,21 @@ export async function handleRecordIncome(
     throw new Error(`Failed to record income: ${error.message}`);
   }
 
+  const incomeId = extractRpcId(data, "income_id");
+  if (typeof incomeId === "string" && incomeId) {
+    await postIncomeJournal({
+      userId,
+      incomeId,
+      accountId: params.accountId,
+      amount: params.amount,
+      date: receivedDate,
+      title: params.title,
+      category: params.category,
+      idempotencySuffix: params.idempotencyKey || "mcp",
+      db,
+    }).catch(() => {});
+  }
+
   try {
     await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"], {
       monthPrefix: receivedDate.slice(0, 7),
@@ -199,6 +252,20 @@ export async function handleRecordTransfer(
 
   if (error) {
     throw new Error(`Failed to record transfer: ${error.message}`);
+  }
+
+  const transferId = extractRpcId(data, "transfer_id");
+  if (typeof transferId === "string" && transferId) {
+    await postTransferJournal({
+      userId,
+      transferId,
+      fromAccountId: params.fromAccountId,
+      toAccountId: params.toAccountId,
+      amount: params.amount,
+      date: transferDate,
+      notes: params.notes,
+      db,
+    }).catch(() => {});
   }
 
   try {

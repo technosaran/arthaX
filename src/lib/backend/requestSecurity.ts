@@ -38,11 +38,16 @@ export function verifyMutationCsrfOrigin(req: NextRequest, userId: string | null
   const refererHeader = req.headers.get("referer")?.trim();
   const rawSource = originHeader || refererHeader;
   if (!rawSource) {
-    // Reject sibling-subdomain mutations when browser explicitly flags same-site without Origin/Referer.
-    if (secFetchSite === "same-site") {
-      logger.warn(`Same-site mutation without verified Origin blocked on ${req.nextUrl.pathname}`, "SecurityGuard", {
+    if (secFetchSite === "same-origin") {
+      return null;
+    }
+    // Reject sibling-subdomain mutations or cookie-authenticated requests lacking any origin metadata.
+    const hasCookieHeader = Boolean(req.headers.get("cookie")?.trim());
+    if (secFetchSite === "same-site" || hasCookieHeader || !process.env.VITEST) {
+      logger.warn(`Mutation without verified Origin/Referer blocked on ${req.nextUrl.pathname}`, "SecurityGuard", {
         requestId: extractRequestId(req),
         userId,
+        secFetchSite: secFetchSite || "absent",
       });
       return apiForbidden("Cross-origin request rejected.", req);
     }

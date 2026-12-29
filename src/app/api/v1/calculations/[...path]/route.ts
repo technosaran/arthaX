@@ -16,6 +16,7 @@ import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { recordCalculationTelemetry } from "@/utils/telemetry";
 import { emitDurableCalculationTelemetry } from "@/lib/backend/durableTelemetry";
+import { syncCashflowShortageNotifications } from "@/lib/backend/ledgerJournal";
 import {
   executeAnomalyDetectionTS,
   executeBudgetAnalysisTS,
@@ -232,6 +233,7 @@ function isDeveloperOrAdmin(req: NextRequest, userId: string): boolean {
 
 function formatEngineResponse(data: Record<string, unknown> | null | undefined) {
   const isWrapped = data && typeof data === "object" && data.data && typeof data.data === "object";
+  const unwrapped = isWrapped ? (data!.data as Record<string, unknown>) : (data || {});
   const meta = data?.metadata as Record<string, unknown> | undefined;
   const fallbackTimestamp = new Date().toISOString();
   const resolvedProvenance =
@@ -242,6 +244,46 @@ function formatEngineResponse(data: Record<string, unknown> | null | undefined) 
         : typeof meta?.authoritative_engine === "string"
           ? meta.authoritative_engine
           : "python_afce";
+  const calcTimestamp =
+    typeof meta?.timestamp === "string"
+      ? meta.timestamp
+      : typeof data?.calculated_at === "string"
+        ? data.calculated_at
+        : fallbackTimestamp;
+  const currency =
+    typeof meta?.currency === "string"
+      ? meta.currency
+      : typeof unwrapped?.currency === "string"
+        ? unwrapped.currency
+        : "INR";
+  const formulaVersion =
+    typeof meta?.formula_version === "string" ? meta.formula_version : "1.0.0";
+  const sourceTimestamp =
+    typeof meta?.source_timestamp === "string"
+      ? meta.source_timestamp
+      : typeof meta?.market_data_timestamp === "string"
+        ? meta.market_data_timestamp
+        : calcTimestamp;
+  const provenancePayload =
+    meta && typeof meta === "object" && meta.provenance && typeof meta.provenance === "object"
+      ? (meta.provenance as Record<string, unknown>)
+      : {
+          calculation_id: typeof meta?.calculation_id === "string" ? meta.calculation_id : `ts_${Date.now().toString(36)}`,
+          formula_version: formulaVersion,
+          authoritative_engine: resolvedProvenance,
+          currency,
+          rounding_policy: typeof meta?.rounding_policy === "string" ? meta.rounding_policy : "ROUND_HALF_UP",
+          calculated_at: calcTimestamp,
+          source_timestamp: sourceTimestamp,
+          inputs: (meta?.explanation as Record<string, unknown> | undefined)?.inputs_summary ?? {},
+          explanation: meta?.explanation ?? {
+            formula_version: formulaVersion,
+            rounding_policy: "ROUND_HALF_UP",
+            currency,
+            calculated_at: calcTimestamp,
+            source_timestamp: sourceTimestamp,
+          },
+        };
   return {
     success: true,
     ...(data || {}),
@@ -252,17 +294,18 @@ function formatEngineResponse(data: Record<string, unknown> | null | undefined) 
       typeof meta?.authoritative_engine === "string"
         ? meta.authoritative_engine
         : resolvedProvenance,
-    calculation_timestamp:
-      typeof meta?.timestamp === "string"
-        ? meta.timestamp
-        : typeof data?.calculated_at === "string"
-          ? data.calculated_at
-          : fallbackTimestamp,
+    calculation_timestamp: calcTimestamp,
+    provenance: provenancePayload,
     ...(meta && typeof meta === "object"
       ? {
+          calculation_id: meta.calculation_id,
           execution_time_ms: meta.execution_time_ms,
           calculation_version: meta.version,
-          ...(typeof meta.formula_version === "string" ? { formula_version: meta.formula_version } : {}),
+          formula_version: formulaVersion,
+          currency,
+          rounding_policy: typeof meta.rounding_policy === "string" ? meta.rounding_policy : "ROUND_HALF_UP",
+          source_timestamp: sourceTimestamp,
+          explanation: meta.explanation,
           ...(typeof meta.valuation_date === "string" ? { valuation_date: meta.valuation_date } : {}),
           ...(typeof meta.market_data_timestamp === "string"
             ? { market_data_timestamp: meta.market_data_timestamp }
@@ -571,12 +614,22 @@ export async function POST(
       typeof pyResult.data.engine_provenance === "string"
         ? pyResult.data.engine_provenance
         : pyResult.engineProvenance;
+    const formatted = formatEngineResponse({
+      ...pyResult.data,
+      _engine: typeof pyResult.data._engine === "string" ? pyResult.data._engine : provenance,
+      engine_provenance: provenance,
+    });
+    if (subPath === "forecast/cashflow") {
+      const f = formatted as Record<string, unknown>;
+      await syncCashflowShortageNotifications({
+        userId,
+        horizons: Array.isArray(f.horizons) ? (f.horizons as Array<{ horizon_days?: number; projected_cash_balance?: number; status?: string }>) : [],
+        shortfallWarnings: Array.isArray(f.shortfall_warnings) ? (f.shortfall_warnings as string[]) : [],
+        currency: typeof f.currency === "string" ? f.currency : "INR",
+      }).catch(() => {});
+    }
     return NextResponse.json(
-      formatEngineResponse({
-        ...pyResult.data,
-        _engine: typeof pyResult.data._engine === "string" ? pyResult.data._engine : provenance,
-        engine_provenance: provenance,
-      }),
+      formatted,
       { headers: { "X-Request-Id": requestId } }
     );
   }
@@ -639,14 +692,24 @@ export async function POST(
         userId,
         error: pyResult.error,
       });
+      const formattedFallback = formatEngineResponse({
+        success: true,
+        result: fallbackResult,
+        ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
+        _engine: "ts_embedded_fallback",
+        engine_provenance: "ts_embedded_fallback",
+      });
+      if (subPath === "forecast/cashflow") {
+        const f = formattedFallback as Record<string, unknown>;
+        await syncCashflowShortageNotifications({
+          userId,
+          horizons: Array.isArray(f.horizons) ? (f.horizons as Array<{ horizon_days?: number; projected_cash_balance?: number; status?: string }>) : [],
+          shortfallWarnings: Array.isArray(f.shortfall_warnings) ? (f.shortfall_warnings as string[]) : [],
+          currency: typeof f.currency === "string" ? f.currency : "INR",
+        }).catch(() => {});
+      }
       return NextResponse.json(
-        formatEngineResponse({
-          success: true,
-          result: fallbackResult,
-          ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
-          _engine: "ts_embedded_fallback",
-          engine_provenance: "ts_embedded_fallback",
-        }),
+        formattedFallback,
         { headers: { "X-Request-Id": requestId } }
       );
     }

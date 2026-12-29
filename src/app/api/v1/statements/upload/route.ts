@@ -313,7 +313,11 @@ export const POST = createApiRoute({
                   : "Statement validation failed; manual review required before import.",
               p_parser_version: parseResult.parser_version,
               p_raw_metadata: {
-                parser_raw_metadata: parseResult.raw_metadata || {},
+                parser_raw_metadata: (() => {
+                  const rawMeta = { ...(parseResult.raw_metadata || {}) };
+                  delete rawMeta.original_bytes_b64;
+                  return rawMeta;
+                })(),
                 validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
                 validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
                 reconciliation_tier: reconciliationTier,
@@ -686,7 +690,11 @@ export const POST = createApiRoute({
           p_reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
           p_parser_version: parseResult.parser_version,
           p_raw_metadata: {
-            parser_raw_metadata: parseResult.raw_metadata || {},
+            parser_raw_metadata: (() => {
+              const rawMeta = { ...(parseResult.raw_metadata || {}) };
+              delete rawMeta.original_bytes_b64;
+              return rawMeta;
+            })(),
             validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
             validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
             reconciliation_tier: reconciliationTier,

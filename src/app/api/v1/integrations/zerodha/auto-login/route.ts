@@ -7,6 +7,7 @@ import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { getZerodhaIntegration, syncAllZerodhaSections } from "@/utils/zerodha";
 import {
+  base32Decode,
   performZerodhaAutoLogin,
   getAutoLoginCredentials,
   ZerodhaAutoLoginParams,
@@ -103,6 +104,22 @@ export async function POST(req: NextRequest) {
       return apiError(
         "Missing Kite API Key or API Secret. Please configure them in Settings first.",
         "BAD_REQUEST",
+        400,
+        undefined,
+        req
+      );
+    }
+
+    const normalizedTotp = finalCreds.totpSecret.replace(/[\s-]/g, "").toUpperCase();
+    const unpaddedTotp = normalizedTotp.replace(/=+$/, "");
+    const decodedTotp =
+      unpaddedTotp.length >= 16 && /^[A-Z2-7]+$/.test(unpaddedTotp)
+        ? base32Decode(normalizedTotp)
+        : Buffer.alloc(0);
+    if (decodedTotp.length < 10) {
+      return apiError(
+        "Invalid Zerodha TOTP Secret. Expected a valid Base32 secret (minimum 16 characters).",
+        "VALIDATION_ERROR",
         400,
         undefined,
         req

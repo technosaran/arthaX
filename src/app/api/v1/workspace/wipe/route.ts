@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
 import { getAuthenticatedUser, type AuthResult } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import {
@@ -14,6 +13,11 @@ import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { isProductionOrPreviewEnv } from "@/utils/crypto";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
+import {
+  evaluateStepUpStatus,
+  recordSecurityEvent,
+  verifyPasswordCredential,
+} from "@/lib/backend/stepUpAuth";
 import { logger } from "@/utils/logger";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { z } from "zod";
@@ -151,32 +155,10 @@ function resolveRecentAuthCheck(auth: AuthResult): { isRecent: boolean; authTime
     }
   }
   if (authTime === undefined) {
-    return { isRecent: true };
+    return { isRecent: false };
   }
   const nowSec = Math.floor(Date.now() / 1000);
   return { isRecent: nowSec - authTime <= MAX_RECENT_AUTH_SECONDS, authTime };
-}
-
-async function verifyStepUpPassword(email: string | undefined, password: string): Promise<boolean> {
-  const cleanEmail = (email || "").trim();
-  if (!cleanEmail || !password) return false;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseKey =
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!supabaseUrl || !supabaseKey) return false;
-  try {
-    const client = createClient(supabaseUrl, supabaseKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const { data, error } = await client.auth.signInWithPassword({
-      email: cleanEmail,
-      password,
-    });
-    return Boolean(!error && data?.user);
-  } catch {
-    return false;
-  }
 }
 
 async function loadWipeState(userId: string, operationId?: string): Promise<WipeOperationState | null> {
@@ -385,6 +367,19 @@ export async function GET(req: NextRequest) {
   if (!user || !userId) {
     return NextResponse.json({ success: false, error: authError || "Unauthorized" }, { status: 401 });
   }
+  const rl = await rateLimit(`workspace_wipe_status:${userId}`, 60, 60, { failClosed: true });
+  if (!rl.success) {
+    const isUnavailable = rl.backend === "fail_closed";
+    return NextResponse.json(
+      {
+        success: false,
+        error: isUnavailable
+          ? "Rate limiter unavailable."
+          : "Too many status requests. Please try again shortly.",
+      },
+      { status: isUnavailable ? 503 : 429 }
+    );
+  }
   const operationId = req.nextUrl.searchParams.get("operationId")?.trim() || undefined;
   const state = await loadWipeState(userId, operationId);
   return NextResponse.json({
@@ -426,7 +421,22 @@ async function handleWipe(req: NextRequest) {
   }
 
   try {
-    const body = await req.json().catch(() => ({}));
+    const contentLengthHeader = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > 32 * 1024) {
+      return NextResponse.json({ success: false, error: "Request payload too large." }, { status: 413 });
+    }
+    const rawBody = await req.text().catch(() => "");
+    if (Buffer.byteLength(rawBody, "utf8") > 32 * 1024) {
+      return NextResponse.json({ success: false, error: "Request payload too large." }, { status: 413 });
+    }
+    let body: unknown = {};
+    if (rawBody.trim()) {
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return NextResponse.json({ success: false, error: "Malformed JSON request body." }, { status: 400 });
+      }
+    }
     const parseResult = WipeRequestSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -440,11 +450,13 @@ async function handleWipe(req: NextRequest) {
       );
     }
 
-    // Require recent authentication or explicit step-up password confirmation
-    const recentCheck = resolveRecentAuthCheck(auth);
+    // Require recent authentication, signed step-up cookie, or explicit password confirmation
+    const stepUpStatus = await evaluateStepUpStatus(req, auth);
+    const recentCheck = stepUpStatus.verified ? { isRecent: true } : resolveRecentAuthCheck(auth);
     if (!recentCheck.isRecent) {
       const password = parseResult.data.reauthPassword;
-      if (!password || !(await verifyStepUpPassword(user.email, password))) {
+      if (!password || !(await verifyPasswordCredential(user.email, password))) {
+        logger.warn("Workspace wipe step-up check failed", "WorkspaceWipe", { userId });
         return NextResponse.json(
           {
             success: false,
@@ -455,6 +467,13 @@ async function handleWipe(req: NextRequest) {
         );
       }
     }
+    await recordSecurityEvent({
+      userId,
+      eventType: "WORKSPACE_WIPE_INITIATED",
+      severity: "CRITICAL",
+      req,
+      metadata: { via: stepUpStatus.verified ? stepUpStatus.via : "password" },
+    });
 
     const headerOpId = req.headers.get("idempotency-key")?.trim();
     const requestedOpId = parseResult.data.operationId || (headerOpId && headerOpId.length <= 128 ? headerOpId : undefined);
@@ -672,6 +691,8 @@ async function handleWipe(req: NextRequest) {
       const s = settingsCheck.data as {
         telegram_chat_id?: string | null;
         telegram_link_token?: string | null;
+        telegram_link_token_hash?: string | null;
+        telegram_link_token_expires_at?: string | null;
         tax_rule_overrides?: Record<string, unknown> | null;
         tax_regime_assumptions?: Record<string, unknown> | null;
         retirement_assumptions?: Record<string, unknown> | null;
@@ -679,6 +700,8 @@ async function handleWipe(req: NextRequest) {
       const hasLeftoverSettings =
         Boolean(s.telegram_chat_id) ||
         Boolean(s.telegram_link_token) ||
+        Boolean(s.telegram_link_token_hash) ||
+        Boolean(s.telegram_link_token_expires_at) ||
         Boolean(s.tax_rule_overrides && Object.keys(s.tax_rule_overrides).length > 0) ||
         Boolean(s.tax_regime_assumptions && Object.keys(s.tax_regime_assumptions).length > 0) ||
         Boolean(s.retirement_assumptions && Object.keys(s.retirement_assumptions).length > 0);
