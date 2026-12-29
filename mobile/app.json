@@ -45,6 +45,7 @@
       "apiUrl": "https://arthax.vercel.app"
     },
     "plugins": [
+      "expo-secure-store",
       [
         "expo-splash-screen",
         {

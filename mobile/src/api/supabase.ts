@@ -32,9 +32,13 @@ type SecureStoreModule = {
   deleteItemAsync: (key: string) => Promise<void>;
 };
 
-function getOptionalSecureStore(): SecureStoreModule | null {
+function isTestRuntime(): boolean {
+  return process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+}
+
+function getSecureStore(): SecureStoreModule | null {
   try {
-    // Load expo-secure-store dynamically when native binary includes it
+    // Load expo-secure-store as the required production/device storage engine
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require('expo-secure-store') as Partial<SecureStoreModule>;
     if (
@@ -45,8 +49,17 @@ function getOptionalSecureStore(): SecureStoreModule | null {
     ) {
       return mod as SecureStoreModule;
     }
-  } catch {
-    // Fallback when running in pure JS test or before native module installation
+  } catch (err) {
+    if (!isTestRuntime()) {
+      throw new Error(
+        `[Supabase Mobile Auth] expo-secure-store is required outside test runtimes: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+  if (!isTestRuntime()) {
+    throw new Error('[Supabase Mobile Auth] expo-secure-store is required outside test runtimes.');
   }
   return null;
 }
@@ -56,19 +69,18 @@ const CHUNK_META_SUFFIX = '__chunks';
 
 const authStorageAdapter = {
   async getItem(key: string): Promise<string | null> {
-    const ss = getOptionalSecureStore();
+    const ss = getSecureStore();
     if (ss) {
       const meta = await ss.getItemAsync(`${key}${CHUNK_META_SUFFIX}`);
-      if (meta) {
+      if (meta !== null) {
         const count = Number(meta);
-        if (Number.isInteger(count) && count > 0) {
-          const parts = await Promise.all(
-            Array.from({ length: count }, (_, idx) => ss.getItemAsync(`${key}__chunk_${idx}`))
-          );
-          if (parts.every((p) => typeof p === 'string')) {
-            return parts.join('');
-          }
+        if (!Number.isInteger(count) || count <= 0) {
+          return null;
         }
+        const parts = await Promise.all(
+          Array.from({ length: count }, (_, idx) => ss.getItemAsync(`${key}__chunk_${idx}`))
+        );
+        return parts.every((p) => typeof p === 'string') ? parts.join('') : null;
       }
       const direct = await ss.getItemAsync(key);
       if (direct !== null) return direct;
@@ -84,11 +96,20 @@ const authStorageAdapter = {
   },
 
   async setItem(key: string, value: string): Promise<void> {
-    const ss = getOptionalSecureStore();
+    const ss = getSecureStore();
     if (ss) {
+      const prevMeta = await ss.getItemAsync(`${key}${CHUNK_META_SUFFIX}`);
+      const prevCount = Number(prevMeta || '0');
+      const validPrevCount = Number.isInteger(prevCount) && prevCount > 0 ? prevCount : 0;
+
       if (value.length <= SECURE_CHUNK_SIZE) {
         await ss.setItemAsync(key, value);
-        await ss.deleteItemAsync(`${key}${CHUNK_META_SUFFIX}`);
+        await Promise.all([
+          ss.deleteItemAsync(`${key}${CHUNK_META_SUFFIX}`),
+          ...Array.from({ length: validPrevCount }, (_, idx) =>
+            ss.deleteItemAsync(`${key}__chunk_${idx}`)
+          ),
+        ]);
       } else {
         const chunks: string[] = [];
         for (let i = 0; i < value.length; i += SECURE_CHUNK_SIZE) {
@@ -97,6 +118,12 @@ const authStorageAdapter = {
         await Promise.all([
           ...chunks.map((chunk, idx) => ss.setItemAsync(`${key}__chunk_${idx}`, chunk)),
           ss.setItemAsync(`${key}${CHUNK_META_SUFFIX}`, String(chunks.length)),
+          ss.deleteItemAsync(key),
+          ...(validPrevCount > chunks.length
+            ? Array.from({ length: validPrevCount - chunks.length }, (_, offset) =>
+                ss.deleteItemAsync(`${key}__chunk_${chunks.length + offset}`)
+              )
+            : []),
         ]);
       }
       await AsyncStorage.removeItem(key).catch(() => {});
@@ -106,7 +133,7 @@ const authStorageAdapter = {
   },
 
   async removeItem(key: string): Promise<void> {
-    const ss = getOptionalSecureStore();
+    const ss = getSecureStore();
     if (ss) {
       const meta = await ss.getItemAsync(`${key}${CHUNK_META_SUFFIX}`);
       const count = Number(meta || '0');
@@ -128,5 +155,6 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false,
+    flowType: 'pkce',
   },
 });

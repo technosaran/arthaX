@@ -32,6 +32,8 @@ const TARGET_COLUMNS: TargetColumn[] = [
   { table: "statement_password_hints", idCol: "id", column: "encrypted_secret", context: "statement-passwords" },
   { table: "zerodha_integrations", idCol: "id", column: "api_secret", context: "broker-credentials" },
   { table: "zerodha_integrations", idCol: "id", column: "access_token", context: "broker-credentials" },
+  { table: "zerodha_integrations", idCol: "id", column: "public_token", context: "broker-credentials" },
+  { table: "zerodha_integrations", idCol: "id", column: "request_token", context: "broker-credentials" },
 ];
 
 async function main() {
@@ -62,6 +64,7 @@ async function main() {
   let totalNeedsRotation = 0;
   let totalUnreadable = 0;
   let totalRotated = 0;
+  let queryErrors = 0;
 
   for (const target of TARGET_COLUMNS) {
     const label = `${target.table}.${target.column}`;
@@ -85,6 +88,7 @@ async function main() {
         .range(offset, offset + pageSize - 1);
 
       if (error) {
+        queryErrors += 1;
         console.warn(`Skipping ${label}: ${error.message}`);
         break;
       }
@@ -137,7 +141,8 @@ async function main() {
         totalNeedsRotation,
         totalUnreadable,
         totalRotated,
-        legacyKeySafeToRetire: totalNeedsRotation === 0 && totalUnreadable === 0,
+        queryErrors,
+        legacyKeySafeToRetire: queryErrors === 0 && totalNeedsRotation === 0 && totalUnreadable === 0,
         columns: summary,
       },
       null,

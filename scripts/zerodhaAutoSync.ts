@@ -40,6 +40,7 @@ async function main() {
   );
 
   const freshSessions = new Map<string, ZerodhaAutoLoginResult>();
+  let hadFailure = false;
 
   for (const targetUserId of targetUserIds) {
     console.log(`\n-------------------------------------------------`);
@@ -77,7 +78,9 @@ async function main() {
           { onConflict: "user_id" }
         );
       if (reuseUpsertErr) {
+        hadFailure = true;
         console.error("❌ Failed persisting reused Zerodha session:", reuseUpsertErr.message);
+        continue;
       }
     } else if (!isTokenExpired && connected && integration?.access_token) {
       console.log("✅ Today's Zerodha session is already active. Proceeding with portfolio sync...");
@@ -85,6 +88,7 @@ async function main() {
       console.log("⚠️ Daily session expired or not active. Attempting headless TOTP auto-login...");
 
       if (!autoCreds) {
+        hadFailure = true;
         console.error(
           `❌ Error: Auto-login credentials missing or unauthorized for ${targetUserId}!`
         );
@@ -95,6 +99,7 @@ async function main() {
       const loginResult = await performZerodhaAutoLogin(autoCreds);
 
       if (!loginResult.success || !loginResult.accessToken) {
+        hadFailure = true;
         console.error("❌ Auto-login failed:", loginResult.error);
         continue;
       }
@@ -124,7 +129,9 @@ async function main() {
           { onConflict: "user_id" }
         );
       if (saveUpsertErr) {
+        hadFailure = true;
         console.error("❌ Failed persisting Zerodha access token:", saveUpsertErr.message);
+        continue;
       }
     }
 
@@ -132,6 +139,7 @@ async function main() {
     const syncResult = await syncAllZerodhaSections(targetUserId);
 
     if (!syncResult.success) {
+      hadFailure = true;
       console.error(`❌ Sync failed for ${targetUserId}:`, syncResult.error);
     } else {
       console.log(`🎉 Sync Complete for ${targetUserId}!`);
@@ -144,7 +152,7 @@ async function main() {
   }
 
   console.log("=================================================");
-  process.exit(0);
+  process.exit(hadFailure ? 1 : 0);
 }
 
 main().catch((err) => {

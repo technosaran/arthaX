@@ -52,7 +52,7 @@ export const CurrencyText: React.FC<CurrencyTextProps> = ({
     color = isNegativeOrDebit ? colors.debit : isPositiveOrCredit ? colors.credit : colors.text;
   }
 
-  const formatted = formatIndianCurrency(amount, compact, currency);
+  const formatted = formatIndianCurrency(Math.abs(amount), compact, currency);
 
   return (
     <Text style={[{ color, fontWeight: '700' }, TABULAR_NUMS_STYLE, style]}>

@@ -88,6 +88,89 @@ export interface CalculationHealthResponse {
   _engine?: string;
 }
 
+export interface MobileReconciliationIssue {
+  id: string;
+  issue_type: string;
+  severity: string;
+  source_module: string;
+  title: string;
+  description: string;
+  suggested_resolution: string;
+  status: string;
+  confidence_score?: number | null;
+  difference_amount?: number | null;
+  source_document?: string | null;
+}
+
+export interface MobileNotificationItem {
+  id: string;
+  category: string;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  title: string;
+  message: string;
+  action_tab?: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface MobileSecurityStatusResponse {
+  mfaEnrolled?: boolean;
+  aal?: string | null;
+  passkeySupported?: boolean;
+  recentEvents?: Array<{
+    id: string;
+    event_type: string;
+    created_at: string;
+    ip_masked?: string | null;
+  }>;
+}
+
+export interface MobileAnalyticsSummaryResponse {
+  portfolio?: {
+    totalAssets?: number;
+    totalLiabilities?: number;
+    netWorth?: number;
+    breakdown?: {
+      stocks?: number;
+      mutualFunds?: number;
+      bonds?: number;
+      bullion?: number;
+      totalInvestments?: number;
+    };
+  };
+  monthlyCashFlow?: {
+    totalIncome?: number;
+    totalExpense?: number;
+    netSavings?: number;
+    savingsRatePercent?: number;
+  };
+  valuationMetadata?: {
+    isPartialFallback?: boolean;
+  };
+  netWorthHistory?: Array<{
+    date: string;
+    netWorth: number;
+    totalAssets?: number;
+    totalLiabilities?: number;
+  }>;
+}
+
+export interface MobileWealthForecastResponse {
+  milestones?: Array<{
+    year: number;
+    nominal_wealth?: number;
+    real_wealth?: number;
+    p10?: number;
+    p50?: number;
+    p90?: number;
+  }>;
+  base_case?: { nominal_wealth?: number; real_wealth?: number };
+  best_case?: { nominal_wealth?: number; real_wealth?: number };
+  adverse_case?: { nominal_wealth?: number; real_wealth?: number };
+  assumptions?: Record<string, unknown>;
+  _engine?: string;
+}
+
 export interface AuthoritativeTaxAnalysisResponse {
   assessmentYear?: string;
   financialYear?: string;
@@ -123,9 +206,25 @@ export interface AuthoritativeTaxAnalysisResponse {
 
 const DEFAULT_API_BASE_URL = 'https://arthax.vercel.app';
 
+let idempotencyCounter = 0;
+function createClientIdempotencyKey(prefix: string): string {
+  const cryptoObj = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return `${prefix}-${cryptoObj.randomUUID()}`;
+  }
+  idempotencyCounter = (idempotencyCounter + 1) % 1_000_000;
+  return `${prefix}-${Date.now()}-${idempotencyCounter}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function normalizeApiBaseUrl(rawUrl?: string | null): string {
   const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) return DEFAULT_API_BASE_URL;
+  const parsed = new URL(trimmed);
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '10.0.2.2';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error(`[Mobile WebApiClient] Remote API URL must use HTTPS (received "${trimmed}").`);
+  }
   return trimmed;
 }
 
@@ -242,11 +341,12 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         method: 'GET',
       });
     },
-    triggerGmailSync(payload: { maxMessages?: number; lookbackDays?: number } = {}) {
+    triggerGmailSync(payload: { maxMessages?: number; lookbackDays?: number; idempotencyKey?: string } = {}) {
+      const { idempotencyKey, ...body } = payload;
       return request<GmailSyncTriggerResponse>('/api/v1/integrations/gmail/sync', {
         method: 'POST',
-        body: payload,
-        idempotencyKey: `mobile-gmail-${Date.now()}`,
+        body,
+        idempotencyKey: idempotencyKey || createClientIdempotencyKey('mobile-gmail'),
       });
     },
     fetchZerodhaStatus() {
@@ -254,10 +354,10 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         method: 'GET',
       });
     },
-    triggerZerodhaSync() {
+    triggerZerodhaSync(idempotencyKey?: string) {
       return request<ZerodhaSyncResponse>('/api/v1/integrations/zerodha/sync', {
         method: 'POST',
-        idempotencyKey: `mobile-zerodha-${Date.now()}`,
+        idempotencyKey: idempotencyKey || createClientIdempotencyKey('mobile-zerodha'),
       });
     },
     fetchEmailAlertSettings() {
@@ -265,23 +365,26 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         method: 'GET',
       });
     },
-    updateEmailAlertSettings(patch: Partial<EmailAlertPreferences>) {
+    updateEmailAlertSettings(patch: Partial<EmailAlertPreferences>, idempotencyKey?: string) {
       return request<{ preferences: EmailAlertPreferences; recipientEmail: string | null }>(
         '/api/v1/notifications/email',
         {
           method: 'PATCH',
           body: patch as Record<string, unknown>,
-          idempotencyKey: `mobile-email-prefs-${Date.now()}`,
+          idempotencyKey: idempotencyKey || createClientIdempotencyKey('mobile-email-prefs'),
         }
       );
     },
-    triggerEmailAlertAction(action: 'send_test' | 'send_digest' | 'send_alerts' = 'send_test') {
+    triggerEmailAlertAction(
+      action: 'send_test' | 'send_digest' | 'send_alerts' = 'send_test',
+      idempotencyKey?: string
+    ) {
       return request<{ success: boolean; skipped?: boolean; error?: string }>(
         '/api/v1/notifications/email',
         {
           method: 'POST',
           body: { action },
-          idempotencyKey: `mobile-email-action-${action}-${Date.now()}`,
+          idempotencyKey: idempotencyKey || createClientIdempotencyKey(`mobile-email-action-${action}`),
         }
       );
     },
@@ -301,6 +404,75 @@ export function createWebApiClient(deps: WebApiClientDeps) {
       return request<T>(`/api/v1/calculations/${cleanPath}`, {
         method: 'POST',
         body,
+      });
+    },
+    fetchDashboardSummary(month?: string) {
+      const qs = month ? `?month=${encodeURIComponent(month)}` : '';
+      return request<Record<string, unknown>>(`/api/v1/dashboard${qs}`, {
+        method: 'GET',
+      });
+    },
+    fetchAnalyticsSummary(month?: string) {
+      const qs = month ? `?month=${encodeURIComponent(month)}` : '';
+      return request<MobileAnalyticsSummaryResponse>(`/api/v1/analytics${qs}`, {
+        method: 'GET',
+      });
+    },
+    fetchPaginatedTransactions(params: { type?: 'all' | 'expense' | 'income'; limit?: number; cursor?: string | null } = {}) {
+      const qs = new URLSearchParams();
+      if (params.type) qs.set('type', params.type);
+      if (params.limit) qs.set('limit', String(params.limit));
+      if (params.cursor) qs.set('cursor', params.cursor);
+      const qStr = qs.toString();
+      return request<Array<Record<string, unknown>>>(`/api/v1/transactions${qStr ? `?${qStr}` : ''}`, {
+        method: 'GET',
+      });
+    },
+    fetchReconciliationIssues() {
+      return request<{ issues?: MobileReconciliationIssue[] }>('/api/v1/reconciliation/issues', {
+        method: 'GET',
+      });
+    },
+    updateReconciliationIssue(issueId: string, action: 'RESOLVE' | 'DISMISS' | 'REFRESH') {
+      return request<{ issues?: MobileReconciliationIssue[] }>('/api/v1/reconciliation/issues', {
+        method: 'POST',
+        body: { issueId, action },
+        idempotencyKey: createClientIdempotencyKey(`mobile-recon-${action.toLowerCase()}`),
+      });
+    },
+    fetchInAppNotifications() {
+      return request<{ notifications?: MobileNotificationItem[]; unreadCount?: number }>('/api/v1/notifications', {
+        method: 'GET',
+      });
+    },
+    updateInAppNotification(payload: { id?: string; markAllRead?: boolean; is_read?: boolean; is_dismissed?: boolean }) {
+      return request<{ updated?: boolean }>('/api/v1/notifications', {
+        method: 'PATCH',
+        body: payload as Record<string, unknown>,
+      });
+    },
+    fetchSecurityStatus() {
+      return request<MobileSecurityStatusResponse>('/api/v1/security/status', {
+        method: 'GET',
+      });
+    },
+    revokeOtherSessions() {
+      return request<{ revoked?: boolean }>('/api/v1/security/sessions/revoke', {
+        method: 'POST',
+        body: { scope: 'others' },
+        idempotencyKey: createClientIdempotencyKey('mobile-revoke-sessions'),
+      });
+    },
+    fetchWealthForecast(payload: {
+      current_net_worth: number;
+      monthly_surplus: number;
+      horizon_years?: number;
+      expected_annual_return_pct?: number;
+      inflation_pct?: number;
+    }) {
+      return request<MobileWealthForecastResponse>('/api/v1/calculations/wealth-forecast', {
+        method: 'POST',
+        body: payload as unknown as Record<string, unknown>,
       });
     },
   };

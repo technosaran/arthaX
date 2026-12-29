@@ -232,8 +232,19 @@ async function main() {
       failed = true;
     }
     const aReadsB = await clientA.from(name).select("*").eq(ownerCol, userBId).limit(5);
-    if (!aReadsB.error && (aReadsB.data || []).length > 0) {
+    if (aReadsB.error) {
+      console.error(`[StagingIsolation] FAIL: User A probe error on ${name}: ${aReadsB.error.message}`);
+      failed = true;
+    } else if ((aReadsB.data || []).length > 0) {
       console.error(`[StagingIsolation] FAIL: User A read rows from ${name} belonging to User B!`);
+      failed = true;
+    }
+    const bReadsA = await clientB.from(name).select("*").eq(ownerCol, userAId).limit(5);
+    if (bReadsA.error) {
+      console.error(`[StagingIsolation] FAIL: User B probe error on ${name}: ${bReadsA.error.message}`);
+      failed = true;
+    } else if ((bReadsA.data || []).length > 0) {
+      console.error(`[StagingIsolation] FAIL: User B read rows from ${name} belonging to User A!`);
       failed = true;
     }
   }

@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { User, Session } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as WebBrowser from 'expo-web-browser';
@@ -12,6 +13,9 @@ interface AuthContextType {
   session: Session | null;
   isLoading: boolean;
   isDemoUser: boolean;
+  sessionExpiredNotice: string | null;
+  clearSessionExpiredNotice: () => void;
+  refreshSession: () => Promise<{ recovered: boolean; error?: string }>;
   signInWithEmail: (email: string, pass: string) => Promise<{ error?: string }>;
   signUpWithEmail: (email: string, pass: string, name?: string) => Promise<{ error?: string }>;
   signInWithGoogle: () => Promise<{ error?: string }>;
@@ -24,6 +28,9 @@ const AuthContext = createContext<AuthContextType>({
   session: null,
   isLoading: true,
   isDemoUser: false,
+  sessionExpiredNotice: null,
+  clearSessionExpiredNotice: () => {},
+  refreshSession: async () => ({ recovered: false }),
   signInWithEmail: async () => ({}),
   signUpWithEmail: async () => ({}),
   signInWithGoogle: async () => ({}),
@@ -36,6 +43,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isDemoUser, setIsDemoUser] = useState(false);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const manualSignOutRef = useRef(false);
+  const hadActiveUserRef = useRef(false);
 
   useEffect(() => {
     // Check demo mode state first
@@ -50,31 +60,101 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Check active Supabase session
     supabase.auth
       .getSession()
-      .then(({ data: { session } }) => {
-        setSession(session);
-        setUser(session?.user ?? null);
+      .then(({ data: { session: initialSession }, error }) => {
+        if (error) {
+          setSessionExpiredNotice('Unable to restore previous session. Please sign in again.');
+        }
+        setSession(initialSession);
+        setUser(initialSession?.user ?? null);
+        hadActiveUserRef.current = Boolean(initialSession?.user);
         setIsLoading(false);
       })
       .catch(() => {
         setIsLoading(false);
       });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      setSession(nextSession);
+      setUser(nextSession?.user ?? null);
+      if (nextSession?.user) {
+        hadActiveUserRef.current = true;
+        manualSignOutRef.current = false;
+        setSessionExpiredNotice(null);
         setIsDemoUser(false);
-        AsyncStorage.removeItem('@arthax_demo_mode');
+        AsyncStorage.removeItem('@arthax_demo_mode').catch(() => {});
+      } else if (event === 'SIGNED_OUT') {
+        if (hadActiveUserRef.current && !manualSignOutRef.current) {
+          setSessionExpiredNotice('Your session expired. Sign in again to resume live sync.');
+        }
+        hadActiveUserRef.current = false;
+        manualSignOutRef.current = false;
       }
       setIsLoading(false);
     });
 
+    // Manage Supabase token auto-refresh across React Native foreground/background transitions
+    const authApi = supabase.auth as unknown as {
+      startAutoRefresh?: () => void;
+      stopAutoRefresh?: () => void;
+    };
+    if (typeof authApi.startAutoRefresh === 'function') {
+      authApi.startAutoRefresh();
+    }
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        if (typeof authApi.startAutoRefresh === 'function') {
+          authApi.startAutoRefresh();
+        }
+        supabase.auth.getSession().then(({ data: { session: activeSession }, error }) => {
+          if (error) {
+            setSessionExpiredNotice('Session refresh failed. Please re-authenticate.');
+            return;
+          }
+          if (activeSession) {
+            setSession(activeSession);
+            setUser(activeSession.user);
+            setSessionExpiredNotice(null);
+          }
+        }).catch(() => {});
+      } else if (typeof authApi.stopAutoRefresh === 'function') {
+        authApi.stopAutoRefresh();
+      }
+    });
+
     return () => {
       subscription.unsubscribe();
+      appStateSub.remove();
+      if (typeof authApi.stopAutoRefresh === 'function') {
+        authApi.stopAutoRefresh();
+      }
     };
   }, []);
 
-  const signInWithEmail = async (email: string, pass: string) => {
+  const clearSessionExpiredNotice = useCallback(() => {
+    setSessionExpiredNotice(null);
+  }, []);
+
+  const refreshSession = useCallback(async (): Promise<{ recovered: boolean; error?: string }> => {
+    try {
+      const { data, error } = await supabase.auth.refreshSession();
+      if (error || !data?.session) {
+        const msg = error?.message || 'Session expired. Please sign in again.';
+        setSessionExpiredNotice(msg);
+        return { recovered: false, error: msg };
+      }
+      setSession(data.session);
+      setUser(data.session.user ?? null);
+      hadActiveUserRef.current = Boolean(data.session.user);
+      setSessionExpiredNotice(null);
+      return { recovered: true };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to refresh session.';
+      setSessionExpiredNotice(msg);
+      return { recovered: false, error: msg };
+    }
+  }, []);
+
+  const signInWithEmail = useCallback(async (email: string, pass: string) => {
     setIsLoading(true);
     const { error } = await supabase.auth.signInWithPassword({
       email,
@@ -82,12 +162,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     setIsLoading(false);
     if (error) return { error: error.message };
+    setSessionExpiredNotice(null);
     setIsDemoUser(false);
     await AsyncStorage.removeItem('@arthax_demo_mode');
     return {};
-  };
+  }, []);
 
-  const signUpWithEmail = async (email: string, pass: string, name?: string) => {
+  const signUpWithEmail = useCallback(async (email: string, pass: string, name?: string) => {
     setIsLoading(true);
     const { error } = await supabase.auth.signUp({
       email,
@@ -99,9 +180,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(false);
     if (error) return { error: error.message };
     return {};
-  };
+  }, []);
 
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = useCallback(async () => {
     try {
       setIsLoading(true);
       const { data, error } = await supabase.auth.signInWithOAuth({
@@ -145,6 +226,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setIsLoading(false);
               return { error: exchangeErr.message };
             }
+            setSessionExpiredNotice(null);
             setIsDemoUser(false);
             await AsyncStorage.removeItem('@arthax_demo_mode').catch(() => {});
           } else if (accessToken && refreshToken) {
@@ -156,6 +238,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setIsLoading(false);
               return { error: setSessionErr.message };
             }
+            setSessionExpiredNotice(null);
             setIsDemoUser(false);
             await AsyncStorage.removeItem('@arthax_demo_mode').catch(() => {});
           }
@@ -167,33 +250,55 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
       return { error: err.message || 'Google sign-in was interrupted.' };
     }
-  };
+  }, []);
 
-  const enterDemoMode = () => {
+  const enterDemoMode = useCallback(() => {
+    setSessionExpiredNotice(null);
     setIsDemoUser(true);
     AsyncStorage.setItem('@arthax_demo_mode', 'true');
-  };
+  }, []);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
+    manualSignOutRef.current = true;
+    setSessionExpiredNotice(null);
     await AsyncStorage.removeItem('@arthax_demo_mode');
     setIsDemoUser(false);
     await supabase.auth.signOut();
-  };
+  }, []);
+
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      session,
+      isLoading,
+      isDemoUser,
+      sessionExpiredNotice,
+      clearSessionExpiredNotice,
+      refreshSession,
+      signInWithEmail,
+      signUpWithEmail,
+      signInWithGoogle,
+      enterDemoMode,
+      signOut,
+    }),
+    [
+      user,
+      session,
+      isLoading,
+      isDemoUser,
+      sessionExpiredNotice,
+      clearSessionExpiredNotice,
+      refreshSession,
+      signInWithEmail,
+      signUpWithEmail,
+      signInWithGoogle,
+      enterDemoMode,
+      signOut,
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        session,
-        isLoading,
-        isDemoUser,
-        signInWithEmail,
-        signUpWithEmail,
-        signInWithGoogle,
-        enterDemoMode,
-        signOut,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

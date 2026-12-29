@@ -119,11 +119,15 @@ jobs:
 
       - name: Mobile TypeScript Typecheck
         working-directory: mobile
-        run: npx tsc --noEmit
+        run: npm run typecheck
+
+      - name: Mobile Unit & Parity Tests
+        working-directory: mobile
+        run: npm test
 
       - name: Mobile AFCE Mathematical Verification
         working-directory: mobile
-        run: node scripts/verifyAfceEngine.js
+        run: npm run verify:afce
 
   database-migration-replay:
     name: PGlite Migration Replay & SQL Security Verification

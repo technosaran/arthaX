@@ -41,6 +41,14 @@ export const HubScreen = () => {
     budgetPacing,
     taxHarvesting,
     reconciliation,
+    reconciliationIssues,
+    notifications,
+    unreadNotificationCount,
+    forecastMilestones,
+    forecastSource,
+    resolveReconciliationIssue,
+    markNotificationRead,
+    markAllNotificationsRead,
     budgets,
     familyMembersCount,
     isPrivacyMasked,
@@ -86,7 +94,7 @@ export const HubScreen = () => {
       targetAmount: target,
       currentAmount: Number.isFinite(curr) && curr >= 0 ? curr : 0,
       category: 'EMERGENCY',
-      deadline: goalDeadline.trim() || 'Dec 2027',
+      deadline: goalDeadline.trim() || '2027-12-31',
     });
 
     if (res && !res.success) {
@@ -266,8 +274,38 @@ export const HubScreen = () => {
 
           {/* Pacing Alert if available */}
           {budgetPacing.alertMessage && (
-            <View style={{ backgroundColor: 'rgba(16, 185, 129, 0.08)', padding: 10, borderRadius: 10, marginBottom: 12, borderWidth: 1, borderColor: 'rgba(16, 185, 129, 0.2)' }}>
-              <Text style={{ fontSize: 11, color: colors.credit, fontWeight: '600' }}>
+            <View
+              style={{
+                backgroundColor:
+                  budgetPacing.status === 'EXCEEDED'
+                    ? 'rgba(244, 63, 94, 0.08)'
+                    : budgetPacing.status === 'OVERPACING'
+                      ? 'rgba(245, 158, 11, 0.08)'
+                      : 'rgba(16, 185, 129, 0.08)',
+                padding: 10,
+                borderRadius: 10,
+                marginBottom: 12,
+                borderWidth: 1,
+                borderColor:
+                  budgetPacing.status === 'EXCEEDED'
+                    ? 'rgba(244, 63, 94, 0.25)'
+                    : budgetPacing.status === 'OVERPACING'
+                      ? 'rgba(245, 158, 11, 0.25)'
+                      : 'rgba(16, 185, 129, 0.2)',
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  color:
+                    budgetPacing.status === 'EXCEEDED'
+                      ? colors.debit
+                      : budgetPacing.status === 'OVERPACING'
+                        ? '#f59e0b'
+                        : colors.credit,
+                  fontWeight: '600',
+                }}
+              >
                 Day {budgetPacing.daysPassedInMonth} of {budgetPacing.totalDaysInMonth}: {budgetPacing.alertMessage}
               </Text>
             </View>
@@ -324,6 +362,124 @@ export const HubScreen = () => {
               Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`} ({reconciliation.isBalanced ? 'Balanced 0.00' : isPrivacyMasked ? 'Delta Hidden' : `Delta: ${reconciliation.variance}`})
             </Text>
           </View>
+
+          {reconciliationIssues.filter((iss) => iss.status === 'OPEN').length > 0 && (
+            <View style={{ marginTop: 12, gap: 8 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: colors.text }}>
+                Open Reconciliation Issues ({reconciliationIssues.filter((iss) => iss.status === 'OPEN').length})
+              </Text>
+              {reconciliationIssues.filter((iss) => iss.status === 'OPEN').slice(0, 4).map((iss) => (
+                <View
+                  key={iss.id}
+                  style={{
+                    padding: 10,
+                    borderRadius: 12,
+                    backgroundColor: colors.background,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    gap: 6,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.text }}>{iss.title}</Text>
+                  <Text style={{ fontSize: 11, color: colors.textSecondary }}>{iss.description}</Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
+                    <TouchableOpacity
+                      onPress={() => void resolveReconciliationIssue(iss.id, 'RESOLVE')}
+                      style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: 'rgba(16,185,129,0.15)' }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.credit }}>Resolve</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => void resolveReconciliationIssue(iss.id, 'DISMISS')}
+                      style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: colors.textMuted }}>Dismiss</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+        </Card>
+
+        {/* 3B. 1/3/5/10-Year Net Worth Forecast (Assumptions vs Observed) */}
+        <Card style={{ marginBottom: 20, padding: 18 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+              1 / 3 / 5 / 10-Yr Forecast
+            </Text>
+            <Badge
+              label={forecastSource === 'SERVER_AFCE' ? 'AFCE Model' : 'Compound Est.'}
+              variant="primary"
+              size="sm"
+            />
+          </View>
+          <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 12 }}>
+            Assumption: 12% nominal return / 6% inflation on current surplus. Not guaranteed.
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {forecastMilestones.map((m) => (
+              <View
+                key={m.year}
+                style={{
+                  flex: 1,
+                  minWidth: '45%',
+                  padding: 10,
+                  borderRadius: 12,
+                  backgroundColor: colors.background,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textMuted }}>
+                  {m.year} Year{m.year > 1 ? 's' : ''}
+                </Text>
+                <CurrencyText amount={m.realWealth} style={{ fontSize: 15, fontWeight: '800', color: colors.primary, marginTop: 2 }} />
+                <Text style={{ fontSize: 10, color: colors.textMuted, marginTop: 2 }}>
+                  Nominal: {isPrivacyMasked ? '₹••••••' : `₹${Math.round(m.nominalWealth).toLocaleString('en-IN')}`}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </Card>
+
+        {/* 3C. In-App Notifications */}
+        <Card style={{ marginBottom: 20, padding: 18 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+              Alerts &amp; Reminders ({unreadNotificationCount} unread)
+            </Text>
+            {unreadNotificationCount > 0 && (
+              <TouchableOpacity onPress={() => void markAllNotificationsRead()}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>Mark all read</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          {notifications.length === 0 ? (
+            <Text style={{ fontSize: 12, color: colors.textMuted }}>
+              No active notifications.
+            </Text>
+          ) : (
+            <View style={{ gap: 8 }}>
+              {notifications.slice(0, 5).map((n) => (
+                <TouchableOpacity
+                  key={n.id}
+                  onPress={() => void markNotificationRead(n.id)}
+                  style={{
+                    padding: 10,
+                    borderRadius: 12,
+                    backgroundColor: colors.background,
+                    borderWidth: 1,
+                    borderColor: n.is_read ? colors.border : colors.primary,
+                    opacity: n.is_read ? 0.7 : 1,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.text }}>{n.title}</Text>
+                  <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>{n.message}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
         </Card>
 
         {/* 4. Savings Goals & Milestones */}
@@ -411,7 +567,7 @@ export const HubScreen = () => {
               <Text style={{ fontSize: 11, color: colors.textSecondary, fontWeight: '600' }}>Estimated Tax</Text>
               <CurrencyText amount={taxHarvesting.estimatedTaxPayable} style={{ fontSize: 16, fontWeight: '800', color: taxHarvesting.estimatedTaxPayable > 0 ? colors.debit : colors.primary, marginTop: 2 }} />
               <Text style={{ fontSize: 10, color: colors.credit, marginTop: 2 }}>
-                {taxHarvesting.estimatedTaxPayable === 0 ? '₹0 Owed (Under Cap)' : '12.5% LTCG + 20% STCG'}
+                {taxHarvesting.estimatedTaxPayable === 0 ? '₹0 Owed (Under Cap)' : 'Capital Gains + Slab Tax'}
               </Text>
             </View>
           </View>

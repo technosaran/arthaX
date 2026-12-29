@@ -214,21 +214,36 @@ export function calculateGenuineCashFlow(transactions: CanonicalTransaction[]): 
     const subCatLower = (tx.subcategory || '').toLowerCase();
     const tagsLower = (tx.tags || []).map((t) => t.toLowerCase());
     const hasTransferTag = tagsLower.some(
-      (t) => t === 'transfer' || t === 'internal_transfer' || t === 'family_transfer' || t.startsWith('family_member:')
+      (t) =>
+        t === 'transfer' ||
+        t === 'internal_transfer' ||
+        t === 'family_transfer' ||
+        t === 'family_support' ||
+        t === 'exclude_cashflow' ||
+        t.startsWith('family_member:')
     );
+    const txTypeLower = String((tx as { transaction_type?: string | null }).transaction_type || '').toLowerCase();
+    const hasTransferType =
+      txTypeLower === 'transfer' ||
+      txTypeLower === 'transfer_out' ||
+      txTypeLower === 'transfer_in' ||
+      txTypeLower === 'refund';
     const isExplicitSelfTransferCue =
-      /\b(?:self[\s\-]*transfer|transfer\s*(?:to|from)\s*self|own\s*account|internal\s*transfer|inter[\s\-]?account|credit\s*card\s*(?:bill\s*)?pay(?:ment)?)\b/i.test(
+      /\b(?:self[\s\-]*transfer|transfer\s*(?:to|from)\s*self|own\s*account|internal\s*transfer|inter[\s\-]?account|credit\s*card\s*(?:bill\s*)?pay(?:ment)?|money\s+sent\s+to|family\s+support\s+transfer|family\s+allowance)\b/i.test(
         normalizedLower
       );
     const isFamilyTx =
       Boolean(tx.family_member_id) ||
       catLower === 'family' ||
       catLower === 'family transfer' ||
+      catLower === 'family & child care' ||
       tagsLower.includes('family');
 
     const isTransfer =
       Boolean(tx.is_transfer) ||
       Boolean(tx.excluded_from_cashflow) ||
+      Boolean((tx as { transfer_id?: string | null }).transfer_id) ||
+      hasTransferType ||
       isFamilyTx ||
       catLower === 'transfer' ||
       subCatLower === 'transfer' ||
@@ -773,7 +788,7 @@ export function calculateTaxHarvesting(
   }
 ): TaxHarvestingMetrics {
   const ltcgExemptionLimit = 125000;
-  const evalDate = options?.referenceDate || new Date().toISOString().slice(0, 10);
+  const evalDate = options?.referenceDate || new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
 
   let equityLtcgNet = optionalMoney(realized?.equityLtcgRealized ?? realized?.ltcgRealized);
   let equityLtcgPreFa24Net = 0;

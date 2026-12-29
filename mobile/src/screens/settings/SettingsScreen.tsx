@@ -32,6 +32,8 @@ import {
   updateEmailAlertSettings,
   triggerEmailAlertAction,
   fetchCalculationHealth,
+  fetchSecurityStatus,
+  revokeOtherSessions,
   WEB_API_BASE_URL,
 } from '../../api/webApiClient';
 import type {
@@ -39,6 +41,7 @@ import type {
   ZerodhaStatus,
   EmailAlertSettingsResponse,
   CalculationHealthResponse,
+  MobileSecurityStatusResponse,
 } from '../../api/webApiClientCore';
 
 export const SettingsScreen = () => {
@@ -51,20 +54,23 @@ export const SettingsScreen = () => {
   const [zerodhaStatus, setZerodhaStatus] = useState<ZerodhaStatus | null>(null);
   const [emailAlerts, setEmailAlerts] = useState<EmailAlertSettingsResponse | null>(null);
   const [engineHealth, setEngineHealth] = useState<CalculationHealthResponse | null>(null);
+  const [securityStatus, setSecurityStatus] = useState<MobileSecurityStatusResponse | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const loadCloudTelemetry = useCallback(async () => {
     if (isDemoUser || !user) return;
-    const [gRes, zRes, eRes, hRes] = await Promise.all([
+    const [gRes, zRes, eRes, hRes, sRes] = await Promise.all([
       fetchGmailSyncStatus(),
       fetchZerodhaStatus(),
       fetchEmailAlertSettings(),
       fetchCalculationHealth(),
+      fetchSecurityStatus(),
     ]);
     if (gRes.ok && gRes.data) setGmailStatus(gRes.data);
     if (zRes.ok && zRes.data) setZerodhaStatus(zRes.data);
     if (eRes.ok && eRes.data) setEmailAlerts(eRes.data);
     if (hRes.ok && hRes.data) setEngineHealth(hRes.data);
+    if (sRes.ok && sRes.data) setSecurityStatus(sRes.data);
   }, [isDemoUser, user]);
 
   useEffect(() => {
@@ -359,6 +365,42 @@ export const SettingsScreen = () => {
               variant={engineHealth?.healthy ? 'credit' : 'neutral'}
               size="sm"
             />
+          </View>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
+                Security &amp; Active Sessions
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+                {securityStatus?.mfaEnrolled ? 'MFA Enrolled' : 'Single-Factor Session'} • {securityStatus?.aal || 'aal1'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              disabled={busyAction !== null || isDemoUser}
+              onPress={async () => {
+                setBusyAction('revoke_sessions');
+                const res = await revokeOtherSessions();
+                setBusyAction(null);
+                if (!res.ok) {
+                  Alert.alert('Session Revocation', res.error || 'Failed to revoke other sessions.');
+                  return;
+                }
+                Alert.alert('Sessions Revoked', 'Other signed-in devices have been signed out.');
+                void loadCloudTelemetry();
+              }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>
+                {busyAction === 'revoke_sessions' ? '...' : 'Sign Out Others'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </Card>
 

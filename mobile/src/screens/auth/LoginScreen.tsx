@@ -52,7 +52,7 @@ export const LoginScreen = () => {
   };
 
   const handleAuth = async () => {
-    if (!email.trim() || !password.trim()) {
+    if (!email.trim() || !password) {
       Alert.alert('Required Fields', 'Please enter your email and password.');
       return;
     }
@@ -60,16 +60,19 @@ export const LoginScreen = () => {
     triggerHaptic();
     setLoading(true);
     if (isSignUp) {
-      const res = await signUpWithEmail(email.trim(), password.trim(), name.trim());
+      const res = await signUpWithEmail(email.trim(), password, name.trim());
       setLoading(false);
       if (res.error) {
         Alert.alert('Registration Error', res.error);
       } else {
-        Alert.alert('Account Created', 'Your account has been registered! You can now sign in.');
+        Alert.alert(
+          'Account Created',
+          'Check your email to confirm your account before signing in.'
+        );
         setMode('signin');
       }
     } else {
-      const res = await signInWithEmail(email.trim(), password.trim());
+      const res = await signInWithEmail(email.trim(), password);
       setLoading(false);
       if (res.error) {
         Alert.alert('Sign In Failed', res.error);

@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { supabase } from './supabase';
-import { resolveMobileArthaxEnv, MOBILE_PRODUCTION_API_HOST } from './envGuard';
+import { resolveMobileArthaxEnv, validateMobileApiUrl, MOBILE_PRODUCTION_API_HOST } from './envGuard';
 import { createWebApiClient, normalizeApiBaseUrl } from './webApiClientCore';
 
 const extra = (Constants.expoConfig?.extra as Record<string, string> | undefined) || {};
@@ -11,6 +11,7 @@ const rawApiUrl =
   (mobileEnv === 'production' ? extra.apiUrl || `https://${MOBILE_PRODUCTION_API_HOST}` : 'http://127.0.0.1:3000');
 
 export const WEB_API_BASE_URL = normalizeApiBaseUrl(rawApiUrl);
+validateMobileApiUrl(WEB_API_BASE_URL);
 
 const client = createWebApiClient({
   baseUrl: WEB_API_BASE_URL,
@@ -41,4 +42,14 @@ export const {
   fetchCalculationHealth,
   fetchAuthoritativeTaxAnalysis,
   fetchAuthoritativeCalculation,
+  fetchDashboardSummary,
+  fetchAnalyticsSummary,
+  fetchPaginatedTransactions,
+  fetchReconciliationIssues,
+  updateReconciliationIssue,
+  fetchInAppNotifications,
+  updateInAppNotification,
+  fetchSecurityStatus,
+  revokeOtherSessions,
+  fetchWealthForecast,
 } = client;

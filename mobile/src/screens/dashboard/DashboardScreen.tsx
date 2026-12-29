@@ -17,6 +17,7 @@ import {
 } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
 import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
@@ -31,7 +32,21 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding } from '../../theme/platform';
 export const DashboardScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { netWorth, cashFlow, transactions, investments, insights, netWorthHistory, cryptoTotalUsd, isPrivacyMasked, isRefreshing, refreshData } = useFinancial();
+  const { sessionExpiredNotice, refreshSession, clearSessionExpiredNotice } = useAuth();
+  const {
+    netWorth,
+    netWorthSource,
+    unreadNotificationCount,
+    cashFlow,
+    transactions,
+    investments,
+    insights,
+    netWorthHistory,
+    cryptoTotalUsd,
+    isPrivacyMasked,
+    isRefreshing,
+    refreshData,
+  } = useFinancial();
 
   const recentTransactions = transactions.slice(0, 5);
   const firstSnap = netWorthHistory[0]?.net_worth;
@@ -60,6 +75,39 @@ export const DashboardScreen = ({ navigation }: any) => {
         }
         showsVerticalScrollIndicator={false}
       >
+        {sessionExpiredNotice && (
+          <View
+            style={{
+              backgroundColor: 'rgba(245, 158, 11, 0.12)',
+              borderWidth: 1,
+              borderColor: 'rgba(245, 158, 11, 0.35)',
+              borderRadius: 14,
+              padding: 12,
+              marginBottom: 14,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: '#f59e0b', fontWeight: '600', flex: 1 }}>
+              {sessionExpiredNotice}
+            </Text>
+            <TouchableOpacity
+              onPress={async () => {
+                const res = await refreshSession();
+                if (res.recovered) {
+                  clearSessionExpiredNotice();
+                  await refreshData();
+                }
+              }}
+              style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(245, 158, 11, 0.2)' }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#f59e0b' }}>Recover</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {/* Hero Net Worth Card with Sparkline */}
         <LinearGradient
           colors={isDark ? ['#1e293b', '#0f172a'] : ['#065f46', '#022c22']}
@@ -82,7 +130,7 @@ export const DashboardScreen = ({ navigation }: any) => {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={16} color="#34d399" />
               <Text style={{ fontSize: 12, color: '#94a3b8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6 }}>
-                Net Worth Trajectory
+                Net Worth ({netWorthSource === 'LIVE_BFF' ? 'Live BFF' : netWorthSource === 'DEMO' ? 'Demo' : 'Offline AFCE'})
               </Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(16, 185, 129, 0.2)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>
@@ -132,6 +180,28 @@ export const DashboardScreen = ({ navigation }: any) => {
         </LinearGradient>
 
         {/* Smart Financial Intelligence Carousel */}
+        {unreadNotificationCount > 0 && (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => navigation.navigate('Hub')}
+            style={{
+              backgroundColor: 'rgba(244, 63, 94, 0.08)',
+              borderWidth: 1,
+              borderColor: 'rgba(244, 63, 94, 0.25)',
+              borderRadius: 14,
+              padding: 12,
+              marginBottom: 14,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.debit }}>
+              {unreadNotificationCount} unread financial alert{unreadNotificationCount === 1 ? '' : 's'} in Hub
+            </Text>
+            <ArrowRight size={14} color={colors.debit} />
+          </TouchableOpacity>
+        )}
         <InsightsCarousel insights={insights} />
 
         {/* 30-Day Cashflow Runway Banner */}

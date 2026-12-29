@@ -213,7 +213,10 @@ export const AppleWalletAccountCard: React.FC<AppleWalletAccountCardProps> = ({
 }) => {
   const { isPrivacyMasked } = useFinancial();
   const theme = getCardTheme(account.name, account.institution, account.type);
-  const isCredit = account.type === 'CREDIT_CARD';
+  const isCredit =
+    account.type === 'CREDIT_CARD' ||
+    account.type === 'LOAN' ||
+    account.classification === 'liability';
   const balanceAmount = isCredit ? Math.abs(account.current_balance) : account.current_balance;
   const maskedOrFormattedBalance = isPrivacyMasked ? '••••••••' : formatIndianCurrency(balanceAmount);
 

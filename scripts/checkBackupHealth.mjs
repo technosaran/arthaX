@@ -181,18 +181,22 @@ async function main() {
     if (!repo || !repo.includes("/")) {
       throw new Error("GITHUB_REPOSITORY (owner/repo) is required when --mock-json is not provided.");
     }
-    const [runsRes, artifactsRes] = await Promise.all([
-      fetchGitHubJson(
-        `https://api.github.com/repos/${repo}/actions/workflows/${BACKUP_WORKFLOW_FILE}/runs?per_page=25`,
-        token
-      ),
-      fetchGitHubJson(
-        `https://api.github.com/repos/${repo}/actions/artifacts?per_page=50`,
-        token
-      ),
-    ]);
+    const runsRes = await fetchGitHubJson(
+      `https://api.github.com/repos/${repo}/actions/workflows/${BACKUP_WORKFLOW_FILE}/runs?per_page=25`,
+      token
+    );
     runs = Array.isArray(runsRes.workflow_runs) ? runsRes.workflow_runs : [];
-    artifacts = Array.isArray(artifactsRes.artifacts) ? artifactsRes.artifacts : [];
+    const collectedArtifacts = [];
+    for (let page = 1; page <= 5; page += 1) {
+      const pageRes = await fetchGitHubJson(
+        `https://api.github.com/repos/${repo}/actions/artifacts?per_page=100&page=${page}`,
+        token
+      );
+      const pageItems = Array.isArray(pageRes.artifacts) ? pageRes.artifacts : [];
+      collectedArtifacts.push(...pageItems);
+      if (pageItems.length < 100) break;
+    }
+    artifacts = collectedArtifacts;
   }
 
   const report = evaluateBackupHealth({ runs, artifacts, maxAgeHours });

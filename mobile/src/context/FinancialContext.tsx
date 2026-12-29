@@ -35,8 +35,21 @@ import {
   createAccountInSupabase as apiCreateAccount,
   createGoalInSupabase as apiCreateGoal,
 } from '../api/financialService';
-import { fetchAuthoritativeTaxAnalysis } from '../api/webApiClient';
-import type { AuthoritativeTaxAnalysisResponse } from '../api/webApiClientCore';
+import {
+  fetchAuthoritativeTaxAnalysis,
+  fetchAnalyticsSummary,
+  fetchReconciliationIssues,
+  updateReconciliationIssue,
+  fetchInAppNotifications,
+  updateInAppNotification,
+  fetchWealthForecast,
+} from '../api/webApiClient';
+import type {
+  AuthoritativeTaxAnalysisResponse,
+  MobileAnalyticsSummaryResponse,
+  MobileReconciliationIssue,
+  MobileNotificationItem,
+} from '../api/webApiClientCore';
 import { useAuth } from './AuthContext';
 import {
   NetWorthSnapshotPoint,
@@ -54,12 +67,24 @@ import {
   ReconciliationChecksumResult,
 } from '../engine/afceCore';
 
+export interface MobileForecastMilestone {
+  year: number;
+  nominalWealth: number;
+  realWealth: number;
+}
+
 interface FinancialContextType {
   netWorth: NetWorthSummary;
+  netWorthSource: 'LIVE_BFF' | 'OFFLINE_AFCE' | 'DEMO';
   cashFlow: CashFlowMetrics;
   budgetPacing: BudgetPacingResult;
   taxHarvesting: TaxHarvestingMetrics;
   reconciliation: ReconciliationChecksumResult;
+  reconciliationIssues: MobileReconciliationIssue[];
+  notifications: MobileNotificationItem[];
+  unreadNotificationCount: number;
+  forecastMilestones: MobileForecastMilestone[];
+  forecastSource: 'SERVER_AFCE' | 'LOCAL_COMPOUND' | 'DEMO';
   accounts: Account[];
   transactions: CanonicalTransaction[];
   investments: InvestmentAsset[];
@@ -83,6 +108,9 @@ interface FinancialContextType {
   isPrivacyMasked: boolean;
   togglePrivacyMask: () => void;
   refreshData: () => Promise<void>;
+  resolveReconciliationIssue: (issueId: string, action: 'RESOLVE' | 'DISMISS') => Promise<{ success: boolean; error?: string }>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
   addNewTransaction: (tx: Omit<CanonicalTransaction, 'id' | 'user_id'>) => Promise<{ success: boolean; error?: string }>;
   executeTransfer: (params: { fromAccountId: string; toAccountId: string; amount: number; notes?: string }) => Promise<{ success: boolean; error?: string }>;
   createNewAccount: (params: { name: string; institution: string; type: Account['type']; balance: number }) => Promise<{ success: boolean; error?: string }>;
@@ -111,6 +139,7 @@ const FinancialContext = createContext<FinancialContextType>({
     monthlyBurnRate: 0,
     projectedRunwayDays: 0,
   },
+  netWorthSource: 'OFFLINE_AFCE',
   cashFlow: defaultCashFlow,
   budgetPacing: {
     spent: 0,
@@ -141,6 +170,11 @@ const FinancialContext = createContext<FinancialContextType>({
     variance: 0,
     isBalanced: true,
   },
+  reconciliationIssues: [],
+  notifications: [],
+  unreadNotificationCount: 0,
+  forecastMilestones: [],
+  forecastSource: 'LOCAL_COMPOUND',
   accounts: [],
   transactions: [],
   investments: [],
@@ -164,6 +198,9 @@ const FinancialContext = createContext<FinancialContextType>({
   isPrivacyMasked: false,
   togglePrivacyMask: () => {},
   refreshData: async () => {},
+  resolveReconciliationIssue: async () => ({ success: false }),
+  markNotificationRead: async () => {},
+  markAllNotificationsRead: async () => {},
   addNewTransaction: async () => ({ success: false }),
   executeTransfer: async () => ({ success: false }),
   createNewAccount: async () => ({ success: false }),
@@ -188,6 +225,10 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [netWorthHistory, setNetWorthHistory] = useState<NetWorthSnapshotPoint[]>([]);
   const [familyMembersCount, setFamilyMembersCount] = useState(0);
   const [serverTaxAnalysis, setServerTaxAnalysis] = useState<AuthoritativeTaxAnalysisResponse | null>(null);
+  const [serverAnalytics, setServerAnalytics] = useState<MobileAnalyticsSummaryResponse | null>(null);
+  const [reconciliationIssues, setReconciliationIssues] = useState<MobileReconciliationIssue[]>([]);
+  const [notifications, setNotifications] = useState<MobileNotificationItem[]>([]);
+  const [serverForecastMilestones, setServerForecastMilestones] = useState<MobileForecastMilestone[]>([]);
   const [statementBounds, setStatementBounds] = useState<{
     openingBalance: number;
     closingBalance: number;
@@ -235,6 +276,9 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         snapshots,
         latestStmt,
         taxApiRes,
+        analyticsRes,
+        reconRes,
+        notifRes,
       ] = await Promise.all([
         fetchTransactions(demo, accountNameMap),
         fetchStocks(demo),
@@ -248,12 +292,49 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         fetchNetWorthSnapshots(demo),
         fetchLatestStatementSummary(demo),
         demo ? Promise.resolve(null) : fetchAuthoritativeTaxAnalysis().catch(() => null),
+        demo ? Promise.resolve(null) : fetchAnalyticsSummary().catch(() => null),
+        demo ? Promise.resolve(null) : fetchReconciliationIssues().catch(() => null),
+        demo ? Promise.resolve(null) : fetchInAppNotifications().catch(() => null),
       ]);
 
       const budgetRes = await fetchBudgetsWithSpend(demo, txs);
       if (reqSeq !== activeReqSeqRef.current) return;
 
       setServerTaxAnalysis(taxApiRes && taxApiRes.ok && taxApiRes.data ? taxApiRes.data : null);
+      const liveAnalyticsData = analyticsRes && analyticsRes.ok && analyticsRes.data ? analyticsRes.data : null;
+      setServerAnalytics(liveAnalyticsData);
+      setReconciliationIssues(
+        reconRes && reconRes.ok && Array.isArray(reconRes.data?.issues) ? reconRes.data.issues : []
+      );
+      setNotifications(
+        notifRes && notifRes.ok && Array.isArray(notifRes.data?.notifications) ? notifRes.data.notifications : []
+      );
+
+      // Fetch 10-year server wealth forecast when authenticated (non-blocking)
+      if (!demo && liveAnalyticsData?.portfolio?.netWorth !== undefined) {
+        const nw = Number(liveAnalyticsData.portfolio.netWorth || 0);
+        const monthlySurplus = Number(liveAnalyticsData.monthlyCashFlow?.netSavings || 0);
+        void Promise.all([1, 3, 5, 10].map((yr) =>
+          fetchWealthForecast({
+            current_net_worth: nw,
+            monthly_surplus: Math.max(0, monthlySurplus),
+            horizon_years: yr,
+            expected_annual_return_pct: 12,
+            inflation_pct: 6,
+          }).then((res) => ({
+            year: yr,
+            nominalWealth: Number(res.data?.base_case?.nominal_wealth ?? 0),
+            realWealth: Number(res.data?.base_case?.real_wealth ?? 0),
+            ok: res.ok && Boolean(res.data?.base_case),
+          })).catch(() => ({ year: yr, nominalWealth: 0, realWealth: 0, ok: false }))
+        )).then((rows) => {
+          if (reqSeq !== activeReqSeqRef.current) return;
+          const valid = rows.filter((r) => r.ok).map(({ year, nominalWealth, realWealth }) => ({ year, nominalWealth, realWealth }));
+          setServerForecastMilestones(valid);
+        });
+      } else {
+        setServerForecastMilestones([]);
+      }
 
       setAccounts(accs);
       setTransactions(txs);
@@ -269,11 +350,22 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFamilyMembersCount(famCount);
       setBudgets(budgetRes.items);
       setTotalBudgetLimit(budgetRes.totalLimit);
-      setNetWorthHistory(snapshots);
+      setNetWorthHistory(
+        liveAnalyticsData?.netWorthHistory && liveAnalyticsData.netWorthHistory.length > 0
+          ? liveAnalyticsData.netWorthHistory.map((pt) => ({
+              snapshot_date: pt.date,
+              net_worth: pt.netWorth,
+              total_assets: pt.totalAssets,
+              total_liabilities: pt.totalLiabilities,
+            }))
+          : snapshots
+      );
       setStatementBounds(latestStmt);
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (reqSeq === activeReqSeqRef.current) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     }
   }, [isDemoUser, user]);
 
@@ -293,6 +385,10 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setGoals([]);
       setFamilyMembersCount(0);
       setServerTaxAnalysis(null);
+      setServerAnalytics(null);
+      setReconciliationIssues([]);
+      setNotifications([]);
+      setServerForecastMilestones([]);
       setBudgets([]);
       setTotalBudgetLimit(0);
       setNetWorthHistory([]);
@@ -398,7 +494,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return calculateGenuineCashFlow(currentMonthTxs);
   }, [transactions]);
 
-  const netWorth = useMemo(() => {
+  const offlineNetWorth = useMemo(() => {
     const inrCrypto = demoMode ? cryptoAssets : [];
     return calculateNetWorth(
       accounts,
@@ -410,6 +506,89 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       { genuineExpense: cashFlow.genuineExpense, savingsRate: cashFlow.savingsRate }
     );
   }, [accounts, stocks, mutualFunds, cryptoAssets, bonds, bullionTotalValue, cashFlow, demoMode]);
+
+  const netWorthSource: 'LIVE_BFF' | 'OFFLINE_AFCE' | 'DEMO' = demoMode
+    ? 'DEMO'
+    : typeof serverAnalytics?.portfolio?.netWorth === 'number'
+      ? 'LIVE_BFF'
+      : 'OFFLINE_AFCE';
+
+  const netWorth = useMemo<NetWorthSummary>(() => {
+    if (netWorthSource === 'LIVE_BFF' && serverAnalytics?.portfolio) {
+      const p = serverAnalytics.portfolio;
+      return {
+        ...offlineNetWorth,
+        totalAssets: Number(p.totalAssets ?? offlineNetWorth.totalAssets),
+        totalLiabilities: Number(p.totalLiabilities ?? offlineNetWorth.totalLiabilities),
+        netWorth: Number(p.netWorth ?? offlineNetWorth.netWorth),
+        investmentsTotal: Number(p.breakdown?.totalInvestments ?? offlineNetWorth.investmentsTotal),
+      };
+    }
+    return offlineNetWorth;
+  }, [netWorthSource, serverAnalytics, offlineNetWorth]);
+
+  const unreadNotificationCount = useMemo(
+    () => notifications.filter((n) => !n.is_read).length,
+    [notifications]
+  );
+
+  const forecastMilestones = useMemo<MobileForecastMilestone[]>(() => {
+    if (serverForecastMilestones.length > 0) return serverForecastMilestones;
+    const base = netWorth.netWorth;
+    const monthly = Math.max(0, cashFlow.netSurplus);
+    const annualRate = 0.12;
+    const inflation = 0.06;
+    return [1, 3, 5, 10].map((yr) => {
+      const rM = annualRate / 12;
+      const n = yr * 12;
+      const lump = base * Math.pow(1 + annualRate, yr);
+      const sip = rM > 0 ? monthly * ((Math.pow(1 + rM, n) - 1) / rM) : monthly * n;
+      const nominal = Math.round(lump + sip);
+      const real = Math.round(nominal / Math.pow(1 + inflation, yr));
+      return { year: yr, nominalWealth: nominal, realWealth: real };
+    });
+  }, [serverForecastMilestones, netWorth.netWorth, cashFlow.netSurplus]);
+
+  const forecastSource: 'SERVER_AFCE' | 'LOCAL_COMPOUND' | 'DEMO' = demoMode
+    ? 'DEMO'
+    : serverForecastMilestones.length > 0
+      ? 'SERVER_AFCE'
+      : 'LOCAL_COMPOUND';
+
+  const resolveReconciliationIssue = useCallback(
+    async (issueId: string, action: 'RESOLVE' | 'DISMISS') => {
+      if (demoMode) return { success: false, error: 'Sign in with a live account to update reconciliation issues.' };
+      const res = await updateReconciliationIssue(issueId, action);
+      if (!res.ok) return { success: false, error: res.error || 'Failed to update reconciliation issue.' };
+      if (Array.isArray(res.data?.issues)) {
+        setReconciliationIssues(res.data.issues);
+      } else {
+        setReconciliationIssues((prev) =>
+          prev.map((i) => (i.id === issueId ? { ...i, status: action === 'RESOLVE' ? 'RESOLVED' : 'DISMISSED' } : i))
+        );
+      }
+      return { success: true };
+    },
+    [demoMode]
+  );
+
+  const markNotificationRead = useCallback(
+    async (id: string) => {
+      if (demoMode) return;
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+      await updateInAppNotification({ id, is_read: true }).catch(() => {});
+    },
+    [demoMode]
+  );
+
+  const markAllNotificationsRead = useCallback(
+    async () => {
+      if (demoMode) return;
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+      await updateInAppNotification({ markAllRead: true }).catch(() => {});
+    },
+    [demoMode]
+  );
 
   const budgetPacing = useMemo(() => {
     const limit = totalBudgetLimit > 0 ? totalBudgetLimit : 0;
@@ -440,6 +619,8 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         typeof serverTaxAnalysis.totalHarvestableLoss === 'number'
           ? serverTaxAnalysis.totalHarvestableLoss
           : offline.confirmedHarvestingLoss;
+      const estimatedTaxWithCess =
+        (r as { totalEstimatedTaxWithCess?: number }).totalEstimatedTaxWithCess ?? r.totalEstimatedTax;
       return {
         ...offline,
         ruleVersion: serverTaxAnalysis.taxRulesVersion || offline.ruleVersion,
@@ -453,10 +634,13 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         nonEquityRealizedGain: Number(r.debtGain ?? 0),
         nonEquityLtcgRealized: Number(r.nonEquityLtcgGain ?? 0),
         cryptoVdaGain: Number(r.cryptoGain ?? 0),
-        estimatedTaxPayable: Number(r.totalEstimatedTax ?? offline.estimatedTaxPayable),
+        estimatedTaxPayable: Number(estimatedTaxWithCess ?? offline.estimatedTaxPayable),
         taxLossHarvestingPotential: Number(harvestableLoss ?? 0),
         confirmedHarvestingLoss: Number(harvestableLoss ?? 0),
-        harvestingCandidates: harvestingCandidates.length > 0 ? harvestingCandidates : offline.harvestingCandidates,
+        harvestingCandidates:
+          Array.isArray(serverTaxAnalysis.harvestingOpportunities)
+            ? harvestingCandidates
+            : offline.harvestingCandidates,
       };
     }
     return offline;
@@ -571,10 +755,16 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     <FinancialContext.Provider
       value={{
         netWorth,
+        netWorthSource,
         cashFlow,
         budgetPacing,
         taxHarvesting,
         reconciliation,
+        reconciliationIssues,
+        notifications,
+        unreadNotificationCount,
+        forecastMilestones,
+        forecastSource,
         accounts,
         transactions,
         investments,
@@ -598,6 +788,9 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isPrivacyMasked,
         togglePrivacyMask,
         refreshData,
+        resolveReconciliationIssue,
+        markNotificationRead,
+        markAllNotificationsRead,
         addNewTransaction,
         executeTransfer,
         createNewAccount,

@@ -24,6 +24,11 @@ export const WIPE_EXEMPT_PUBLIC_TABLES = new Set<string>([
   "user_settings", // Handled explicitly in fn_wipe_user_data (resets telegram & JSONB rule overrides)
   "transaction_revisions", // Append-only during workspace wipes; purged by fn_purge_user_revisions_for_account_deletion
   "workspace_wipe_operations", // Durable wipe audit/operation history preserved during wipes; purged on account deletion
+  "ledger_accounts", // Referenced by immutable ledger_postings; purged on account deletion by fn_purge_user_revisions_for_account_deletion
+  "ledger_journals", // Append-only double-entry journal audit history; purged on account deletion by fn_purge_user_revisions_for_account_deletion
+  "ledger_postings", // Append-only double-entry postings audit history; purged on account deletion by fn_purge_user_revisions_for_account_deletion
+  "reconciliation_issue_events", // Append-only reconciliation audit history; purged on account deletion by fn_purge_user_revisions_for_account_deletion
+  "security_events", // Append-only security audit trail; purged on account deletion by fn_purge_user_revisions_for_account_deletion
   "cron_execution_locks", // System-wide distributed cron lock table (no user_id)
 ]);
 

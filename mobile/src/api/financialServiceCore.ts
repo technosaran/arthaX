@@ -761,23 +761,24 @@ export function createFinancialService(supabase: SupabaseClientLike) {
           .select('*')
           .eq('user_id', user.id)
           .order('transaction_date', { ascending: false })
-          .limit(150),
+          .limit(500),
         supabase
           .from('expenses')
           .select('id, user_id, account_id, title, amount, category, expense_date, notes, tags')
           .eq('user_id', user.id)
           .order('expense_date', { ascending: false })
-          .limit(100),
+          .limit(300),
         supabase
           .from('income')
           .select('id, user_id, account_id, title, amount, category, received_date, notes, tags')
           .eq('user_id', user.id)
           .order('received_date', { ascending: false })
-          .limit(80),
+          .limit(200),
       ]);
 
       const combined: CanonicalTransaction[] = [];
-      const seenKeys = new Set<string>();
+      const canonicalSourceIds = new Set<string>();
+      const canonicalExactKeys = new Set<string>();
 
       for (const row of (canonicalRes.data || []) as Array<Record<string, unknown>>) {
         const merchant = String(row.clean_merchant || row.merchant_name || row.normalized_narration || row.original_narration || 'Transaction');
@@ -791,21 +792,30 @@ export function createFinancialService(supabase: SupabaseClientLike) {
           amount: Number(row.amount) || 0,
         };
         combined.push(tx);
-        seenKeys.add(`${tx.transaction_date}|${tx.direction}|${tx.amount}|${(tx.clean_merchant || tx.normalized_narration || '').toLowerCase().slice(0, 20)}`);
+        const sourceId = row.source_id ? String(row.source_id) : '';
+        if (sourceId) canonicalSourceIds.add(sourceId);
+        const sourceExpenseId = row.source_expense_id ? String(row.source_expense_id) : '';
+        if (sourceExpenseId) canonicalSourceIds.add(sourceExpenseId);
+        const sourceIncomeId = row.source_income_id ? String(row.source_income_id) : '';
+        if (sourceIncomeId) canonicalSourceIds.add(sourceIncomeId);
+        canonicalExactKeys.add(
+          `${tx.transaction_date}|${tx.direction}|${Math.round(tx.amount * 100)}|${String(tx.account_id || '')}|${(tx.clean_merchant || tx.normalized_narration || '').trim().toLowerCase()}`
+        );
       }
 
       for (const e of (expensesRes.data || []) as Array<Record<string, unknown>>) {
+        const expId = String(e.id);
         const amt = Number(e.amount) || 0;
         const dateStr = String(e.expense_date || '');
         const titleStr = String(e.title || 'Expense');
-        const key = `${dateStr}|DEBIT|${amt}|${titleStr.toLowerCase().slice(0, 20)}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
+        const accountId = String(e.account_id || '');
+        const exactKey = `${dateStr}|DEBIT|${Math.round(amt * 100)}|${accountId}|${titleStr.trim().toLowerCase()}`;
+        if (canonicalSourceIds.has(expId) || canonicalExactKeys.has(exactKey)) continue;
         combined.push({
-          id: String(e.id),
+          id: expId,
           user_id: String(e.user_id || user.id),
-          account_id: String(e.account_id || ''),
-          account_name: accountNameMap[String(e.account_id || '')] || 'Account',
+          account_id: accountId,
+          account_name: accountNameMap[accountId] || 'Account',
           transaction_date: dateStr,
           amount: amt,
           currency: 'INR',
@@ -820,14 +830,15 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       }
 
       for (const inc of (incomeRes.data || []) as Array<Record<string, unknown>>) {
+        const incId = String(inc.id);
         const amt = Math.abs(Number(inc.amount) || 0);
         const dateStr = String(inc.received_date || '');
         const titleStr = String(inc.title || 'Income');
-        const key = `${dateStr}|CREDIT|${amt}|${titleStr.toLowerCase().slice(0, 20)}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
+        const accountId = String(inc.account_id || '');
+        const exactKey = `${dateStr}|CREDIT|${Math.round(amt * 100)}|${accountId}|${titleStr.trim().toLowerCase()}`;
+        if (canonicalSourceIds.has(incId) || canonicalExactKeys.has(exactKey)) continue;
         combined.push({
-          id: String(inc.id),
+          id: incId,
           user_id: String(inc.user_id || user.id),
           account_id: String(inc.account_id || ''),
           account_name: accountNameMap[String(inc.account_id || '')] || 'Account',
@@ -866,7 +877,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
           p_account_id: tx.account_id,
           p_expense_date: tx.transaction_date,
           p_notes: tx.notes || null,
-          p_tags: tx.tags || null,
+          p_tags: Array.isArray(tx.tags) ? tx.tags : [],
         });
         if (error) return { success: false, error: error.message };
         return { success: true };
@@ -881,7 +892,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         p_account_id: tx.account_id,
         p_received_date: tx.transaction_date,
         p_notes: tx.notes || null,
-        p_tags: tx.tags || null,
+        p_tags: Array.isArray(tx.tags) ? tx.tags : [],
       });
       if (error) return { success: false, error: error.message };
       return { success: true };
@@ -1278,10 +1289,11 @@ export function createFinancialService(supabase: SupabaseClientLike) {
 
       const palette = ['#f43f5e', '#10b981', '#3b82f6', '#eab308', '#8b5cf6', '#06b6d4'];
       const currentMonth = getIstDateStr().slice(0, 7);
-      const monthRows = (data as Array<Record<string, unknown>>).filter(
-        (b) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth
-      );
-      const rowsToMap = monthRows.length > 0 ? monthRows : (data as Array<Record<string, unknown>>);
+      const allRows = data as Array<Record<string, unknown>>;
+      const hasExplicitMonthCols = allRows.some((b) => Boolean(b.month_year));
+      const rowsToMap = hasExplicitMonthCols
+        ? allRows.filter((b) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth)
+        : allRows;
       const items: BudgetCategoryItem[] = rowsToMap.map((b, idx) => {
         const cat = String(b.category || 'Other');
         const catLower = cat.toLowerCase();
@@ -1293,7 +1305,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
               tx.transaction_date?.startsWith(currentMonth) &&
               (tx.category || '').toLowerCase() === catLower
           )
-          .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+          .reduce((acc, tx) => addMoney(acc, Number(tx.amount) || 0), 0);
         return {
           id: String(b.id),
           name: cat,
@@ -1303,7 +1315,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         };
       });
       return {
-        totalLimit: items.reduce((s, i) => s + i.limit, 0),
+        totalLimit: items.reduce((s, i) => addMoney(s, i.limit), 0),
         items,
       };
     } catch {

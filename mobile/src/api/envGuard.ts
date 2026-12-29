@@ -85,6 +85,33 @@ export function resolveMobileArthaxEnv(
   return 'development';
 }
 
+export function validateMobileApiUrl(
+  apiBaseUrl: string,
+  env: Record<string, string | undefined> = process.env,
+  isDevFlag?: boolean
+): MobileArthaxEnv {
+  const mode = resolveMobileArthaxEnv(env, isDevFlag);
+  let parsed: URL;
+  try {
+    parsed = new URL(apiBaseUrl.trim());
+  } catch {
+    throw new Error(`[Mobile Env Isolation] Invalid API base URL: "${apiBaseUrl}".`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '10.0.2.2';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error(
+      `[Mobile Env Isolation] Remote API base URL must use HTTPS (received "${parsed.protocol}//${host}").`
+    );
+  }
+  if (mode === 'development' && host === MOBILE_PRODUCTION_API_HOST) {
+    throw new Error(
+      `[Mobile Env Isolation] Production API host (${MOBILE_PRODUCTION_API_HOST}) is forbidden in development mode. Set EXPO_PUBLIC_API_URL to local/staging.`
+    );
+  }
+  return mode;
+}
+
 export function validateMobileSupabaseConfig(params: {
   supabaseUrl: string;
   supabaseAnonKey: string;
@@ -108,19 +135,8 @@ export function validateMobileSupabaseConfig(params: {
         `[Mobile Env Isolation] Production Supabase project (${MOBILE_PRODUCTION_SUPABASE_REF}) is forbidden in ${mode} mode.`
       );
     }
-    if (mode === 'development' && params.apiBaseUrl) {
-      try {
-        const apiHost = new URL(params.apiBaseUrl).hostname.toLowerCase();
-        if (apiHost === MOBILE_PRODUCTION_API_HOST) {
-          throw new Error(
-            `[Mobile Env Isolation] Production API host (${MOBILE_PRODUCTION_API_HOST}) is forbidden in development mode. Set EXPO_PUBLIC_API_URL to local/staging.`
-          );
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.startsWith('[Mobile Env Isolation]')) {
-          throw err;
-        }
-      }
+    if (params.apiBaseUrl) {
+      validateMobileApiUrl(params.apiBaseUrl, params.env, params.isDevFlag);
     }
   } else {
     if (ref === MOBILE_STAGING_SUPABASE_REF || claims.ref === MOBILE_STAGING_SUPABASE_REF) {
