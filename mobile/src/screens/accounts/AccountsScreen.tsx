@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   View,
   Text,
@@ -238,7 +238,7 @@ export const AccountsScreen = () => {
             </Text>
           </View>
         ) : (
-        filteredAccounts.map((account, index) => {
+        filteredAccounts.map((account) => {
           const isSelected = selectedAccountId === account.id;
           return (
             <View

@@ -1,6 +1,5 @@
 "use client";
 
-import React from "react";
 import { AlertTriangle, Download, FileText, Loader2, ShieldCheck, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";

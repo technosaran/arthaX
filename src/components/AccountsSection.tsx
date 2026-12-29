@@ -933,9 +933,27 @@ export default function AccountsSection() {
     setAdjustModalOpen(true);
   };
 
-  const handleAdjustSuccess = async () => {
+  const handleAdjustSuccess = async (updatedAccount?: { id?: string; balance?: number; classification?: "asset" | "liability"; name?: string; type?: string; last_four?: string }) => {
+    if (updatedAccount?.id) {
+      setAccounts((prev) => {
+        const next = prev.map((acc) =>
+          acc.id === updatedAccount.id
+            ? {
+                ...acc,
+                ...updatedAccount,
+                balance: Number(updatedAccount.balance ?? acc.balance),
+              }
+            : acc
+        );
+        setLastUpdatedAt(Date.now());
+        if (redisKey) {
+          saveToCache(redisKey, next);
+        }
+        return next;
+      });
+    }
     await invalidateAllFinancialCache(user?.id);
-    await fetchAccounts(true);
+    void fetchAccounts(true);
   };
 
   const handleOpenEditCash = (cashAcc: Account) => {

@@ -20,10 +20,6 @@ const PutTaxRulesSchema = z.object({
   overrides: TaxRuleOverridesMapSchema,
 });
 
-function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
-  return isMissingSupabaseColumnError(err, ["tax_rule_overrides"]);
-}
-
 async function readUserTaxOverrides(
   userId: string,
   req: NextRequest
@@ -38,7 +34,7 @@ async function readUserTaxOverrides(
     .maybeSingle();
 
   if (error) {
-    if (isMissingColumnError(error)) {
+    if (isMissingSupabaseColumnError(error, ["tax_rule_overrides"])) {
       dbPersistenceAvailable = false;
     } else {
       logger.warn("Failed to load user tax rule overrides", "TaxRulesAPI", { userId, error: error.message });
@@ -71,7 +67,7 @@ async function persistUserTaxOverrides(
     .select("id");
 
   if (updateErr) {
-    if (isMissingColumnError(updateErr)) return { savedInDatabase: false };
+    if (isMissingSupabaseColumnError(updateErr, ["tax_rule_overrides"])) return { savedInDatabase: false };
     logger.error("Failed to update user tax rule overrides", "TaxRulesAPI", updateErr, { userId });
     return {
       savedInDatabase: false,
@@ -94,7 +90,7 @@ async function persistUserTaxOverrides(
   } as Record<string, unknown>);
 
   if (insertErr) {
-    if (isMissingColumnError(insertErr)) return { savedInDatabase: false };
+    if (isMissingSupabaseColumnError(insertErr, ["tax_rule_overrides"])) return { savedInDatabase: false };
     logger.error("Failed to insert user tax rule overrides", "TaxRulesAPI", insertErr, { userId });
     return {
       savedInDatabase: false,

@@ -6,12 +6,11 @@ dimensions without fabricating missing inputs or returning opaque AI-only scores
 
 import math
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from ..core.base_calculator import BaseCalculator
 from ..core.precision import (
     DEFAULT_CURRENCY,
-    quantize_currency,
     to_decimal,
 )
 from ..core.validators import validate_currency_code

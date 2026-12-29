@@ -1,7 +1,7 @@
 # ArthaX — Documented Accepted Limitations & Governance Items
 
 **Updated:** 2026-12-27  
-**Authoritative Acceptance Report:** [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md) (superseding [FINAL_PRODUCTION_ACCEPTANCE_REPORT.md](./FINAL_PRODUCTION_ACCEPTANCE_REPORT.md))
+**Authoritative Acceptance Report:** [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md)
 
 ---
 

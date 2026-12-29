@@ -17,7 +17,7 @@ import {
   TrendingUp,
   Receipt,
 } from "lucide-react";
-import BankLogo, { getKnownBankMark } from "@/components/BankLogo";
+import BankLogo, { AirtelMark, JioMark, getKnownBankMark } from "@/components/BankLogo";
 import {
   getEntityDomain,
   getEntityVectorLogo,
@@ -216,34 +216,6 @@ function McDonaldsMark({ size }: { size: number }) {
   );
 }
 
-function AirtelMark({ size }: { size: number }) {
-  return (
-    <div className="w-full h-full flex items-center justify-center rounded-lg bg-[#E40000] overflow-hidden select-none" style={{ width: size, height: size }}>
-      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path
-          d="M64 46 C64 31 54 22 41 24 C29 26 23 36 28 46 C33 56 49 54 61 46 C65 43 68 38 67 32 C66 44 65 62 72 74"
-          stroke="#FFFFFF"
-          strokeWidth="9.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path d="M32 68 C41 75 56 76 68 68" stroke="#FFFFFF" strokeWidth="8" strokeLinecap="round" />
-      </svg>
-    </div>
-  );
-}
-
-function JioMark({ size }: { size: number }) {
-  const fontSize = Math.max(10, Math.floor(size * 0.44));
-  return (
-    <div className="w-full h-full flex items-center justify-center rounded-lg bg-[#0A2885] overflow-hidden select-none" style={{ width: size, height: size }}>
-      <span className="font-black text-white italic tracking-tight leading-none" style={{ fontSize: `${fontSize}px` }}>
-        Jio
-      </span>
-    </div>
-  );
-}
-
 function PhonePeMark({ size }: { size: number }) {
   const fontSize = Math.max(10, Math.floor(size * 0.44));
   return (
@@ -326,9 +298,9 @@ function renderKnownEntityMark(mark: string, size: number): React.ReactNode {
     case "mcdonalds":
       return <McDonaldsMark size={size} />;
     case "airtel":
-      return <AirtelMark size={size} />;
+      return <AirtelMark size={size} className="rounded-lg select-none" />;
     case "jio":
-      return <JioMark size={size} />;
+      return <JioMark size={size} className="rounded-lg select-none" />;
     case "phonepe":
       return <PhonePeMark size={size} />;
     case "cred":

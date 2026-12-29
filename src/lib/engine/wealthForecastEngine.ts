@@ -9,10 +9,6 @@ import {
   roundHalfAwayFromZeroDivBigInt,
 } from "@/utils/money";
 
-function roundHalfUp2(val: number): number {
-  return roundMoney(val);
-}
-
 function toPaiseBigInt(val: unknown): bigint {
   try {
     if (val === null || val === undefined) return 0n;
@@ -65,10 +61,6 @@ function maxPaise(a: bigint, b: bigint): bigint {
   return a > b ? a : b;
 }
 
-function round2(val: number): number {
-  return roundHalfUp2(val);
-}
-
 function futureValueLumpAndSip(
   principal: number,
   monthlySip: number,
@@ -110,14 +102,14 @@ function remainingTenureAfterPrepayment(
       new_principal: 0,
       new_tenure_months: 0,
       months_saved: origTenureMonths,
-      interest_saved: round2(Math.max(0, origTotalPaid - principal)),
+      interest_saved: roundMoney(Math.max(0, origTotalPaid - principal)),
     };
   }
   const r = annualRatePct / 100 / 12;
   if (r <= 0) {
     const newMonths = monthlyEmi > 0 ? Math.ceil(newPrincipal / monthlyEmi) : origTenureMonths;
     return {
-      new_principal: round2(newPrincipal),
+      new_principal: roundMoney(newPrincipal),
       new_tenure_months: newMonths,
       months_saved: Math.max(0, origTenureMonths - newMonths),
       interest_saved: 0,
@@ -140,10 +132,10 @@ function remainingTenureAfterPrepayment(
   const origTotalInterest = Math.max(0, monthlyEmi * origTenureMonths - principal);
   const newTotalInterest = Math.max(0, totalPaidNew - newPrincipal);
   return {
-    new_principal: round2(newPrincipal),
+    new_principal: roundMoney(newPrincipal),
     new_tenure_months: months,
     months_saved: Math.max(0, origTenureMonths - months),
-    interest_saved: round2(Math.max(0, origTotalInterest - newTotalInterest)),
+    interest_saved: roundMoney(Math.max(0, origTotalInterest - newTotalInterest)),
   };
 }
 
@@ -253,12 +245,12 @@ export function forecastWealthScenariosTS(inputs: Record<string, unknown>) {
     const advNom = nonInvDelta + futureValueLumpAndSip(currentInv, monthlyInv, adverseReturnPct, months, stepUpPct);
     trajectory.push({
       year: yr,
-      base_nominal: round2(baseNom),
-      base_real_inflation_adjusted: round2(baseNom / inflFactor),
-      best_nominal: round2(bestNom),
-      best_real_inflation_adjusted: round2(bestNom / inflFactor),
-      adverse_nominal: round2(advNom),
-      adverse_real_inflation_adjusted: round2(advNom / inflFactor),
+      base_nominal: roundMoney(baseNom),
+      base_real_inflation_adjusted: roundMoney(baseNom / inflFactor),
+      best_nominal: roundMoney(bestNom),
+      best_real_inflation_adjusted: roundMoney(bestNom / inflFactor),
+      adverse_nominal: roundMoney(advNom),
+      adverse_real_inflation_adjusted: roundMoney(advNom / inflFactor),
     });
   }
 
@@ -274,12 +266,12 @@ export function forecastWealthScenariosTS(inputs: Record<string, unknown>) {
     const shortfall = Math.max(0, requiredCorpus - projCorpus);
     retirementEstimate = {
       years_to_retirement: yrsToRet,
-      projected_corpus_nominal: round2(projCorpus),
-      projected_corpus_real_today: round2(retInfl > 0 ? projCorpus / retInfl : projCorpus),
-      inflated_monthly_expense_at_retirement: round2(inflatedMonthly),
-      required_corpus_for_swr: round2(requiredCorpus),
-      shortfall: round2(shortfall),
-      surplus: round2(Math.max(0, projCorpus - requiredCorpus)),
+      projected_corpus_nominal: roundMoney(projCorpus),
+      projected_corpus_real_today: roundMoney(retInfl > 0 ? projCorpus / retInfl : projCorpus),
+      inflated_monthly_expense_at_retirement: roundMoney(inflatedMonthly),
+      required_corpus_for_swr: roundMoney(requiredCorpus),
+      shortfall: roundMoney(shortfall),
+      surplus: roundMoney(Math.max(0, projCorpus - requiredCorpus)),
       on_track: shortfall <= 0,
       safe_withdrawal_rate_pct: swrPct,
     };
@@ -295,7 +287,7 @@ export function forecastWealthScenariosTS(inputs: Record<string, unknown>) {
       returns_pct: { best_case: bestReturnPct, base_case: baseReturnPct, adverse_case: adverseReturnPct },
     },
     summary: {
-      current_net_worth: round2(currentNw),
+      current_net_worth: roundMoney(currentNw),
       base_case_end_nominal: last.base_nominal,
       base_case_end_real: last.base_real_inflation_adjusted,
       best_case_end_nominal: last.best_nominal,
@@ -595,8 +587,8 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
       (simLiabilitiesP + remainingAddedLoanHorizonP + uncoveredDeficitP + t.cumulativeDeficitP);
     const infF = (1 + Math.max(0, inflPct) / 100) ** horizonYears;
     return {
-      annual_return_pct: round2(retPct),
-      inflation_pct: round2(Math.max(0, inflPct)),
+      annual_return_pct: roundMoney(retPct),
+      inflation_pct: roundMoney(Math.max(0, inflPct)),
       projected_horizon_net_worth: fromPaise(nomP),
       real_horizon_net_worth: fromPaise(divPaise(nomP, infF)),
     };
@@ -623,7 +615,7 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
           const rEff = Math.max(0, addedLoanRatePct + interestRateDeltaPct + deltaRate);
           return {
             rate_delta_pct: deltaRate,
-            loan_rate_pct: round2(rEff),
+            loan_rate_pct: roundMoney(rEff),
             monthly_emi: fromPaise(computeMonthlyEmiPaise(addedLoanPrincipalP, rEff, addedLoanTenureMonths)),
           };
         })
@@ -636,7 +628,7 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
     baseline: {
       immediate_net_worth: fromPaise(baselineNwP),
       monthly_surplus: fromPaise(baselineSurplusP),
-      emergency_runway_months: baselineRunway !== null ? round2(baselineRunway) : null,
+      emergency_runway_months: baselineRunway !== null ? roundMoney(baselineRunway) : null,
       horizon_years: horizonYears,
       projected_horizon_net_worth: fromPaise(baselineHorizonNwP),
       real_horizon_net_worth: fromPaise(baselineRealHorizonNwP),
@@ -652,10 +644,10 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
       cashflow_exhaustion_month: simTraj.exhaustionMonth,
       liquid_cash_after_shock: fromPaise(effectiveLiquidP),
       cash_shortfall_requiring_liquidation: fromPaise(emergencyDeficitP),
-      emergency_runway_months: simRunway !== null ? round2(simRunway) : null,
+      emergency_runway_months: simRunway !== null ? roundMoney(simRunway) : null,
       projected_horizon_net_worth: fromPaise(simHorizonNwP),
       real_horizon_net_worth: fromPaise(simRealHorizonNwP),
-      stressed_inflation_pct: round2(stressedInflationPct),
+      stressed_inflation_pct: roundMoney(stressedInflationPct),
     },
     delta: {
       immediate_net_worth_delta: fromPaise(simImmediateNwP - baselineNwP),

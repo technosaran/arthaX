@@ -99,16 +99,6 @@ function getSafeRedisExports() {
   }
 }
 
-export async function safeGetCachedData<T>(key: string): Promise<T | null> {
-  const { getCachedData } = getSafeRedisExports();
-  if (!getCachedData || !key) return null;
-  try {
-    return await getCachedData<T>(key);
-  } catch {
-    return null;
-  }
-}
-
 export async function safeGetCachedDataStrict<T>(
   key: string
 ): Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable"; configured: boolean }> {
@@ -131,26 +121,6 @@ export async function safeGetCachedDataStrict<T>(
     }
   }
   return { status: "unavailable", configured };
-}
-
-export async function safeSetCachedData<T>(key: string, value: T, ttlSeconds: number = 3600): Promise<void> {
-  const { setCachedData } = getSafeRedisExports();
-  if (!setCachedData || !key) return;
-  try {
-    await setCachedData(key, value, ttlSeconds);
-  } catch {
-    // Non-blocking cache write
-  }
-}
-
-export function safeBuildUserCacheKey(userId: string, suffix: string): string {
-  const { getUserCacheKey } = getSafeRedisExports();
-  if (getUserCacheKey) {
-    try {
-      return getUserCacheKey(userId, suffix);
-    } catch {}
-  }
-  return `arthax:cache:${userId}:${suffix}`;
 }
 
 export async function getUserCacheVersion(userId: string, namespace: string): Promise<number> {

@@ -3,6 +3,8 @@
  * Mirrors calculation_engine/modules/health_score_engine.py identically.
  */
 
+import { roundMoney } from "@/utils/money";
+
 export const HEALTH_COMPONENT_WEIGHTS = {
   savings_rate: 20,
   debt_to_income: 15,
@@ -62,10 +64,6 @@ export interface HealthScoreResult {
 
 function clampScore(val: number): number {
   return Math.round(Math.max(0, Math.min(100, val)) * 10) / 10;
-}
-
-function round2(val: number): number {
-  return Math.round(val * 100) / 100;
 }
 
 function gradeForScore(score: number): HealthScoreResult["grade"] {
@@ -131,7 +129,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     label: "Savings Rate",
     weight: HEALTH_COMPONENT_WEIGHTS.savings_rate,
     score: srScore,
-    metric_value: srPct !== null ? round2(srPct) : null,
+    metric_value: srPct !== null ? roundMoney(srPct) : null,
     metric_unit: "%",
     status: srStatus,
     explanation: srReason,
@@ -169,7 +167,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     label: "Debt-to-Income Ratio",
     weight: HEALTH_COMPONENT_WEIGHTS.debt_to_income,
     score: dtiScore,
-    metric_value: dtiPct !== null ? round2(dtiPct) : null,
+    metric_value: dtiPct !== null ? roundMoney(dtiPct) : null,
     metric_unit: "%",
     status: dtiStatus,
     explanation: dtiReason,
@@ -200,7 +198,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     label: "Emergency Fund Coverage",
     weight: HEALTH_COMPONENT_WEIGHTS.emergency_fund,
     score: efScore,
-    metric_value: runwayMonths !== null ? round2(runwayMonths) : null,
+    metric_value: runwayMonths !== null ? roundMoney(runwayMonths) : null,
     metric_unit: "months",
     status: efStatus,
     explanation: efReason,
@@ -232,7 +230,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     label: "Portfolio Liquidity",
     weight: HEALTH_COMPONENT_WEIGHTS.liquidity,
     score: liqScore,
-    metric_value: liqPct !== null ? round2(liqPct) : null,
+    metric_value: liqPct !== null ? roundMoney(liqPct) : null,
     metric_unit: "%",
     status: liqStatus,
     explanation: liqReason,
@@ -313,7 +311,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     label: "Expense Stability",
     weight: HEALTH_COMPONENT_WEIGHTS.expense_stability,
     score: stabScore,
-    metric_value: cvPct !== null ? round2(cvPct) : null,
+    metric_value: cvPct !== null ? roundMoney(cvPct) : null,
     metric_unit: "CV %",
     status: stabStatus,
     explanation: stabReason,
@@ -338,7 +336,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     }
     obScore = clampScore(obScore);
     obStatus = "OBSERVED";
-    obMetric = round2(utilPct);
+    obMetric = roundMoney(utilPct);
     obUnit = "%";
     obReason = `Credit utilization is ${utilPct.toFixed(1)}% (recommended < 30%).`;
     if (utilPct > 30) {
@@ -389,7 +387,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
 
   let passiveIncomeRatioPct: number | null = null;
   if (passiveMonthly !== null && exp !== null && exp > 0) {
-    passiveIncomeRatioPct = round2((Math.max(0, passiveMonthly) / exp) * 100);
+    passiveIncomeRatioPct = roundMoney((Math.max(0, passiveMonthly) / exp) * 100);
     if (passiveIncomeRatioPct >= 25) {
       positiveDrivers.push(
         `Passive income covers ${passiveIncomeRatioPct.toFixed(1)}% of monthly expenses`

@@ -4,7 +4,6 @@ import {
   Text,
   ActivityIndicator,
   ViewStyle,
-  TextStyle,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useTheme } from '../context/ThemeContext';

@@ -8,7 +8,6 @@ and strict mathematical balance validation.
 """
 
 import re
-from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 

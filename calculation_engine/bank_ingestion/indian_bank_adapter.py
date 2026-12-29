@@ -7,7 +7,6 @@ Date | Particulars | Cheque No | Withdrawals(Dr) | Deposits(Cr) | Balance
 
 import re
 import csv
-from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import pymupdf

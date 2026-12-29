@@ -181,10 +181,6 @@ export function createPooledSupabaseFetch(options: SupabasePoolOptions = {}) {
 const defaultPool = createPooledSupabaseFetch();
 export const pooledSupabaseFetch = defaultPool.fetch;
 
-export function getSupabasePoolStats() {
-  return defaultPool.getStats();
-}
-
 function resolveSupabaseAdminConfig() {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 

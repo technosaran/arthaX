@@ -24,7 +24,7 @@ from calculation_engine.bank_ingestion.models import StatementMetadata
 from calculation_engine.modules.fixed_income_engine import FixedIncomeEngine, calculate_accrued_interest, solve_bond_ytm
 from calculation_engine.modules.health_score_engine import HealthScoreEngine
 from calculation_engine.modules.portfolio_engine import PortfolioEngine
-from calculation_engine.modules.risk_allocation_engine import RiskAllocationEngine, _resolve_holding_sleeve
+from calculation_engine.modules.risk_allocation_engine import _resolve_holding_sleeve
 from calculation_engine.modules.tax_engine import TaxEngine
 from calculation_engine.modules.wealth_forecast_engine import WealthForecastEngine
 from calculation_engine.modules.wealth_modules_engine import WealthModulesEngine

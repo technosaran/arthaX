@@ -1,7 +1,7 @@
 # ArthaX — Production Deployment & Rollback Runbook
 
 **Updated:** 2026-12-27  
-**Detailed Operational Reference:** [docs/DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md), [docs/BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md), [docs/audit/OPERATIONS_AND_RECOVERY.md](./audit/OPERATIONS_AND_RECOVERY.md)
+**Detailed Operational Reference:** [docs/BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md), [docs/DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md)
 
 ---
 

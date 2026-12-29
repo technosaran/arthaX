@@ -1,4 +1,3 @@
-import os
 import pytest
 
 from calculation_engine.bank_ingestion.gmail_service import GmailStatementIngestor

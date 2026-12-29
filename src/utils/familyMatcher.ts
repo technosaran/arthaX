@@ -1,3 +1,5 @@
+import { escapeRegExp } from "@/utils/expenseParser";
+
 export interface FamilyMemberMatcherInput {
   id: string;
   name: string;
@@ -32,10 +34,6 @@ const FAMILY_MEMBER_TAG_PREFIX = "family_member:";
 
 const BUSINESS_GUARD_RE =
   /\b(?:MEDICAL|PHARMACY|CHEMIST|HOSPITAL|CLINIC|DIAGNOSTIC|LAB|PATHOLOGY|HOTEL|RESTAURANT|CAFE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|STORE|STORES|MART|SUPERMARKET|KIRANA|TRADERS|ENTERPRISES|AGENCIES|PVT\.?\s*LTD|PRIVATE\s+LIMITED|LLP|SERVICES|SOLUTIONS|MOTORS|AUTOMOBILES|PETROL|FUEL|FILLING|JEWELLERS|JEWELERS|ELECTRONICS|HARDWARE|FURNITURE|SALON|TAILORS|OPTICALS|BOOK\s*DEPOT|BOOK\s*STORE|COLLECTION|EMPORIUM)\b/i;
-
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 export function parseUpiVpaList(raw?: string | null): string[] {
   if (!raw || typeof raw !== "string") return [];

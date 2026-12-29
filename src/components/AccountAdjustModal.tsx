@@ -14,7 +14,6 @@ import BankLogo from "@/components/BankLogo";
 import { fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
-import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { getLocalDateString } from "@/utils/monthUtils";
 
 export interface AccountItem {
@@ -32,7 +31,7 @@ export interface AccountAdjustModalProps {
   account: AccountItem | null;
   initialMode?: "deposit" | "withdraw" | "adjust";
   accounts: AccountItem[];
-  onSuccess: () => Promise<void>;
+  onSuccess: (updatedAccount?: AccountItem) => Promise<void> | void;
   formatINR: (val: number) => string;
 }
 
@@ -186,6 +185,7 @@ function AccountAdjustModalContent({
     };
 
     setSubmitting(true);
+    let updatedAccountPayload: AccountItem | undefined;
 
     try {
       if (mode === "deposit") {
@@ -272,7 +272,7 @@ function AccountAdjustModalContent({
             return;
           }
 
-          const updatedRes = await callJsonApi<{ account?: { balance?: number; classification?: string } }>(
+          const updatedRes = await callJsonApi<{ account?: AccountItem & { balance?: number; classification?: string } }>(
             `/api/v1/accounts/${encodeURIComponent(account.id)}`,
             "PATCH",
             {
@@ -283,6 +283,9 @@ function AccountAdjustModalContent({
             },
             "Failed to increase account balance."
           );
+          if (updatedRes.account) {
+            updatedAccountPayload = updatedRes.account;
+          }
 
           const isLiability = (updatedRes.account?.classification || account.classification) === "liability";
           const newBalance = Number(updatedRes.account?.balance ?? account.balance);
@@ -376,7 +379,7 @@ function AccountAdjustModalContent({
             return;
           }
 
-          const updatedRes = await callJsonApi<{ account?: { balance?: number; classification?: string } }>(
+          const updatedRes = await callJsonApi<{ account?: AccountItem & { balance?: number; classification?: string } }>(
             `/api/v1/accounts/${encodeURIComponent(account.id)}`,
             "PATCH",
             {
@@ -387,6 +390,9 @@ function AccountAdjustModalContent({
             },
             "Failed to decrease account balance."
           );
+          if (updatedRes.account) {
+            updatedAccountPayload = updatedRes.account;
+          }
 
           const isLiability = (updatedRes.account?.classification || account.classification) === "liability";
           const newBalance = Number(updatedRes.account?.balance ?? account.balance);
@@ -428,7 +434,7 @@ function AccountAdjustModalContent({
           adjAmount = Number(parsedExact.toFixed(2));
         }
 
-        const updatedRes = await callJsonApi<{ account?: { balance?: number } }>(
+        const updatedRes = await callJsonApi<{ account?: AccountItem & { balance?: number } }>(
           `/api/v1/accounts/${encodeURIComponent(account.id)}`,
           "PATCH",
           {
@@ -439,6 +445,9 @@ function AccountAdjustModalContent({
           },
           "Failed to calibrate account balance."
         );
+        if (updatedRes.account) {
+          updatedAccountPayload = updatedRes.account;
+        }
 
         const newBalance = Number(updatedRes.account?.balance ?? account.balance);
 
@@ -449,11 +458,8 @@ function AccountAdjustModalContent({
         );
       }
 
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
-      await onSuccess();
       onClose();
+      void onSuccess(updatedAccountPayload);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "An unexpected error occurred.";
       showToast("Operation Failed", msg, "error");

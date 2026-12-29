@@ -6,7 +6,7 @@ and Fixed Deposit (FD) maturity & reinvestment projections.
 """
 
 import math
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
 

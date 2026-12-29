@@ -310,8 +310,6 @@ export function roundMoney(val: MoneyInput): number {
   return fromCents(parseDecimalToPaiseBigInt(val));
 }
 
-export const roundMoneyStrict = roundMoney;
-
 export function applyPercentageMoney(amount: MoneyInput, percent: MoneyInput): number {
   const paiseA = parseDecimalToPaiseBigInt(amount, 'Amount');
   const ratio = parseFactorRatio(percent, 'Percent');

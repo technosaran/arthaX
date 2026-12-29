@@ -9,7 +9,6 @@ Handles multi-line narration continuation and balance reconciliation.
 import re
 import csv
 import io
-from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 

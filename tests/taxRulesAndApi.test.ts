@@ -1042,7 +1042,7 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
               return { data: null, error: { code: "57014", message: "statement timeout on page 2" } };
             }
             return {
-              data: overLimitRows.slice(from, to + 1).map((r, i) => ({
+              data: overLimitRows.slice(from, to + 1).map((_r, i) => ({
                 id: `mferr-${from + i}`,
                 scheme_code: "120503",
                 type: "BUY",

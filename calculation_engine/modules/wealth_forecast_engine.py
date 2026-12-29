@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional
 from ..core.base_calculator import BaseCalculator
 from ..core.precision import (
     DEFAULT_CURRENCY,
-    quantize_currency,
     to_decimal,
 )
 from ..core.validators import validate_currency_code

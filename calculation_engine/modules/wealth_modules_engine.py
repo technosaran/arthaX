@@ -6,7 +6,6 @@ Covers:
 3. Retirement Planning (EPF/PPF/NPS accumulation, corpus shortfall, post-retirement SWR depletion)
 """
 
-from datetime import date
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 

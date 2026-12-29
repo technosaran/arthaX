@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest } from "next/server";
-import { createClient, type JWK, User } from "@supabase/supabase-js";
+import { type JWK, User } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { getCachedSupabaseJwks } from "@/utils/supabase/jwksCache";
 import { validateEnvironmentIsolation } from "@/utils/envIsolation";
@@ -122,43 +122,6 @@ function extractAuthTimeSeconds(
     }
   }
   return undefined;
-}
-
-export function isRecentAuthentication(
-  auth: Pick<AuthResult, "authTime" | "user">,
-  maxAgeSeconds = 900
-): boolean {
-  const authTime = auth.authTime ?? extractAuthTimeSeconds(null, auth.user);
-  if (authTime === undefined) {
-    return true;
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  return nowSec - authTime <= maxAgeSeconds;
-}
-
-export async function verifyUserPasswordForStepUp(
-  email: string | undefined,
-  password: string
-): Promise<boolean> {
-  const cleanEmail = (email || "").trim();
-  if (!cleanEmail || !password) return false;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseKey =
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!supabaseUrl || !supabaseKey) return false;
-  try {
-    const disposable = createClient(supabaseUrl, supabaseKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const { data, error } = await disposable.auth.signInWithPassword({
-      email: cleanEmail,
-      password,
-    });
-    return Boolean(!error && data?.user);
-  } catch {
-    return false;
-  }
 }
 
 export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResult> {

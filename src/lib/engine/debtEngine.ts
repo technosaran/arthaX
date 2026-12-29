@@ -9,7 +9,9 @@ import {
   addMoney,
   fromCents,
   mulMoney,
+  parseDecimalToScaledBigInt,
   percentMoney,
+  roundHalfAwayFromZeroDivBigInt,
   roundMoney,
   subMoney,
   toCents,
@@ -247,40 +249,6 @@ export interface DebtOptimizationResult {
 // Exact BigInt Paise & Rate Helpers (ROUND_HALF_UP parity with Python Decimal)
 // ---------------------------------------------------------------------------
 
-const DECIMAL_NUM_RE = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))$/;
-
-function parseDecimalToScaledBigInt(raw: string, scaleDigits: number): bigint | null {
-  let cleaned = raw.replace(/[₹$€£,\s]/g, "").trim();
-  if (!cleaned) return null;
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+$/.test(cleaned)) {
-    const n = Number(cleaned);
-    if (!Number.isFinite(n)) return null;
-    cleaned = n.toFixed(Math.max(scaleDigits + 6, 12));
-  }
-  const m = cleaned.match(DECIMAL_NUM_RE);
-  if (!m) return null;
-  const neg = m[1] === "-";
-  const intPart = m[2] || "0";
-  const fracPart = m[3] ?? m[4] ?? "";
-  const paddedFrac = fracPart.padEnd(scaleDigits + 1, "0");
-  const keepFrac = scaleDigits > 0 ? paddedFrac.slice(0, scaleDigits) : "";
-  const roundDigit = Number(paddedFrac[scaleDigits] || "0");
-  let scaledAbs = BigInt(intPart + keepFrac);
-  if (roundDigit >= 5) {
-    scaledAbs += 1n;
-  }
-  return neg && scaledAbs !== 0n ? -scaledAbs : scaledAbs;
-}
-
-function roundHalfUpDivBigInt(numerator: bigint, denominator: bigint): bigint {
-  if (denominator === 0n) return 0n;
-  const neg = (numerator < 0n) !== (denominator < 0n);
-  const absNum = numerator < 0n ? -numerator : numerator;
-  const absDen = denominator < 0n ? -denominator : denominator;
-  const q = (absNum + absDen / 2n) / absDen;
-  return neg && q !== 0n ? -q : q;
-}
-
 function requireNonNegativeMoney(val: MoneyInput, fieldName: string, defaultVal?: number): number {
   if (val === undefined || val === null) {
     if (defaultVal !== undefined) return defaultVal;
@@ -322,7 +290,7 @@ function roundRate4(val: number): number {
 function monthlyInterestPaise(balancePaise: bigint, aprPct: number): bigint {
   if (balancePaise <= 0n || aprPct <= 0) return 0n;
   const aprScaled = parseDecimalToScaledBigInt(aprPct.toFixed(8), 8) ?? 0n;
-  return roundHalfUpDivBigInt(balancePaise * aprScaled, 1200n * 100_000_000n);
+  return roundHalfAwayFromZeroDivBigInt(balancePaise * aprScaled, 1200n * 100_000_000n);
 }
 
 function formatEnUsMoney(val: number): string {
@@ -1018,11 +986,11 @@ function simulateCcMinDueTS(
   while (balance > 0n && month < MAX_SIMULATION_MONTHS) {
     month += 1;
     const baseInterest = monthlyInterestPaise(balance, aprPct);
-    const gst = roundHalfUpDivBigInt(baseInterest * gstScaled, pctDenom);
+    const gst = roundHalfAwayFromZeroDivBigInt(baseInterest * gstScaled, pctDenom);
     const financeCharge = baseInterest + gst;
     const totalDue = balance + financeCharge;
 
-    const rawMad = roundHalfUpDivBigInt(totalDue * madScaled, pctDenom);
+    const rawMad = roundHalfAwayFromZeroDivBigInt(totalDue * madScaled, pctDenom);
     const flooredMad = rawMad > minDueFloorPaise ? rawMad : minDueFloorPaise;
     const payment = flooredMad < totalDue ? flooredMad : totalDue;
 

@@ -7,7 +7,6 @@ Works with HDFC, ICICI, Axis, Kotak, and custom export formats.
 import csv
 import io
 import re
-from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 

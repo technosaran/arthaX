@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GEMINI_MODELS, sanitizeUntrustedInput } from "@/utils/gemini";
+import { GEMINI_MODELS, extractJsonObject, sanitizeUntrustedInput } from "@/utils/gemini";
 import { MASTER_EXPENSE_CATEGORY_SET, normalizeCategoryName } from "@/utils/categoryTaxonomy";
 import { inferExpenseCategory } from "@/utils/expenseParser";
 import * as redisModule from "@/utils/redis";
@@ -708,29 +708,6 @@ function extractGeminiCandidateText(payload: unknown): string {
     .filter(Boolean)
     .join("\n")
     .trim();
-}
-
-function extractJsonObject(raw: string): unknown {
-  const trimmed = raw.trim();
-  const cleaned = trimmed
-    .replace(/^```json\s*/i, "")
-    .replace(/^```\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf("{");
-    const end = cleaned.lastIndexOf("}");
-    if (start !== -1 && end > start) {
-      try {
-        return JSON.parse(cleaned.slice(start, end + 1));
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
 }
 
 const ENRICH_SYSTEM_INSTRUCTIONS = `You are an Indian banking transaction classifier.

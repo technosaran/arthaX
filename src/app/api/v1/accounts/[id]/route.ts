@@ -504,37 +504,45 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
       return apiError("Failed to update account.", "DATABASE_ERROR", 500, undefined, req);
     }
 
+    const postUpdateTasks: Promise<unknown>[] = [
+      invalidateUserCaches(userId, [
+        "ACCOUNTS",
+        "TRANSFERS",
+        "PORTFOLIO",
+        "LEDGER",
+        "ANALYTICS",
+      ]),
+    ];
+
     if (hasCcPatch) {
       await setAccountCreditMetaFallback(userId!, accountId, ccPatch);
     }
-    const metaMap = await getUserAccountCreditMetaMap(userId!);
+    const needsCreditMetaFallback =
+      hasCcPatch || !Object.prototype.hasOwnProperty.call(updated, "credit_limit");
+    const metaMap = needsCreditMetaFallback ? await getUserAccountCreditMetaMap(userId!) : {};
     const mergedAccount = mergeAccountRowWithCreditMeta(updated, metaMap[accountId]);
 
-    try {
-      const oldBal = Number(existing.balance) || 0;
-      const newBal =
-        baseUpdates.balance !== undefined ? Number(baseUpdates.balance) : oldBal;
-      await supabaseAdmin.from("financial_audit_logs").insert({
-        user_id: userId!,
-        entity_type: "account",
-        entity_id: accountId,
-        action: "UPDATE",
-        delta_amount: subMoney(newBal, oldBal),
-        old_state: existing,
-        new_state: mergedAccount,
-        performed_by: userId!,
-      });
-    } catch {
-      // Non-blocking audit log
-    }
+    const oldBal = Number(existing.balance) || 0;
+    const newBal =
+      baseUpdates.balance !== undefined ? Number(baseUpdates.balance) : oldBal;
+    postUpdateTasks.push(
+      Promise.resolve(
+        supabaseAdmin.from("financial_audit_logs").insert({
+          user_id: userId!,
+          entity_type: "account",
+          entity_id: accountId,
+          action: "UPDATE",
+          delta_amount: subMoney(newBal, oldBal),
+          old_state: existing,
+          new_state: mergedAccount,
+          performed_by: userId!,
+        })
+      ).catch(() => {
+        // Non-blocking audit log
+      })
+    );
 
-    await invalidateUserCaches(userId, [
-      "ACCOUNTS",
-      "TRANSFERS",
-      "PORTFOLIO",
-      "LEDGER",
-      "ANALYTICS",
-    ]);
+    await Promise.allSettled(postUpdateTasks);
 
     return apiSuccess({ account: mergedAccount }, undefined, 200, req);
   },

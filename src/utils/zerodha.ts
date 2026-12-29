@@ -3,6 +3,7 @@ import { logger } from "@/utils/logger";
 import { getAutoLoginCredentials, performZerodhaAutoLogin } from "@/utils/zerodhaAutoLogin";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { addMoney, roundMoney } from "@/utils/money";
+import { isMissingColumnError } from "@/utils/supabaseErrors";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import {
   type KiteApiResponse,
@@ -1123,12 +1124,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         }
 
         let fnoInsertRes = await supabaseAdmin.from("fno_positions").insert(fnoRowsToInsert);
-        if (
-          fnoInsertRes.error &&
-          (fnoInsertRes.error.code === "42703" ||
-            fnoInsertRes.error.code === "PGRST204" ||
-            String(fnoInsertRes.error.message || "").toLowerCase().includes("column"))
-        ) {
+        if (fnoInsertRes.error && isMissingColumnError(fnoInsertRes.error)) {
           fnoInsertRes = await supabaseAdmin.from("fno_positions").insert(fnoBaseRowsToInsert);
         }
 

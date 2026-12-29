@@ -180,15 +180,24 @@ function normalizeAiCategory(
   return rawCategory?.trim() || undefined;
 }
 
-function extractJsonObject(rawText: string): unknown {
+export function extractJsonObject(rawText: string): unknown {
   const cleaned = rawText
+    .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
-  const startIdx = cleaned.indexOf("{");
-  const endIdx = cleaned.lastIndexOf("}");
-  if (startIdx === -1 || endIdx <= startIdx) return null;
-  return JSON.parse(cleaned.slice(startIdx, endIdx + 1));
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const startIdx = cleaned.indexOf("{");
+    const endIdx = cleaned.lastIndexOf("}");
+    if (startIdx === -1 || endIdx <= startIdx) return null;
+    try {
+      return JSON.parse(cleaned.slice(startIdx, endIdx + 1));
+    } catch {
+      return null;
+    }
+  }
 }
 
 export async function generateFinancialAnswer({

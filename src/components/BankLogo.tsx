@@ -895,7 +895,7 @@ function SliceMark({ size, className = "" }: { size: number; className?: string 
   );
 }
 
-function AirtelMark({ size, className = "" }: { size: number; className?: string }) {
+export function AirtelMark({ size, className = "" }: { size: number; className?: string }) {
   return (
     <div
       className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
@@ -922,7 +922,7 @@ function AirtelMark({ size, className = "" }: { size: number; className?: string
   );
 }
 
-function JioMark({ size, className = "" }: { size: number; className?: string }) {
+export function JioMark({ size, className = "" }: { size: number; className?: string }) {
   const fontSize = Math.max(10, Math.floor(size * 0.44));
   return (
     <div

@@ -6,6 +6,7 @@ import {
 } from "@/utils/cryptoLogos";
 import { rateLimit } from "@/utils/rateLimit";
 import { getClientIp } from "@/lib/backend/requestIp";
+import { escapeXml } from "@/utils/xlsxExport";
 
 interface CachedIconEntry {
   body: Uint8Array;
@@ -17,15 +18,6 @@ const ICON_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const ICON_MISS_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_ICON_CACHE_ENTRIES = 500;
 const iconCache = new Map<string, CachedIconEntry>();
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
 
 function buildFallbackMonogramSvg(symbol: string): Uint8Array {
   const { bg, text } = getCryptoFallbackColor(symbol);
