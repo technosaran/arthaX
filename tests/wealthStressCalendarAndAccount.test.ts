@@ -73,8 +73,9 @@ describe("Wealth Stress Testing, Financial Calendar, Export & Account Deletion",
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getAuthenticatedUser).mockResolvedValue({
-      user: { id: TEST_USER_ID } as User,
+      user: { id: TEST_USER_ID, last_sign_in_at: new Date().toISOString() } as User,
       userId: TEST_USER_ID,
+      authTime: Math.floor(Date.now() / 1000),
       error: null,
     });
     vi.mocked(rateLimit).mockResolvedValue({ success: true, remaining: 59, limit: 60, reset: 12345 });

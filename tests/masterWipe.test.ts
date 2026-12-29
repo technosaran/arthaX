@@ -271,11 +271,16 @@ describe("Master Wipe Data Suite", () => {
         return { res, body, statusBody, rpcMock, purgeStorageMock, purgeCachesMock, redisStore };
       };
 
-      // 1. Stale authTime (>15 min) rejected with 403 RECENT_AUTH_REQUIRED
+      // 1. Stale authTime (>15 min) OR missing authTime rejected with 403 RECENT_AUTH_REQUIRED
       const stale = await runScenario({ authTimeOffsetSec: -1800 });
       expect(stale.res.status).toBe(403);
       expect(stale.body.code).toBe("RECENT_AUTH_REQUIRED");
       expect(stale.rpcMock).not.toHaveBeenCalled();
+
+      const missingAuthTime = await runScenario({});
+      expect(missingAuthTime.res.status).toBe(403);
+      expect(missingAuthTime.body.code).toBe("RECENT_AUTH_REQUIRED");
+      expect(missingAuthTime.rpcMock).not.toHaveBeenCalled();
 
       // 2. Stage 2 failure (wipe_database) records durable checkpoint & does NOT purge storage/caches
       const dbFail = await runScenario({ authTimeOffsetSec: -30, failRpc: true });

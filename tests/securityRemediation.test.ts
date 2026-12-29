@@ -138,6 +138,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -264,6 +265,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -419,6 +421,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -511,6 +514,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -549,6 +553,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -651,6 +656,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -762,6 +768,7 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
           user: { id: userId },
           userId,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 

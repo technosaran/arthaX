@@ -73,6 +73,7 @@ describe("2026-12-21 Production Audit Remediation Regression Suite", () => {
           user: { id: TEST_USER_ID } as User,
           userId: TEST_USER_ID,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
 
@@ -179,6 +180,7 @@ describe("2026-12-21 Production Audit Remediation Regression Suite", () => {
           user: { id: TEST_USER_ID } as User,
           userId: TEST_USER_ID,
           error: null,
+          authTime: Math.floor(Date.now() / 1000) - 30,
         }),
       }));
       vi.doMock("@/utils/rateLimit", () => ({

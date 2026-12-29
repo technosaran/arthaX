@@ -155,8 +155,9 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
     mocks.storageRemove.mockResolvedValue({ error: null });
     mocks.storageSignedUrl.mockResolvedValue({ data: { signedUrl: "https://signed.example/doc" }, error: null });
     mocks.getAuthenticatedUser.mockResolvedValue({
-      user: { id: TEST_USER_ID } as User,
+      user: { id: TEST_USER_ID, last_sign_in_at: new Date().toISOString() } as User,
       userId: TEST_USER_ID,
+      authTime: Math.floor(Date.now() / 1000),
       error: null,
     });
   });

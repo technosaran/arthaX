@@ -154,6 +154,7 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
       user: { id: TEST_USER_ID } as User,
       userId: TEST_USER_ID,
       error: null,
+      authTime: Math.floor(Date.now() / 1000) - 30,
     });
     mocks.invalidateUserCaches.mockResolvedValue(undefined);
     mocks.bestEffortRevokeExternalIntegrations.mockResolvedValue({ gmailRevoked: 0 });
