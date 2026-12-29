@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { addMoney, formatINRFlex as formatINR, subMoney, summarizeAccountBalances } from "@/utils/money";
 import {
   BookOpen,
@@ -14,6 +14,10 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowRightLeft,
+  Scale,
+  ShieldAlert,
+  Search,
+  X,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -34,8 +38,8 @@ import {
   computePrevMonth,
 } from "@/utils/monthUtils";
 import {
-  fetchAllTransactionsByType,
-  fetchAllTransfers,
+  fetchTransactionsPage,
+  fetchTransfersPage,
   fetchWithNetworkRetry,
   readJsonSafe,
   extractApiErrorMessage,
@@ -48,6 +52,8 @@ import { StatCard } from "@/components/ui/StatCard";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { ReconciliationCentreTab } from "@/components/intelligence/ReconciliationCentreTab";
 
 const DEFAULT_CASH_ID = "00000000-0000-0000-0000-000000000001";
 
@@ -133,12 +139,46 @@ export default function LedgerSection() {
   }, [redisLedgerKey]);
 
   // Raw Data State
+  const [ledgerView, setLedgerView] = useState<"passbook" | "journals" | "reconciliation">("passbook");
   const [incomes, setIncomes] = useState<RawIncomeItem[]>(initialCache?.incomes || []);
   const [expenses, setExpenses] = useState<RawExpenseItem[]>(initialCache?.expenses || []);
   const [transfers, setTransfers] = useState<RawTransferItem[]>(initialCache?.transfers || []);
   const [accounts, setAccounts] = useState<AccountItem[]>(initialCache?.accounts || []);
   const [loading, setLoading] = useState<boolean>(!initialCache);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [nextCursors, setNextCursors] = useState<{
+    income: string | null;
+    expense: string | null;
+    transfer: string | null;
+  }>({ income: null, expense: null, transfer: null });
+  const [searchTerm, setSearchTerm] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Double-entry journals state
+  const [journalData, setJournalData] = useState<{
+    journals: Array<{
+      id: string;
+      entry_date: string;
+      description: string;
+      entry_type: string;
+      source_table: string | null;
+      currency: string;
+      postings: Array<{
+        id: string;
+        direction: "DEBIT" | "CREDIT";
+        amountInr: number;
+        memo: string | null;
+        account: { account_code: string; name: string; account_type: string } | null;
+      }>;
+    }>;
+    trialBalance: Array<{ accountType: string; debitsInr: number; creditsInr: number; netInr: number }>;
+    totalDebitsInr: number;
+    totalCreditsInr: number;
+    isBalanced: boolean;
+    migrationPending?: boolean;
+  } | null>(null);
+  const [loadingJournals, setLoadingJournals] = useState(false);
+  const [journalError, setJournalError] = useState<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
@@ -254,7 +294,61 @@ export default function LedgerSection() {
     ]);
   };
 
-  // Fetch All Ledger Telemetry
+  const mapRawIncomeRows = useCallback((rows: Record<string, unknown>[]): RawIncomeItem[] => {
+    return rows
+      .filter((item) => {
+        const txType = String(item.transaction_type || "").toLowerCase();
+        if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
+        if (item.transfer_id) return false;
+        return true;
+      })
+      .map((item) => ({
+        id: String(item.id),
+        title: String(item.title || ""),
+        amount: Number(item.amount) || 0,
+        category: String(item.category || "Other"),
+        frequency: String(item.frequency || "Monthly"),
+        account_id: item.account_id ? String(item.account_id) : null,
+        received_date: String(item.received_date || item.date || ""),
+        notes: item.notes ? String(item.notes) : null,
+        created_at: item.created_at ? String(item.created_at) : undefined,
+      }));
+  }, []);
+
+  const mapRawExpenseRows = useCallback((rows: Record<string, unknown>[]): RawExpenseItem[] => {
+    return rows
+      .filter((item) => {
+        const txType = String(item.transaction_type || "").toLowerCase();
+        if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
+        if (item.transfer_id) return false;
+        return true;
+      })
+      .map((item) => ({
+        id: String(item.id),
+        title: String(item.title || ""),
+        amount: Number(item.amount) || 0,
+        category: String(item.category || "Other"),
+        account_id: item.account_id ? String(item.account_id) : null,
+        expense_date: String(item.expense_date || item.date || ""),
+        notes: item.notes ? String(item.notes) : null,
+        tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
+        created_at: item.created_at ? String(item.created_at) : undefined,
+      }));
+  }, []);
+
+  const mapRawTransferRows = useCallback((rows: Record<string, unknown>[]): RawTransferItem[] => {
+    return rows.map((t) => ({
+      id: String(t.id),
+      from_account_id: String(t.from_account_id || ""),
+      to_account_id: String(t.to_account_id || ""),
+      amount: Number(t.amount) || 0,
+      transfer_date: String(t.transfer_date || ""),
+      notes: t.notes ? String(t.notes) : null,
+      created_at: t.created_at ? String(t.created_at) : undefined,
+    }));
+  }, []);
+
+  // Fetch Paginated Ledger Telemetry (100 rows per source per page + Load more)
   const fetchAllData = useCallback(async (skipCache = false) => {
     if (!user) return;
     const reqUserId = user.id;
@@ -264,7 +358,8 @@ export default function LedgerSection() {
     }
     inFlightRef.current = true;
 
-    let shouldBypassCache = skipCache;
+    const isDefaultMonth = !isAllTime && selectedMonthYear === currentMonthYear;
+    let shouldBypassCache = skipCache || !isDefaultMonth;
     try {
       await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
@@ -289,11 +384,12 @@ export default function LedgerSection() {
           }
         }
 
+        const monthParam = isAllTime ? undefined : selectedMonthYear;
         const [accHttpRes, incRes, expRes, trRes] = await Promise.all([
           fetchWithNetworkRetry("/api/v1/accounts"),
-          fetchAllTransactionsByType<Record<string, unknown>>("income"),
-          fetchAllTransactionsByType<Record<string, unknown>>("expense"),
-          fetchAllTransfers<Record<string, unknown>>(),
+          fetchTransactionsPage<Record<string, unknown>>({ type: "income", limit: 100, month: monthParam }),
+          fetchTransactionsPage<Record<string, unknown>>({ type: "expense", limit: 100, month: monthParam }),
+          fetchTransfersPage<Record<string, unknown>>({ limit: 100, month: monthParam }),
         ]);
         const accJson = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(accHttpRes);
 
@@ -329,69 +425,32 @@ export default function LedgerSection() {
             return a.name.localeCompare(b.name);
           });
 
-          const mappedIncome: RawIncomeItem[] = incRes.data
-            .filter((item) => {
-              const txType = String(item.transaction_type || "").toLowerCase();
-              if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
-              if (item.transfer_id) return false;
-              return true;
-            })
-            .map((item) => ({
-              id: String(item.id),
-              title: String(item.title || ""),
-              amount: Number(item.amount) || 0,
-              category: String(item.category || "Other"),
-              frequency: String(item.frequency || "Monthly"),
-              account_id: item.account_id ? String(item.account_id) : null,
-              received_date: String(item.received_date || item.date || ""),
-              notes: item.notes ? String(item.notes) : null,
-              created_at: item.created_at ? String(item.created_at) : undefined,
-            }));
-
-          const mappedExpenses: RawExpenseItem[] = expRes.data
-            .filter((item) => {
-              const txType = String(item.transaction_type || "").toLowerCase();
-              if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
-              if (item.transfer_id) return false;
-              return true;
-            })
-            .map((item) => ({
-              id: String(item.id),
-              title: String(item.title || ""),
-              amount: Number(item.amount) || 0,
-              category: String(item.category || "Other"),
-              account_id: item.account_id ? String(item.account_id) : null,
-              expense_date: String(item.expense_date || item.date || ""),
-              notes: item.notes ? String(item.notes) : null,
-              tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
-              created_at: item.created_at ? String(item.created_at) : undefined,
-            }));
-
-          const mappedTransfers: RawTransferItem[] = trRes.data.map((t) => ({
-            id: String(t.id),
-            from_account_id: String(t.from_account_id || ""),
-            to_account_id: String(t.to_account_id || ""),
-            amount: Number(t.amount) || 0,
-            transfer_date: String(t.transfer_date || ""),
-            notes: t.notes ? String(t.notes) : null,
-            created_at: t.created_at ? String(t.created_at) : undefined,
-          }));
+          const mappedIncome = mapRawIncomeRows(incRes.data);
+          const mappedExpenses = mapRawExpenseRows(expRes.data);
+          const mappedTransfers = mapRawTransferRows(trRes.data);
 
           setAccounts(mappedAccounts);
           setIncomes(mappedIncome);
           setExpenses(mappedExpenses);
           setTransfers(mappedTransfers);
+          setNextCursors({
+            income: incRes.nextCursor,
+            expense: expRes.nextCursor,
+            transfer: trRes.nextCursor,
+          });
 
-          saveToCache(
-            redisLedgerKey,
-            {
-              incomes: mappedIncome,
-              expenses: mappedExpenses,
-              transfers: mappedTransfers,
-              accounts: mappedAccounts,
-            },
-            3600
-          );
+          if (isDefaultMonth) {
+            saveToCache(
+              redisLedgerKey,
+              {
+                incomes: mappedIncome,
+                expenses: mappedExpenses,
+                transfers: mappedTransfers,
+                accounts: mappedAccounts,
+              },
+              3600
+            );
+          }
         }
 
         if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -411,7 +470,98 @@ export default function LedgerSection() {
         setLoading(false);
       }
     }
-  }, [user, redisLedgerKey]);
+  }, [user, redisLedgerKey, isAllTime, selectedMonthYear, currentMonthYear, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
+
+  const loadMoreLedgerEntries = useCallback(async () => {
+    if (!user || loadingMore) return;
+    if (!nextCursors.income && !nextCursors.expense && !nextCursors.transfer) return;
+    setLoadingMore(true);
+    try {
+      const monthParam = isAllTime ? undefined : selectedMonthYear;
+      const [incRes, expRes, trRes] = await Promise.all([
+        nextCursors.income
+          ? fetchTransactionsPage<Record<string, unknown>>({
+              type: "income",
+              limit: 100,
+              cursor: nextCursors.income,
+              month: monthParam,
+            })
+          : Promise.resolve(null),
+        nextCursors.expense
+          ? fetchTransactionsPage<Record<string, unknown>>({
+              type: "expense",
+              limit: 100,
+              cursor: nextCursors.expense,
+              month: monthParam,
+            })
+          : Promise.resolve(null),
+        nextCursors.transfer
+          ? fetchTransfersPage<Record<string, unknown>>({
+              limit: 100,
+              cursor: nextCursors.transfer,
+              month: monthParam,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (!isMountedRef.current || activeUserIdRef.current !== user.id) return;
+
+      if (incRes && incRes.ok) {
+        const rows = mapRawIncomeRows(incRes.data);
+        setIncomes((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+        setNextCursors((prev) => ({ ...prev, income: incRes.nextCursor }));
+      }
+      if (expRes && expRes.ok) {
+        const rows = mapRawExpenseRows(expRes.data);
+        setExpenses((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+        setNextCursors((prev) => ({ ...prev, expense: expRes.nextCursor }));
+      }
+      if (trRes && trRes.ok) {
+        const rows = mapRawTransferRows(trRes.data);
+        setTransfers((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+        setNextCursors((prev) => ({ ...prev, transfer: trRes.nextCursor }));
+      }
+    } finally {
+      if (isMountedRef.current) setLoadingMore(false);
+    }
+  }, [user, loadingMore, nextCursors, isAllTime, selectedMonthYear, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
+
+  const loadLedgerJournals = useCallback(async () => {
+    if (!user) return;
+    setLoadingJournals(true);
+    setJournalError(null);
+    try {
+      const res = await fetchWithNetworkRetry("/api/v1/ledger/journals?limit=50");
+      const json = await readJsonSafe<{ success?: boolean; data?: typeof journalData }>(res);
+      if (!res.ok || !json?.success) {
+        setJournalError(extractApiErrorMessage(json, "Double-entry journals are unavailable right now."));
+        return;
+      }
+      setJournalData(json.data ?? null);
+    } catch {
+      setJournalError("Network error while loading double-entry journals.");
+    } finally {
+      setLoadingJournals(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (ledgerView === "journals" && user) {
+      const t = setTimeout(() => {
+        void loadLedgerJournals();
+      }, 0);
+      return () => clearTimeout(t);
+    }
+  }, [ledgerView, user, loadLedgerJournals]);
 
   useEffect(() => {
     if (!user) return;
@@ -561,6 +711,16 @@ export default function LedgerSection() {
     if (!isAllTime) {
       list = list.filter((e) => Boolean(e.date && e.date.startsWith(selectedMonthYear)));
     }
+    if (searchTerm.trim()) {
+      const q = searchTerm.trim().toLowerCase();
+      list = list.filter(
+        (e) =>
+          e.title.toLowerCase().includes(q) ||
+          e.category.toLowerCase().includes(q) ||
+          (e.notes && e.notes.toLowerCase().includes(q)) ||
+          (e.account?.name && e.account.name.toLowerCase().includes(q))
+      );
+    }
 
     return [...list].sort((a, b) => {
       const diff = new Date(b.date).getTime() - new Date(a.date).getTime();
@@ -569,7 +729,13 @@ export default function LedgerSection() {
       const createdB = b.created_at ? new Date(b.created_at).getTime() : 0;
       return createdB - createdA;
     });
-  }, [fullUnifiedLedger, isAllTime, selectedMonthYear]);
+  }, [fullUnifiedLedger, isAllTime, selectedMonthYear, searchTerm]);
+
+  const handleSelectVoucher = useCallback((entry: LedgerEntry) => {
+    setSelectedVoucher(entry);
+  }, []);
+
+  const hasMoreLedger = Boolean(nextCursors.income || nextCursors.expense || nextCursors.transfer);
 
   // Financial KPI Calculations
   const kpiMetrics = useMemo(() => {
@@ -618,11 +784,11 @@ export default function LedgerSection() {
   }, [fullUnifiedLedger, isAllTime, selectedMonthYear]);
 
   // Prompt Delete Entry
-  const promptDeleteEntry = (entry: LedgerEntry, e?: React.MouseEvent) => {
+  const promptDeleteEntry = useCallback((entry: LedgerEntry, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setEntryToDelete(entry);
     setIsDeleteModalOpen(true);
-  };
+  }, []);
 
   // Atomic Delete & Reverse Transaction via backend API routes
   const confirmDeleteAndReverse = async () => {
@@ -828,15 +994,178 @@ export default function LedgerSection() {
       </div>
       )}
 
-      {/* ENTRY COUNT BADGE */}
-      <div className="flex justify-end mb-4">
-        <Badge variant="outline" className="font-mono">
-          {ledgerEntries.length} Entries • {isAllTime ? "All Time" : monthDisplayTitle}
-        </Badge>
+      {/* LEDGER SUB-VIEWS */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <SegmentedControl
+          ariaLabel="Ledger views"
+          options={[
+            {
+              value: "passbook",
+              label: (
+                <span className="flex items-center gap-1.5">
+                  <BookOpen size={13} />
+                  <span>Passbook Ledger</span>
+                </span>
+              ),
+            },
+            {
+              value: "journals",
+              label: (
+                <span className="flex items-center gap-1.5">
+                  <Scale size={13} />
+                  <span>Double-Entry Journals</span>
+                </span>
+              ),
+            },
+            {
+              value: "reconciliation",
+              label: (
+                <span className="flex items-center gap-1.5">
+                  <ShieldAlert size={13} />
+                  <span>Reconciliation Audit</span>
+                </span>
+              ),
+            },
+          ]}
+          value={ledgerView}
+          onChange={(val) => setLedgerView(val as "passbook" | "journals" | "reconciliation")}
+        />
+
+        {ledgerView === "passbook" && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative">
+              <Search size={13} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
+              <input
+                type="text"
+                aria-label="Search ledger entries"
+                placeholder="Filter description, category, account..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-8 pr-7 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none w-56 sm:w-64"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  aria-label="Clear ledger search"
+                  onClick={() => setSearchTerm("")}
+                  className="absolute right-2 top-2 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            <Badge variant="outline" className="font-mono">
+              {ledgerEntries.length} Entries • {isAllTime ? "All Time" : monthDisplayTitle}
+            </Badge>
+          </div>
+        )}
       </div>
 
+      {/* VIEW: DOUBLE-ENTRY JOURNALS */}
+      {ledgerView === "journals" && (
+        <div className="space-y-4">
+          {loadingJournals ? (
+            <CardSkeleton rows={5} />
+          ) : journalError ? (
+            <Card className="p-4 text-xs text-amber-400 border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2">
+              <span>{journalError}</span>
+              <Button size="xs" variant="ghost" onClick={() => void loadLedgerJournals()}>
+                Retry
+              </Button>
+            </Card>
+          ) : journalData?.migrationPending ? (
+            <EmptyState
+              compact
+              icon={<Scale size={26} className="text-sky-400" />}
+              title="Double-Entry Journal Schema Pending"
+              description="Apply the latest database migration to record balanced DEBIT/CREDIT postings in ledger_journals and ledger_postings. Your Passbook Ledger remains active."
+            />
+          ) : !journalData || journalData.journals.length === 0 ? (
+            <EmptyState
+              compact
+              icon={<Scale size={26} className="text-emerald-400" />}
+              title="No Double-Entry Journals Recorded Yet"
+              description="New expenses, income inflows, and transfers automatically emit balanced DEBIT and CREDIT postings here."
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Card className="p-4">
+                  <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Total Debits</div>
+                  <div className="text-base font-extrabold font-mono text-rose-400 mt-0.5">
+                    {formatINR(journalData.totalDebitsInr)}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Total Credits</div>
+                  <div className="text-base font-extrabold font-mono text-emerald-400 mt-0.5">
+                    {formatINR(journalData.totalCreditsInr)}
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Trial Balance Parity</div>
+                  <div className="mt-1">
+                    <Badge variant={journalData.isBalanced ? "emerald" : "rose"}>
+                      {journalData.isBalanced ? "BALANCED (DR = CR)" : "IMBALANCE DETECTED"}
+                    </Badge>
+                  </div>
+                </Card>
+              </div>
+
+              <div className="space-y-2.5">
+                {journalData.journals.map((j) => (
+                  <Card key={j.id} className="p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--app-border-subtle)]">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs font-bold text-[var(--app-fg)]">
+                          <span className="font-mono text-[var(--app-muted)]">{j.entry_date}</span>
+                          <span>{j.description}</span>
+                          <Badge variant={j.entry_type === "REVERSAL" ? "amber" : "neutral"} size="xs">
+                            {j.entry_type}
+                          </Badge>
+                        </div>
+                        {j.source_table && (
+                          <div className="text-[10px] font-mono text-[var(--app-muted)]">
+                            Source: {j.source_table} · {j.currency}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="divide-y divide-[var(--app-border-subtle)] text-xs">
+                      {j.postings.map((p) => (
+                        <div key={p.id} className="py-1.5 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Badge variant={p.direction === "DEBIT" ? "rose" : "emerald"} size="xs">
+                              {p.direction}
+                            </Badge>
+                            <span className="font-mono text-[11px] text-[var(--app-muted)]">
+                              {p.account?.account_code || "ACCOUNT"}
+                            </span>
+                            <span className="truncate font-medium">{p.account?.name || p.memo || "Posting"}</span>
+                          </div>
+                          <span className="font-mono font-bold tabular-nums shrink-0">
+                            {formatINR(p.amountInr)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* VIEW: RECONCILIATION AUDIT */}
+      {ledgerView === "reconciliation" && (
+        <Card className="p-5">
+          <ReconciliationCentreTab onRefreshParent={() => void fetchAllData(true)} />
+        </Card>
+      )}
+
       {/* LEDGER DATA VIEW: JOURNAL TABLE */}
-      {loading ? (
+      {ledgerView === "passbook" && (loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <CardSkeleton key={i} />
@@ -852,81 +1181,14 @@ export default function LedgerSection() {
         /* RESPONSIVE MOBILE CARDS + DESKTOP JOURNAL TABLE */
         <>
           <div className="xl:hidden space-y-2.5">
-            {ledgerEntries.map((entry) => {
-              const isCredit = entry.type === "CREDIT";
-              const isTransfer = entry.type === "TRANSFER";
-              return (
-                <div
-                  key={`mob-${entry.id}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedVoucher(entry)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedVoucher(entry);
-                    }
-                  }}
-                  aria-label={`View voucher details for ${entry.title}`}
-                  className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {isTransfer ? (
-                      entry.account ? (
-                        <div className="flex items-center shrink-0">
-                          <BankLogo
-                            name={entry.account.name}
-                            size={entry.toAccount ? 24 : 32}
-                            className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
-                          />
-                          {entry.toAccount && (
-                            <BankLogo
-                              name={entry.toAccount.name}
-                              size={24}
-                              className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
-                            />
-                          )}
-                        </div>
-                      ) : (
-                        <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                          <ArrowRightLeft size={15} />
-                        </div>
-                      )
-                    ) : (
-                      <EntityLogo name={entry.title} category={entry.category} size={36} />
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-semibold text-xs text-[var(--app-fg)] truncate">{entry.title}</div>
-                      <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 min-w-0">
-                        <span className="truncate">{formatDateDisplay(entry.date)} · {entry.category}</span>
-                        {entry.account && (
-                          <>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-1 min-w-0 shrink-0">
-                              <BankLogo name={entry.account.name} size={12} />
-                              <span className="truncate max-w-[90px]">{entry.account.name}</span>
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div
-                      className={`font-mono font-bold text-xs tabular-nums ${
-                        isCredit ? "text-emerald-400" : isTransfer ? "text-sky-400" : "text-rose-400"
-                      }`}
-                    >
-                      {isCredit ? "+" : isTransfer ? "" : "-"}
-                      {formatINR(entry.amount)}
-                    </div>
-                    <div className="text-[10px] font-mono text-[var(--app-muted)] tabular-nums">
-                      Bal: {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {ledgerEntries.map((entry) => (
+              <LedgerMobileRow
+                key={`mob-${entry.id}`}
+                entry={entry}
+                onSelect={handleSelectVoucher}
+                formatDate={formatDateDisplay}
+              />
+            ))}
           </div>
 
           <Card className="hidden xl:block overflow-hidden shadow-sm">
@@ -952,205 +1214,39 @@ export default function LedgerSection() {
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: "var(--app-border-subtle)" }}>
-                {ledgerEntries.map((entry) => {
-                  const relTag = getRelativeDateTag(entry.date);
-                  const isCredit = entry.type === "CREDIT";
-                  const isTransfer = entry.type === "TRANSFER";
-                  const sem = entry.type === "DEBIT"
-                    ? parseExpenseSemantics({ amount: entry.amount, category: entry.category, title: entry.title, notes: entry.notes, tags: entry.tags })
-                    : null;
-                  const display = isTransfer
-                    ? null
-                    : formatTransactionDisplay({
-                        title: entry.title,
-                        notes: entry.notes,
-                        category: entry.category,
-                        tags: entry.tags,
-                        direction: isCredit ? "CREDIT" : "DEBIT",
-                      });
-
-                  return (
-                    <tr
-                      key={entry.id}
-                      tabIndex={0}
-                      role="button"
-                      onClick={() => setSelectedVoucher(entry)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedVoucher(entry);
-                        }
-                      }}
-                      className="group transition-colors cursor-pointer hover:bg-[var(--app-card-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                      style={{ borderColor: "var(--app-border-subtle)" }}
-                    >
-                      {/* Date */}
-                      <td className="py-3 px-2.5 xl:px-3.5 whitespace-nowrap">
-                        <div className="font-mono text-xs">{formatDateDisplay(entry.date)}</div>
-                        {relTag && (
-                          <span
-                            className="inline-block mt-0.5 text-[9px] font-bold px-1.5 py-0.2 rounded border"
-                            style={{
-                              borderColor: "var(--app-border-subtle)",
-                              backgroundColor: "var(--app-bg)",
-                            }}
-                          >
-                            {relTag}
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Description & Details */}
-                      <td className="py-3 px-2.5 xl:px-3.5 min-w-[140px] max-w-[180px] xl:max-w-[250px]">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {isTransfer ? (
-                            entry.account ? (
-                              <div className="flex items-center shrink-0">
-                                <BankLogo
-                                  name={entry.account.name}
-                                  size={entry.toAccount ? 22 : 28}
-                                  className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
-                                />
-                                {entry.toAccount && (
-                                  <BankLogo
-                                    name={entry.toAccount.name}
-                                    size={22}
-                                    className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
-                                  />
-                                )}
-                              </div>
-                            ) : (
-                              <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                                <ArrowRightLeft size={14} />
-                              </div>
-                            )
-                          ) : (
-                            <EntityLogo
-                              name={display ? display.displayTitle : entry.title}
-                              category={entry.category}
-                              size={30}
-                            />
-                          )}
-                          <div className="min-w-0">
-                            <div
-                              className="font-semibold text-xs xl:text-sm tracking-tight truncate"
-                              title={display ? display.rawTooltip : entry.title}
-                            >
-                              {display ? display.displayTitle : entry.title}
-                            </div>
-                            {(display ? display.displaySubtitle : entry.notes) && (
-                              <div
-                                className="text-[11px] opacity-60 truncate mt-0.5"
-                                title={display ? display.rawTooltip : entry.notes || undefined}
-                              >
-                                {display ? display.displaySubtitle : entry.notes}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Account */}
-                      <td className="py-3 px-2.5 xl:px-3.5 max-w-[130px] xl:max-w-[175px]">
-                        {entry.account ? (
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            {isTransfer && entry.toAccount ? (
-                              <>
-                                <BankLogo name={entry.account.name} size={16} className="shrink-0" />
-                                <span className="font-medium text-xs truncate" title={entry.account.name}>
-                                  {entry.account.name}
-                                </span>
-                                <span className="text-sky-400 text-xs shrink-0">→</span>
-                                <BankLogo name={entry.toAccount.name} size={16} className="shrink-0" />
-                                <span className="font-medium text-xs truncate" title={entry.toAccount.name}>
-                                  {entry.toAccount.name}
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <BankLogo name={entry.account.name} size={20} className="shrink-0" />
-                                <span className="font-medium text-xs truncate" title={entry.account.name}>
-                                  {entry.account.name}
-                                </span>
-                              </>
-                            )}
-                            {entry.account.last_four &&
-                              entry.account.last_four.toUpperCase() !== "CASH" &&
-                              /^\d+$/.test(entry.account.last_four.trim()) && (
-                                <span className="text-[10px] opacity-60 font-mono shrink-0">
-                                  ••{entry.account.last_four.slice(-4)}
-                                </span>
-                              )}
-                          </div>
-                        ) : (
-                          <span className="text-xs opacity-50 italic">Unallocated</span>
-                        )}
-                      </td>
-
-                      {/* Category */}
-                      <td className="py-3 px-2.5 xl:px-3.5 max-w-[140px]">
-                        {isTransfer ? (
-                          <Badge variant="info" className="max-w-full truncate">Transfer · {formatINR(entry.amount)}</Badge>
-                        ) : (
-                          <div className="flex flex-col items-start gap-1 max-w-full">
-                            <Badge variant="outline" className="max-w-full truncate" title={entry.category}>{entry.category}</Badge>
-                            {sem && (sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow) && (
-                              <span className="text-[9px] font-mono text-[var(--app-muted)] truncate max-w-full">
-                                {[
-                                  sem.hasSplits ? `Split (${sem.splits.length})` : null,
-                                  sem.hasRefund ? `Refund -${formatINR(sem.refundAmount)}` : null,
-                                  sem.excludeFromCashflow ? "Excluded" : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Debit */}
-                      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-medium text-rose-400">
-                        {entry.type === "DEBIT" ? `-${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
-                      </td>
-
-                      {/* Credit */}
-                      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
-                        {isCredit ? (
-                          `+${formatINR(entry.amount)}`
-                        ) : (
-                          <span className="opacity-20">-</span>
-                        )}
-                      </td>
-
-                      {/* Running Balance */}
-                      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-bold">
-                        {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
-                      </td>
-
-                      {/* Actions: Delete & Reverse */}
-                      <td className="py-3 px-2 xl:px-3 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1.5 opacity-60 group-hover:opacity-100 transition-opacity">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`Delete and reverse ${entry.title}`}
-                            title="Delete and reverse balance"
-                            className="text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 hover:bg-rose-500/10"
-                            icon={<Trash2 size={13} />}
-                            onClick={(e) => promptDeleteEntry(entry, e)}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {ledgerEntries.map((entry) => (
+                  <LedgerDesktopRow
+                    key={entry.id}
+                    entry={entry}
+                    relTag={getRelativeDateTag(entry.date)}
+                    onSelect={handleSelectVoucher}
+                    onDelete={promptDeleteEntry}
+                    formatDate={formatDateDisplay}
+                  />
+                ))}
               </tbody>
             </table>
           </div>
           </Card>
+
+          {hasMoreLedger && (
+            <div className="mt-4 flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card)] text-xs">
+              <span className="font-mono text-[var(--app-muted)]">
+                Loaded {ledgerEntries.length} ledger entries (100/page window)
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                loading={loadingMore}
+                onClick={() => void loadMoreLedgerEntries()}
+              >
+                Load more entries
+              </Button>
+            </div>
+          )}
         </>
-      )}
+      ))}
 
       {/* MODAL 1: TRANSACTION VOUCHER DETAIL MODAL */}
       <Modal
@@ -1390,3 +1486,278 @@ export default function LedgerSection() {
     </div>
   );
 }
+
+const LedgerMobileRow = memo(function LedgerMobileRow({
+  entry,
+  onSelect,
+  formatDate,
+}: {
+  entry: LedgerEntry;
+  onSelect: (entry: LedgerEntry) => void;
+  formatDate: (d: string) => string;
+}) {
+  const isCredit = entry.type === "CREDIT";
+  const isTransfer = entry.type === "TRANSFER";
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect(entry)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(entry);
+        }
+      }}
+      aria-label={`View voucher details for ${entry.title}`}
+      className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        {isTransfer ? (
+          entry.account ? (
+            <div className="flex items-center shrink-0">
+              <BankLogo
+                name={entry.account.name}
+                size={entry.toAccount ? 24 : 32}
+                className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
+              />
+              {entry.toAccount && (
+                <BankLogo
+                  name={entry.toAccount.name}
+                  size={24}
+                  className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
+                />
+              )}
+            </div>
+          ) : (
+            <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+              <ArrowRightLeft size={15} />
+            </div>
+          )
+        ) : (
+          <EntityLogo name={entry.title} category={entry.category} size={36} />
+        )}
+        <div className="min-w-0">
+          <div className="font-semibold text-xs text-[var(--app-fg)] truncate">{entry.title}</div>
+          <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 min-w-0">
+            <span className="truncate">{formatDate(entry.date)} · {entry.category}</span>
+            {entry.account && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1 min-w-0 shrink-0">
+                  <BankLogo name={entry.account.name} size={12} />
+                  <span className="truncate max-w-[90px]">{entry.account.name}</span>
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="text-right shrink-0">
+        <div
+          className={`font-mono font-bold text-xs tabular-nums ${
+            isCredit ? "text-emerald-400" : isTransfer ? "text-sky-400" : "text-rose-400"
+          }`}
+        >
+          {isCredit ? "+" : isTransfer ? "" : "-"}
+          {formatINR(entry.amount)}
+        </div>
+        <div className="text-[10px] font-mono text-[var(--app-muted)] tabular-nums">
+          Bal: {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const LedgerDesktopRow = memo(function LedgerDesktopRow({
+  entry,
+  relTag,
+  onSelect,
+  onDelete,
+  formatDate,
+}: {
+  entry: LedgerEntry;
+  relTag: string | null;
+  onSelect: (entry: LedgerEntry) => void;
+  onDelete: (entry: LedgerEntry, e?: React.MouseEvent) => void;
+  formatDate: (d: string) => string;
+}) {
+  const isCredit = entry.type === "CREDIT";
+  const isTransfer = entry.type === "TRANSFER";
+  const sem = entry.type === "DEBIT"
+    ? parseExpenseSemantics({ amount: entry.amount, category: entry.category, title: entry.title, notes: entry.notes, tags: entry.tags })
+    : null;
+  const display = isTransfer
+    ? null
+    : formatTransactionDisplay({
+        title: entry.title,
+        notes: entry.notes,
+        category: entry.category,
+        tags: entry.tags,
+        direction: isCredit ? "CREDIT" : "DEBIT",
+      });
+
+  return (
+    <tr
+      tabIndex={0}
+      role="button"
+      onClick={() => onSelect(entry)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(entry);
+        }
+      }}
+      className="group transition-colors cursor-pointer hover:bg-[var(--app-card-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+      style={{ borderColor: "var(--app-border-subtle)" }}
+    >
+      <td className="py-3 px-2.5 xl:px-3.5 whitespace-nowrap">
+        <div className="font-mono text-xs">{formatDate(entry.date)}</div>
+        {relTag && (
+          <span
+            className="inline-block mt-0.5 text-[9px] font-bold px-1.5 py-0.2 rounded border"
+            style={{
+              borderColor: "var(--app-border-subtle)",
+              backgroundColor: "var(--app-bg)",
+            }}
+          >
+            {relTag}
+          </span>
+        )}
+      </td>
+
+      <td className="py-3 px-2.5 xl:px-3.5 min-w-[140px] max-w-[180px] xl:max-w-[250px]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {isTransfer ? (
+            entry.account ? (
+              <div className="flex items-center shrink-0">
+                <BankLogo
+                  name={entry.account.name}
+                  size={entry.toAccount ? 22 : 28}
+                  className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
+                />
+                {entry.toAccount && (
+                  <BankLogo
+                    name={entry.toAccount.name}
+                    size={22}
+                    className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                <ArrowRightLeft size={14} />
+              </div>
+            )
+          ) : (
+            <EntityLogo
+              name={display ? display.displayTitle : entry.title}
+              category={entry.category}
+              size={30}
+            />
+          )}
+          <div className="min-w-0">
+            <div
+              className="font-semibold text-xs xl:text-sm tracking-tight truncate"
+              title={display ? display.rawTooltip : entry.title}
+            >
+              {display ? display.displayTitle : entry.title}
+            </div>
+            {(display ? display.displaySubtitle : entry.notes) && (
+              <div
+                className="text-[11px] opacity-60 truncate mt-0.5"
+                title={display ? display.rawTooltip : entry.notes || undefined}
+              >
+                {display ? display.displaySubtitle : entry.notes}
+              </div>
+            )}
+          </div>
+        </div>
+      </td>
+
+      <td className="py-3 px-2.5 xl:px-3.5 max-w-[130px] xl:max-w-[175px]">
+        {entry.account ? (
+          <div className="flex items-center gap-1.5 min-w-0">
+            {isTransfer && entry.toAccount ? (
+              <>
+                <BankLogo name={entry.account.name} size={16} className="shrink-0" />
+                <span className="font-medium text-xs truncate" title={entry.account.name}>
+                  {entry.account.name}
+                </span>
+                <span className="text-sky-400 text-xs shrink-0">→</span>
+                <BankLogo name={entry.toAccount.name} size={16} className="shrink-0" />
+                <span className="font-medium text-xs truncate" title={entry.toAccount.name}>
+                  {entry.toAccount.name}
+                </span>
+              </>
+            ) : (
+              <>
+                <BankLogo name={entry.account.name} size={20} className="shrink-0" />
+                <span className="font-medium text-xs truncate" title={entry.account.name}>
+                  {entry.account.name}
+                </span>
+              </>
+            )}
+            {entry.account.last_four &&
+              entry.account.last_four.toUpperCase() !== "CASH" &&
+              /^\d+$/.test(entry.account.last_four.trim()) && (
+                <span className="text-[10px] opacity-60 font-mono shrink-0">
+                  ••{entry.account.last_four.slice(-4)}
+                </span>
+              )}
+          </div>
+        ) : (
+          <span className="text-xs opacity-50 italic">Unallocated</span>
+        )}
+      </td>
+
+      <td className="py-3 px-2.5 xl:px-3.5 max-w-[140px]">
+        {isTransfer ? (
+          <Badge variant="info" className="max-w-full truncate">Transfer · {formatINR(entry.amount)}</Badge>
+        ) : (
+          <div className="flex flex-col items-start gap-1 max-w-full">
+            <Badge variant="outline" className="max-w-full truncate" title={entry.category}>{entry.category}</Badge>
+            {sem && (sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow) && (
+              <span className="text-[9px] font-mono text-[var(--app-muted)] truncate max-w-full">
+                {[
+                  sem.hasSplits ? `Split (${sem.splits.length})` : null,
+                  sem.hasRefund ? `Refund -${formatINR(sem.refundAmount)}` : null,
+                  sem.excludeFromCashflow ? "Excluded" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            )}
+          </div>
+        )}
+      </td>
+
+      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-medium text-rose-400">
+        {entry.type === "DEBIT" ? `-${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
+      </td>
+
+      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
+        {isCredit ? `+${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
+      </td>
+
+      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-bold">
+        {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
+      </td>
+
+      <td className="py-3 px-2 xl:px-3 text-center whitespace-nowrap">
+        <div className="flex items-center justify-center gap-1.5 opacity-60 group-hover:opacity-100 transition-opacity">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Delete and reverse ${entry.title}`}
+            title="Delete and reverse balance"
+            className="text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 hover:bg-rose-500/10"
+            icon={<Trash2 size={13} />}
+            onClick={(e) => onDelete(entry, e)}
+          />
+        </div>
+      </td>
+    </tr>
+  );
+});

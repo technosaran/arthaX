@@ -1,23 +1,32 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo, memo } from "react";
 import {
   Activity,
   CalendarClock,
   SlidersHorizontal,
   ShieldAlert,
   Upload,
-  CheckCircle2,
-  XCircle,
-  RefreshCw,
+  TrendingUp,
+  PieChart,
   CalendarDays,
   Repeat,
   Sparkles,
+  Info,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { formatINRClean } from "@/utils/money";
 import { readJsonSafe } from "@/utils/apiClient";
+import { getCurrentMonthYear } from "@/utils/monthUtils";
+import {
+  useAnalyticsQuery,
+  type CalculationProvenancePayload,
+} from "@/hooks/usePortfolioQueries";
 import StatementUploadModal from "@/components/StatementUploadModal";
+import { WealthForecastTab } from "@/components/intelligence/WealthForecastTab";
+import { PortfolioRiskTab } from "@/components/intelligence/PortfolioRiskTab";
+import { ReconciliationCentreTab } from "@/components/intelligence/ReconciliationCentreTab";
+import { CalculationExplainabilityDrawer } from "@/components/intelligence/CalculationExplainabilityDrawer";
 
 interface WealthIntelligencePanelProps {
   liquidCash: number;
@@ -29,7 +38,7 @@ interface WealthIntelligencePanelProps {
   onRefreshDashboard?: () => void;
 }
 
-type PanelTab = "health" | "cashflow" | "simulator" | "calendar" | "recurring" | "reconciliation" | "ai";
+type PanelTab = "health" | "forecast" | "risk" | "cashflow" | "simulator" | "calendar" | "recurring" | "reconciliation" | "ai";
 
 interface CalendarEventItem {
   id: string;
@@ -133,18 +142,7 @@ interface ScenarioData {
   };
 }
 
-interface ReconciliationIssue {
-  id: string;
-  issue_type: string;
-  severity: string;
-  source_module: string;
-  title: string;
-  description: string;
-  suggested_resolution: string;
-  status: string;
-}
-
-export default function WealthIntelligencePanel({
+export default memo(function WealthIntelligencePanel({
   liquidCash,
   totalAssets,
   totalLiabilities,
@@ -155,6 +153,13 @@ export default function WealthIntelligencePanel({
 }: WealthIntelligencePanelProps) {
   const [activeTab, setActiveTab] = useState<PanelTab>("health");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [provenanceDrawer, setProvenanceDrawer] = useState<{
+    open: boolean;
+    title: string;
+    provenance: CalculationProvenancePayload | null | undefined;
+  }>({ open: false, title: "", provenance: null });
+  const currentMonthYear = useMemo(() => getCurrentMonthYear(), []);
+  const { data: analyticsData } = useAnalyticsQuery(currentMonthYear);
   const [aiQuestion, setAiQuestion] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -252,9 +257,18 @@ export default function WealthIntelligencePanel({
   };
 
   const [health, setHealth] = useState<HealthData | null>(null);
+  const [healthProvenance, setHealthProvenance] = useState<CalculationProvenancePayload | null>(null);
   const [cashflow, setCashflow] = useState<CashflowData | null>(null);
-  const [issues, setIssues] = useState<ReconciliationIssue[]>([]);
+  const [cashflowProvenance, setCashflowProvenance] = useState<CalculationProvenancePayload | null>(null);
+  const [simProvenance, setSimProvenance] = useState<CalculationProvenancePayload | null>(null);
   const [loadingPanel, setLoadingPanel] = useState(false);
+
+  const openProvenanceDrawer = useCallback(
+    (title: string, provenance: CalculationProvenancePayload | null | undefined) => {
+      setProvenanceDrawer({ open: true, title, provenance: provenance ?? null });
+    },
+    []
+  );
 
   // Simulator controls (non-mutating hypothetical stress tests)
   const [salaryDeltaPct, setSalaryDeltaPct] = useState(0);
@@ -278,34 +292,16 @@ export default function WealthIntelligencePanel({
   const [recurringData, setRecurringData] = useState<RecurringPredictData | null>(null);
   const [recurringLoading, setRecurringLoading] = useState(false);
 
-  const loadReconciliationIssues = useCallback(async () => {
-    try {
-      const res = await fetch("/api/v1/reconciliation/issues", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "REFRESH" }),
-      });
-      const json = (await readJsonSafe(res)) as { data?: { issues?: ReconciliationIssue[] } } | null;
-      if (res.ok && json?.data?.issues) {
-        setIssues(json.data.issues);
-      }
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
   useEffect(() => {
     let active = true;
     const run = async () => {
       try {
-        const [analyticsRes, passiveRes] = await Promise.all([
-          fetch("/api/v1/analytics").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch("/api/v1/wealth/passive-income").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        ]);
-        const analyticsData = analyticsRes?.data;
+        const passiveRes = await fetch("/api/v1/wealth/passive-income")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
         const debtSummary = analyticsData?.debtAndCreditSummary;
         const expenseHistory = Array.isArray(analyticsData?.monthlyCashFlowHistory)
-          ? (analyticsData.monthlyCashFlowHistory as Array<{ expenses?: number }>).map((m) => Number(m.expenses || 0)).filter((v) => v > 0)
+          ? analyticsData.monthlyCashFlowHistory.map((m) => Number(m.expenses || 0)).filter((v) => v > 0)
           : [];
         const passiveMonthly = Number(passiveRes?.data?.monthlyEquivalent || 0);
 
@@ -343,9 +339,11 @@ export default function WealthIntelligencePanel({
         if (!active) return;
         if (hRes.ok && hJson) {
           setHealth(((hJson.data as HealthData) || (hJson as unknown as HealthData)) ?? null);
+          setHealthProvenance((hJson.provenance as CalculationProvenancePayload) || null);
         }
         if (cfRes.ok && cfJson) {
           setCashflow(((cfJson.data as CashflowData) || (cfJson as unknown as CashflowData)) ?? null);
+          setCashflowProvenance((cfJson.provenance as CalculationProvenancePayload) || null);
         }
       } catch {
         // Non-fatal
@@ -357,32 +355,9 @@ export default function WealthIntelligencePanel({
     return () => {
       active = false;
     };
-  }, [liquidCash, monthlyExpense, monthlyIncome, totalAssets, totalLiabilities]);
+  }, [analyticsData, liquidCash, monthlyExpense, monthlyIncome, totalAssets, totalLiabilities]);
 
   useEffect(() => {
-    if (activeTab === "reconciliation") {
-      let active = true;
-      const run = async () => {
-        try {
-          const res = await fetch("/api/v1/reconciliation/issues", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "REFRESH" }),
-          });
-          const json = (await readJsonSafe(res)) as { data?: { issues?: ReconciliationIssue[] } } | null;
-          if (active && res.ok && json?.data?.issues) {
-            setIssues(json.data.issues);
-          }
-        } catch {
-          // Non-fatal
-        }
-      };
-      void run();
-      return () => {
-        active = false;
-      };
-    }
-
     if (activeTab === "simulator") {
       let active = true;
       const loadExposure = async () => {
@@ -497,20 +472,10 @@ export default function WealthIntelligencePanel({
       const json = (await readJsonSafe(res)) as Record<string, unknown> | null;
       if (res.ok && json) {
         setSimResult(((json.data as ScenarioData) || (json as unknown as ScenarioData)) ?? null);
+        setSimProvenance((json.provenance as CalculationProvenancePayload) || null);
       }
     } finally {
       setSimLoading(false);
-    }
-  };
-
-  const resolveIssue = async (issueId: string, action: "RESOLVE" | "DISMISS") => {
-    const res = await fetch("/api/v1/reconciliation/issues", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ issueId, action }),
-    });
-    if (res.ok) {
-      await loadReconciliationIssues();
     }
   };
 
@@ -543,6 +508,8 @@ export default function WealthIntelligencePanel({
         {(
           [
             { id: "health", label: "Health Score", icon: Activity },
+            { id: "forecast", label: "1–10Y Forecast", icon: TrendingUp },
+            { id: "risk", label: "Portfolio Risk", icon: PieChart },
             { id: "cashflow", label: "30/60/90 Cash Flow", icon: CalendarClock },
             { id: "simulator", label: "Stress Test & What-If", icon: SlidersHorizontal },
             { id: "calendar", label: "Financial Calendar", icon: CalendarDays },
@@ -598,11 +565,22 @@ export default function WealthIntelligencePanel({
                     <p className="text-[11px] text-[var(--app-muted)] mt-1 max-w-2xl">{health.methodology}</p>
                   )}
                 </div>
-                {health.action_items.length > 0 && (
-                  <div className="text-xs text-[var(--app-muted)] max-w-md">
-                    <strong className="text-[var(--app-fg)]">Top Action:</strong> {health.action_items[0]}
-                  </div>
-                )}
+                <div className="flex flex-col items-end gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    icon={<Info size={12} />}
+                    onClick={() => openProvenanceDrawer("Financial Health Score", healthProvenance)}
+                  >
+                    Explain Calculation
+                  </Button>
+                  {health.action_items.length > 0 && (
+                    <div className="text-xs text-[var(--app-muted)] max-w-md text-right">
+                      <strong className="text-[var(--app-fg)]">Top Action:</strong> {health.action_items[0]}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -632,9 +610,38 @@ export default function WealthIntelligencePanel({
         </div>
       )}
 
+      {/* Tab: 1-10Y Net Worth Forecast & Monte Carlo */}
+      {activeTab === "forecast" && (
+        <WealthForecastTab
+          currentNetWorth={Math.max(0, totalAssets - totalLiabilities)}
+          monthlyInvestment={Math.max(0, monthlyIncome - monthlyExpense)}
+          onInspectProvenance={openProvenanceDrawer}
+        />
+      )}
+
+      {/* Tab: Portfolio Risk Analytics */}
+      {activeTab === "risk" && (
+        <PortfolioRiskTab
+          analyticsData={analyticsData}
+          monthlySurplus={Math.max(0, monthlyIncome - monthlyExpense)}
+          onInspectProvenance={openProvenanceDrawer}
+        />
+      )}
+
       {/* Tab 2: 30/60/90 Cash Flow */}
       {activeTab === "cashflow" && cashflow && (
         <div className="space-y-3">
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              icon={<Info size={12} />}
+              onClick={() => openProvenanceDrawer("30/60/90 Cash Flow Forecast", cashflowProvenance)}
+            >
+              Explain Calculation
+            </Button>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {cashflow.horizons.map((h) => (
               <div
@@ -774,9 +781,22 @@ export default function WealthIntelligencePanel({
             </label>
           </div>
 
-          <Button size="xs" variant="primary" loading={simLoading} onClick={runSimulation}>
-            Run Hypothetical Stress Test
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="xs" variant="primary" loading={simLoading} onClick={runSimulation}>
+              Run Hypothetical Stress Test
+            </Button>
+            {simResult && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                icon={<Info size={12} />}
+                onClick={() => openProvenanceDrawer("Stress Test & What-If Simulation", simProvenance)}
+              >
+                Explain Calculation
+              </Button>
+            )}
+          </div>
 
           {simResult && (
             <div className="space-y-3">
@@ -957,63 +977,7 @@ export default function WealthIntelligencePanel({
 
       {/* Tab 4: Reconciliation Centre */}
       {activeTab === "reconciliation" && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-[var(--app-muted)]">
-              Detected discrepancies, missing market prices, and possible duplicate transactions.
-            </span>
-            <Button size="xs" variant="ghost" icon={<RefreshCw size={12} />} onClick={loadReconciliationIssues}>
-              Re-scan
-            </Button>
-          </div>
-          {issues.length === 0 ? (
-            <div className="p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-              <CheckCircle2 size={15} />
-              <span>All scanned statements, market quotes, and transactions appear reconciled.</span>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {issues.map((iss) => (
-                <div
-                  key={iss.id}
-                  className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)]">
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-500">
-                        {iss.severity}
-                      </span>
-                      <span>{iss.title}</span>
-                      <span className="text-[10px] font-mono text-[var(--app-muted)]">[{iss.status}]</span>
-                    </div>
-                    <p className="text-[11px] text-[var(--app-muted)]">{iss.description}</p>
-                    <p className="text-[11px] text-[var(--app-accent)]">{iss.suggested_resolution}</p>
-                  </div>
-                  {iss.status === "OPEN" && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        icon={<CheckCircle2 size={12} />}
-                        onClick={() => void resolveIssue(iss.id, "RESOLVE")}
-                      >
-                        Resolve
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon={<XCircle size={12} />}
-                        onClick={() => void resolveIssue(iss.id, "DISMISS")}
-                      >
-                        Dismiss
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <ReconciliationCentreTab onRefreshParent={onRefreshDashboard} />
       )}
 
       {/* Tab 7: Grounded AI Assistant & NL What-If */}
@@ -1151,9 +1115,15 @@ export default function WealthIntelligencePanel({
         onClose={() => setUploadOpen(false)}
         onSuccess={() => {
           onRefreshDashboard?.();
-          void loadReconciliationIssues();
         }}
+      />
+
+      <CalculationExplainabilityDrawer
+        isOpen={provenanceDrawer.open}
+        onClose={() => setProvenanceDrawer((prev) => ({ ...prev, open: false }))}
+        title={provenanceDrawer.title}
+        provenance={provenanceDrawer.provenance}
       />
     </div>
   );
-}
+});

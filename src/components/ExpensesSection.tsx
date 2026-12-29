@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import dynamic from "next/dynamic";
 import { addMoney, formatINRFlex as formatINR } from "@/utils/money";
 import {
@@ -59,7 +59,8 @@ import {
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
-import { fetchAllTransactionsByType, fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { fetchTransactionsPage, fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { useAnalyticsQuery } from "@/hooks/usePortfolioQueries";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import {
   detectRecurringReviewCandidates,
@@ -132,6 +133,9 @@ export default function ExpensesSection() {
   const [expenses, setExpenses] = useState<ExpenseItem[]>(initialExpenses);
   const [accounts, setAccounts] = useState<AccountItem[]>(initialAccounts);
   const [loading, setLoading] = useState<boolean>(initialExpenses.length === 0);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const inFlightRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
   const pendingRefetchRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
   const [submitting, setSubmitting] = useState(false);
@@ -142,8 +146,18 @@ export default function ExpensesSection() {
   const [selectedMonthYear, setSelectedMonthYear] = useState<string>(currentMonthYear);
   const [isAllTime, setIsAllTime] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [reviewOnly, setReviewOnly] = useState(false);
+
+  const { data: analyticsData } = useAnalyticsQuery(currentMonthYear);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
 
   // Add / Edit Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -375,7 +389,21 @@ export default function ExpensesSection() {
     }
   }, [user, redisAccountsKey]);
 
-  // 2. Fetch Expenses
+  const mapRawExpenses = useCallback((rows: Record<string, unknown>[]): ExpenseItem[] => {
+    return rows.map((item) => ({
+      id: String(item.id),
+      title: String(item.title || ""),
+      amount: Number(item.amount) || 0,
+      category: normalizeCategoryName(String(item.category || "Other")),
+      account_id: item.account_id ? String(item.account_id) : null,
+      expense_date: String(item.expense_date || item.date || ""),
+      notes: item.notes ? String(item.notes) : null,
+      tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
+      created_at: item.created_at ? String(item.created_at) : undefined,
+    }));
+  }, []);
+
+  // 2. Fetch Expenses (paginated window: 100 rows per page + server filters)
   const fetchExpenses = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
     const reqUserId = user.id;
@@ -385,7 +413,9 @@ export default function ExpensesSection() {
     }
     inFlightRef.current.expenses = true;
 
-    let shouldBypassCache = skipCache;
+    const isDefaultQuery =
+      !isAllTime && selectedMonthYear === currentMonthYear && categoryFilter === "all" && !debouncedSearch;
+    let shouldBypassCache = skipCache || !isDefaultQuery;
     try {
       await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
@@ -402,27 +432,26 @@ export default function ExpensesSection() {
           }
         }
 
-        const expRes = await fetchAllTransactionsByType<Record<string, unknown>>("expense");
+        const expRes = await fetchTransactionsPage<Record<string, unknown>>({
+          type: "expense",
+          limit: 100,
+          month: isAllTime ? undefined : selectedMonthYear,
+          category: categoryFilter !== "all" ? categoryFilter : undefined,
+          search: debouncedSearch || undefined,
+        });
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
         if (!expRes.ok) {
           setErrorMsg("Unable to retrieve expense records. Please try again.");
         } else {
-          const mapped: ExpenseItem[] = expRes.data.map((item) => ({
-            id: String(item.id),
-            title: String(item.title || ""),
-            amount: Number(item.amount) || 0,
-            category: normalizeCategoryName(String(item.category || "Other")),
-            account_id: item.account_id ? String(item.account_id) : null,
-            expense_date: String(item.expense_date || item.date || ""),
-            notes: item.notes ? String(item.notes) : null,
-            tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
-            created_at: item.created_at ? String(item.created_at) : undefined,
-          }));
-
+          const mapped = mapRawExpenses(expRes.data);
           setExpenses(mapped);
-          saveToCache(redisExpensesKey, mapped, 3600);
+          setNextCursor(expRes.nextCursor);
+          setTotalCount(typeof expRes.total === "number" ? expRes.total : null);
+          if (isDefaultQuery) {
+            saveToCache(redisExpensesKey, mapped, 3600);
+          }
         }
 
         if (pendingRefetchRef.current.expenses && isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -442,7 +471,42 @@ export default function ExpensesSection() {
         setLoading(false);
       }
     }
-  }, [user, redisExpensesKey]);
+  }, [user, redisExpensesKey, isAllTime, selectedMonthYear, currentMonthYear, categoryFilter, debouncedSearch, mapRawExpenses]);
+
+  const loadMoreExpenses = useCallback(async () => {
+    if (!user || !nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetchTransactionsPage<Record<string, unknown>>({
+        type: "expense",
+        limit: 100,
+        cursor: nextCursor,
+        month: isAllTime ? undefined : selectedMonthYear,
+        category: categoryFilter !== "all" ? categoryFilter : undefined,
+        search: debouncedSearch || undefined,
+      });
+      if (!isMountedRef.current || activeUserIdRef.current !== user.id) return;
+      if (!res.ok) {
+        showToast("Load More Failed", res.error, "error");
+        return;
+      }
+      const nextRows = mapRawExpenses(res.data);
+      setExpenses((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const merged = [...prev];
+        for (const r of nextRows) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+        return merged;
+      });
+      setNextCursor(res.nextCursor);
+    } finally {
+      if (isMountedRef.current) setLoadingMore(false);
+    }
+  }, [user, nextCursor, loadingMore, isAllTime, selectedMonthYear, categoryFilter, debouncedSearch, mapRawExpenses, showToast]);
 
   useEffect(() => {
     if (!user) return;
@@ -551,7 +615,7 @@ export default function ExpensesSection() {
     }
   }, [user]);
 
-  const openAddModal = () => {
+  const openAddModal = useCallback(() => {
     setEditingExpense(null);
     setTitle("");
     setAmount("");
@@ -571,9 +635,9 @@ export default function ExpensesSection() {
     setRulePattern("");
     void loadRecentRefundIncomes();
     setIsModalOpen(true);
-  };
+  }, [loadRecentRefundIncomes]);
 
-  const openEditModal = (item: ExpenseItem) => {
+  const openEditModal = useCallback((item: ExpenseItem) => {
     const sem = parseExpenseSemantics(item);
     const rawTags = Array.isArray(item.tags) ? item.tags : [];
     const internalKeep = rawTags.filter(
@@ -612,7 +676,7 @@ export default function ExpensesSection() {
     }
     void loadRecentRefundIncomes();
     setIsModalOpen(true);
-  };
+  }, [loadRecentRefundIncomes]);
 
   const parseTagsInput = (raw: string): string[] =>
     Array.from(
@@ -1002,8 +1066,27 @@ export default function ExpensesSection() {
       }
     });
 
+    if (Array.isArray(analyticsData?.monthlyCashFlowHistory)) {
+      for (const h of analyticsData.monthlyCashFlowHistory) {
+        const target = months.find((m) => m.key === h.month);
+        if (target && target.value === 0 && Number(h.expenses || 0) > 0) {
+          target.value = Number(h.expenses || 0);
+        }
+      }
+    }
+
     return months;
-  }, [expenses]);
+  }, [expenses, analyticsData]);
+
+  const accountsById = useMemo(() => {
+    const map = new Map<string, AccountItem>();
+    accounts.forEach((a) => map.set(a.id, a));
+    return map;
+  }, [accounts]);
+
+  const handleRequestDeleteExpense = useCallback((target: { id: string; title: string }) => {
+    setDeleteTarget(target);
+  }, []);
 
   // Flag statistical spending anomalies in visible expenses (Z-score & MAD)
   useEffect(() => {
@@ -1476,300 +1559,42 @@ export default function ExpensesSection() {
           <div className="divide-y divide-[var(--app-border-subtle)]">
             {displayedExpenses.map((item) => {
               const catColor = getCategoryColor(item.category, resolvedCategoryColors);
-              const account = accounts.find((a) => a.id === item.account_id);
+              const account = item.account_id ? accountsById.get(item.account_id) : undefined;
               const dateInfo = getDateDetails(item.expense_date);
-              const sem = parseExpenseSemantics(item);
-              const display = formatTransactionDisplay({
-                title: item.title,
-                notes: item.notes,
-                category: item.category,
-                tags: item.tags,
-                direction: "DEBIT",
-              });
-
               return (
-                <div
+                <ExpenseRowItem
                   key={item.id}
-                  className={`transition-colors hover:bg-[var(--app-card-hover)] group ${
-                    sem.excludeFromCashflow ? "opacity-65" : ""
-                  }`}
-                >
-                  {/* Desktop Grid Row (md and up) */}
-                  <div className="hidden md:grid grid-cols-12 items-center gap-4 py-3.5 px-5">
-                    {/* Col 1: Logo + Title + Subtitle */}
-                    <div className="col-span-3 flex items-center gap-3.5 min-w-0 pr-2">
-                      <EntityLogo name={display.displayTitle} category={item.category} size={40} />
-                      <div className="min-w-0">
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => openEditModal(item)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              openEditModal(item);
-                            }
-                          }}
-                          className="font-bold text-sm tracking-tight truncate hover:text-rose-400 transition-colors cursor-pointer block text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
-                          title={display.rawTooltip}
-                        >
-                          {display.displayTitle}
-                        </span>
-                        <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
-                          {display.displaySubtitle}
-                        </p>
-                        {(anomalousIds.has(item.id) || isFamilyTransfer(item) || sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow || display.visibleTags.length > 0) && (
-                          <div className="flex flex-wrap items-center gap-1 mt-1">
-                            {sem.hasSplits && (
-                              <span
-                                title={sem.splits.map((s) => `${s.category}: ${formatINR(s.amount)}`).join(" | ")}
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[9px] font-bold uppercase"
-                              >
-                                <Split size={9} />
-                                Split · {sem.splits.length}
-                              </span>
-                            )}
-                            {sem.hasRefund && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
-                                <Undo2 size={9} />
-                                Refund -{formatINR(sem.refundAmount)}
-                              </span>
-                            )}
-                            {sem.excludeFromCashflow && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-400 border border-zinc-500/30 text-[9px] font-bold uppercase">
-                                <EyeOff size={9} />
-                                Excluded
-                              </span>
-                            )}
-                            {isFamilyTransfer(item) && (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
-                                Family
-                              </span>
-                            )}
-                            {anomalousIds.has(item.id) && (
-                              <span
-                                title={anomalousReasons[item.id]?.reason || "Unusual spending spike detected"}
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase"
-                              >
-                                <AlertTriangle size={9} />
-                                {anomalousReasons[item.id]?.type === "duplicate_charge" ? "Duplicate" : "Spike"}
-                              </span>
-                            )}
-                            {display.visibleTags.slice(0, 3).map((t) => (
-                              <span
-                                key={t}
-                                className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[var(--app-card-subtle)] text-[var(--app-muted)] border border-[var(--app-border-subtle)]"
-                              >
-                                #{t}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Col 2: Category Pill */}
-                    <div className="col-span-2 flex items-center gap-2 flex-wrap">
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors shrink-0"
-                        style={{
-                          backgroundColor: `${catColor}15`,
-                          borderColor: `${catColor}35`,
-                          color: catColor,
-                        }}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: catColor }} />
-                        {item.category}
-                      </span>
-                    </div>
-
-                    {/* Col 3: Payment Account */}
-                    <div className="col-span-2 flex flex-col justify-center gap-1 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {account ? (
-                          <span
-                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] max-w-full"
-                          >
-                            <BankLogo name={account.name} size={15} />
-                            <span className="truncate max-w-[130px]">{account.name}</span>
-                          </span>
-                        ) : (
-                          <span
-                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium text-[var(--app-muted)] border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]"
-                          >
-                            <BankLogo name="Cash in Hand" size={15} />
-                            <span className="text-[var(--app-fg)]">Cash in Hand</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[10px] text-[var(--app-muted)] font-mono pl-1">
-                        <span className="uppercase text-[9px] px-1.5 py-0.2 rounded border border-[var(--app-border-subtle)] bg-[var(--app-card)] font-medium tracking-wider">
-                          {account?.type || "Cash"}
-                        </span>
-                        {account?.last_four && (
-                          <span className="opacity-75">•••• {account.last_four}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Col 4: Date Spent */}
-                    <div className="col-span-2 flex flex-col justify-center gap-1 min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-[var(--app-fg)] font-medium">
-                        <Calendar size={12} className="text-[var(--app-muted)] opacity-70 shrink-0" />
-                        <span className="truncate">{dateInfo.dateStr}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 pl-4">
-                        {dateInfo.badge === "today" ? (
-                          <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                            Today
-                          </span>
-                        ) : dateInfo.badge === "yesterday" ? (
-                          <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                            Yesterday
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-mono text-[var(--app-muted)] opacity-75">
-                            {dateInfo.weekday}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Col 5: Amount + Actions */}
-                    <div className="col-span-3 flex items-center justify-end gap-3 min-w-0">
-                      <div className="text-right shrink-0">
-                        <div className="text-base font-bold font-mono tracking-tight text-rose-400 tabular-nums whitespace-nowrap">
-                          {sem.excludeFromCashflow
-                            ? formatINR(item.amount)
-                            : `-${formatINR(sem.hasRefund ? sem.netAmount : item.amount)}`}
-                        </div>
-                        {sem.hasRefund ? (
-                          <span className="text-[10px] font-mono text-emerald-400">
-                            Net of {formatINR(item.amount)}
-                          </span>
-                        ) : sem.excludeFromCashflow ? (
-                          <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-75">
-                            Excluded
-                          </span>
-                        ) : (
-                          <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-60">
-                            Debited
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          title="Edit Expense"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-400 transition-all cursor-pointer"
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
-                          aria-label={`Delete ${item.title}`}
-                          title="Delete Record"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400 transition-all cursor-pointer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Mobile Row Layout (< md) */}
-                  <div className="md:hidden p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3 min-w-0 pr-2">
-                        <EntityLogo name={display.displayTitle} category={item.category} size={38} />
-                        <div className="min-w-0">
-                          <h3
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => openEditModal(item)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                openEditModal(item);
-                              }
-                            }}
-                            className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
-                            title={display.rawTooltip}
-                          >
-                            {display.displayTitle}
-                          </h3>
-                          <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
-                            {display.displaySubtitle}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="text-right flex-shrink-0">
-                        <div className="text-sm font-bold font-mono text-rose-400 tabular-nums whitespace-nowrap">
-                          {sem.excludeFromCashflow
-                            ? formatINR(item.amount)
-                            : `-${formatINR(sem.hasRefund ? sem.netAmount : item.amount)}`}
-                        </div>
-                        <span className="text-[9px] uppercase font-mono text-[var(--app-muted)]">
-                          {sem.excludeFromCashflow ? "Excluded" : sem.hasRefund ? `Net of ${formatINR(item.amount)}` : "Debited"}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--app-border-subtle)] text-xs">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span
-                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold border"
-                          style={{
-                            backgroundColor: `${catColor}15`,
-                            borderColor: `${catColor}35`,
-                            color: catColor,
-                          }}
-                        >
-                          {item.category}
-                        </span>
-                        {isFamilyTransfer(item) && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
-                            Family
-                          </span>
-                        )}
-                        <span className="text-[10px] font-mono text-[var(--app-muted)] flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
-                          <BankLogo name={account?.name || "Cash"} size={11} />
-                          <span>{account?.name || "Cash in Hand"}</span>
-                          {account?.last_four && <span className="opacity-70">••{account.last_four}</span>}
-                        </span>
-                        <span className="text-[10px] font-mono text-[var(--app-muted)] flex items-center gap-1">
-                          <Calendar size={10} />
-                          {formatDisplayDate(item.expense_date)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          aria-label={`Edit ${item.title}`}
-                          onClick={() => openEditModal(item)}
-                          className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                        >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${item.title}`}
-                          onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
-                          className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-rose-400"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  item={item}
+                  catColor={catColor}
+                  account={account}
+                  dateInfo={dateInfo}
+                  anomalyInfo={anomalousIds.has(item.id) ? anomalousReasons[item.id] : undefined}
+                  onEdit={openEditModal}
+                  onDelete={handleRequestDeleteExpense}
+                  formatDate={formatDisplayDate}
+                />
               );
             })}
           </div>
+          {(nextCursor || totalCount !== null) && (
+            <div className="px-5 py-3 border-t border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-mono text-[var(--app-muted)]">
+                Showing {displayedExpenses.length}
+                {totalCount !== null ? ` of ${totalCount}` : ""} expense{displayedExpenses.length === 1 ? "" : "s"}
+              </span>
+              {nextCursor && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  loading={loadingMore}
+                  onClick={() => void loadMoreExpenses()}
+                >
+                  Load more expenses
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -2159,3 +1984,300 @@ export default function ExpensesSection() {
     </div>
   );
 }
+
+interface ExpenseRowItemProps {
+  item: ExpenseItem;
+  catColor: string;
+  account?: AccountItem;
+  dateInfo: { dateStr: string; weekday: string; badge: "today" | "yesterday" | null };
+  anomalyInfo?: { reason?: string; type?: string };
+  onEdit: (item: ExpenseItem) => void;
+  onDelete: (target: { id: string; title: string }) => void;
+  formatDate: (dateStr: string) => string;
+}
+
+const ExpenseRowItem = memo(function ExpenseRowItem({
+  item,
+  catColor,
+  account,
+  dateInfo,
+  anomalyInfo,
+  onEdit,
+  onDelete,
+  formatDate,
+}: ExpenseRowItemProps) {
+  const sem = parseExpenseSemantics(item);
+  const display = formatTransactionDisplay({
+    title: item.title,
+    notes: item.notes,
+    category: item.category,
+    tags: item.tags,
+    direction: "DEBIT",
+  });
+
+  return (
+    <div
+      className={`transition-colors hover:bg-[var(--app-card-hover)] group ${
+        sem.excludeFromCashflow ? "opacity-65" : ""
+      }`}
+    >
+      {/* Desktop Grid Row (md and up) */}
+      <div className="hidden md:grid grid-cols-12 items-center gap-4 py-3.5 px-5">
+        <div className="col-span-3 flex items-center gap-3.5 min-w-0 pr-2">
+          <EntityLogo name={display.displayTitle} category={item.category} size={40} />
+          <div className="min-w-0">
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={() => onEdit(item)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onEdit(item);
+                }
+              }}
+              className="font-bold text-sm tracking-tight truncate hover:text-rose-400 transition-colors cursor-pointer block text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+              title={display.rawTooltip}
+            >
+              {display.displayTitle}
+            </span>
+            <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
+              {display.displaySubtitle}
+            </p>
+            {(anomalyInfo || isFamilyTransfer(item) || sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow || display.visibleTags.length > 0) && (
+              <div className="flex flex-wrap items-center gap-1 mt-1">
+                {sem.hasSplits && (
+                  <span
+                    title={sem.splits.map((s) => `${s.category}: ${formatINR(s.amount)}`).join(" | ")}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[9px] font-bold uppercase"
+                  >
+                    <Split size={9} />
+                    Split · {sem.splits.length}
+                  </span>
+                )}
+                {sem.hasRefund && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
+                    <Undo2 size={9} />
+                    Refund -{formatINR(sem.refundAmount)}
+                  </span>
+                )}
+                {sem.excludeFromCashflow && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-400 border border-zinc-500/30 text-[9px] font-bold uppercase">
+                    <EyeOff size={9} />
+                    Excluded
+                  </span>
+                )}
+                {isFamilyTransfer(item) && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
+                    Family
+                  </span>
+                )}
+                {anomalyInfo && (
+                  <span
+                    title={anomalyInfo.reason || "Unusual spending spike detected"}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase"
+                  >
+                    <AlertTriangle size={9} />
+                    {anomalyInfo.type === "duplicate_charge" ? "Duplicate" : "Spike"}
+                  </span>
+                )}
+                {display.visibleTags.slice(0, 3).map((t) => (
+                  <span
+                    key={t}
+                    className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[var(--app-card-subtle)] text-[var(--app-muted)] border border-[var(--app-border-subtle)]"
+                  >
+                    #{t}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="col-span-2 flex items-center gap-2 flex-wrap">
+          <span
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors shrink-0"
+            style={{
+              backgroundColor: `${catColor}15`,
+              borderColor: `${catColor}35`,
+              color: catColor,
+            }}
+          >
+            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: catColor }} />
+            {item.category}
+          </span>
+        </div>
+
+        <div className="col-span-2 flex flex-col justify-center gap-1 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {account ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] max-w-full">
+                <BankLogo name={account.name} size={15} />
+                <span className="truncate max-w-[130px]">{account.name}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium text-[var(--app-muted)] border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+                <BankLogo name="Cash in Hand" size={15} />
+                <span className="text-[var(--app-fg)]">Cash in Hand</span>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 text-[10px] text-[var(--app-muted)] font-mono pl-1">
+            <span className="uppercase text-[9px] px-1.5 py-0.2 rounded border border-[var(--app-border-subtle)] bg-[var(--app-card)] font-medium tracking-wider">
+              {account?.type || "Cash"}
+            </span>
+            {account?.last_four && <span className="opacity-75">•••• {account.last_four}</span>}
+          </div>
+        </div>
+
+        <div className="col-span-2 flex flex-col justify-center gap-1 min-w-0">
+          <div className="flex items-center gap-1.5 text-[11px] font-mono text-[var(--app-fg)] font-medium">
+            <Calendar size={12} className="text-[var(--app-muted)] opacity-70 shrink-0" />
+            <span className="truncate">{dateInfo.dateStr}</span>
+          </div>
+          <div className="flex items-center gap-1.5 pl-4">
+            {dateInfo.badge === "today" ? (
+              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                Today
+              </span>
+            ) : dateInfo.badge === "yesterday" ? (
+              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                Yesterday
+              </span>
+            ) : (
+              <span className="text-[10px] font-mono text-[var(--app-muted)] opacity-75">{dateInfo.weekday}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="col-span-3 flex items-center justify-end gap-3 min-w-0">
+          <div className="text-right shrink-0">
+            <div className="text-base font-bold font-mono tracking-tight text-rose-400 tabular-nums whitespace-nowrap">
+              {sem.excludeFromCashflow
+                ? formatINR(item.amount)
+                : `-${formatINR(sem.hasRefund ? sem.netAmount : item.amount)}`}
+            </div>
+            {sem.hasRefund ? (
+              <span className="text-[10px] font-mono text-emerald-400">Net of {formatINR(item.amount)}</span>
+            ) : sem.excludeFromCashflow ? (
+              <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-75">
+                Excluded
+              </span>
+            ) : (
+              <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-60">
+                Debited
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+            <button
+              type="button"
+              onClick={() => onEdit(item)}
+              title="Edit Expense"
+              className="w-7 h-7 rounded-lg flex items-center justify-center border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-400 transition-all cursor-pointer"
+            >
+              <Pencil size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDelete({ id: item.id, title: item.title })}
+              aria-label={`Delete ${item.title}`}
+              title="Delete Record"
+              className="w-7 h-7 rounded-lg flex items-center justify-center border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400 transition-all cursor-pointer"
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Row Layout (< md) */}
+      <div className="md:hidden p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3 min-w-0 pr-2">
+            <EntityLogo name={display.displayTitle} category={item.category} size={38} />
+            <div className="min-w-0">
+              <h3
+                role="button"
+                tabIndex={0}
+                onClick={() => onEdit(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onEdit(item);
+                  }
+                }}
+                className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                title={display.rawTooltip}
+              >
+                {display.displayTitle}
+              </h3>
+              <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
+                {display.displaySubtitle}
+              </p>
+            </div>
+          </div>
+          <div className="text-right flex-shrink-0">
+            <div className="text-sm font-bold font-mono text-rose-400 tabular-nums whitespace-nowrap">
+              {sem.excludeFromCashflow
+                ? formatINR(item.amount)
+                : `-${formatINR(sem.hasRefund ? sem.netAmount : item.amount)}`}
+            </div>
+            <span className="text-[9px] uppercase font-mono text-[var(--app-muted)]">
+              {sem.excludeFromCashflow ? "Excluded" : sem.hasRefund ? `Net of ${formatINR(item.amount)}` : "Debited"}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--app-border-subtle)] text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className="px-2 py-0.5 rounded-md text-[10px] font-semibold border"
+              style={{
+                backgroundColor: `${catColor}15`,
+                borderColor: `${catColor}35`,
+                color: catColor,
+              }}
+            >
+              {item.category}
+            </span>
+            {isFamilyTransfer(item) && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
+                Family
+              </span>
+            )}
+            <span className="text-[10px] font-mono text-[var(--app-muted)] flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
+              <BankLogo name={account?.name || "Cash"} size={11} />
+              <span>{account?.name || "Cash in Hand"}</span>
+              {account?.last_four && <span className="opacity-70">••{account.last_four}</span>}
+            </span>
+            <span className="text-[10px] font-mono text-[var(--app-muted)] flex items-center gap-1">
+              <Calendar size={10} />
+              {formatDate(item.expense_date)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label={`Edit ${item.title}`}
+              onClick={() => onEdit(item)}
+              className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              type="button"
+              aria-label={`Delete ${item.title}`}
+              onClick={() => onDelete({ id: item.id, title: item.title })}
+              className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-rose-400"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});

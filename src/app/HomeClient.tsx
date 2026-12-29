@@ -645,6 +645,7 @@ export default function HomeClient({
                 <SettingsSection
                   initialTab={activeTab === "profile" ? "profile" : "statements"}
                   navigationSeq={tabNavigationSeq}
+                  isActive={activeTab === "settings" || activeTab === "profile"}
                 />
               </SectionErrorBoundary>
             </div>

@@ -12,6 +12,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
@@ -292,7 +294,15 @@ export default function LoansSection() {
       )}
 
       {/* Summary KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <Card className="p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">Total Outstanding Debt</div>
           <div className="text-xl font-bold text-rose-400 font-mono mt-1">{formatINR(summary.totalOutstanding)}</div>
@@ -313,7 +323,8 @@ export default function LoansSection() {
           <div className="text-xl font-bold text-emerald-400 font-mono mt-1">{formatINR(summary.unlinkedOutstanding)}</div>
           <div className="text-[11px] text-[var(--app-muted)] mt-0.5">Unlinked liabilities added to net worth</div>
         </Card>
-      </div>
+        </div>
+      )}
 
       {/* Add / Edit Loan Form */}
       <Card className="p-5">
@@ -455,11 +466,15 @@ export default function LoansSection() {
             Your Loans ({loans.length})
           </h2>
           {loading ? (
-            <div className="text-xs text-[var(--app-muted)] py-6 text-center">Loading loans...</div>
+            <CardSkeleton rows={3} />
           ) : loans.length === 0 ? (
-            <div className="text-xs text-[var(--app-muted)] py-6 text-center">
-              No loans recorded yet. Add a loan above to generate amortisation &amp; prepayment schedules.
-            </div>
+            <EmptyState
+              compact
+              headingLevel="h3"
+              icon={<CalendarClock size={26} className="text-sky-400" />}
+              title="No Loans Recorded"
+              description="Add a loan above to generate deterministic amortisation schedules, prepayment savings, and rate stress tests."
+            />
           ) : (
             <div className="space-y-2.5">
               {loans.map((loan) => {
@@ -566,9 +581,17 @@ export default function LoansSection() {
           </div>
 
           {!selectedLoan ? (
-            <div className="text-xs text-[var(--app-muted)] py-8 text-center">
-              Select a loan on the left to inspect its amortisation schedule and prepayment impact.
-            </div>
+            loading ? (
+              <CardSkeleton rows={4} />
+            ) : (
+              <EmptyState
+                compact
+                headingLevel="h3"
+                icon={<SlidersHorizontal size={24} className="text-emerald-400" />}
+                title="No Loan Selected"
+                description="Select a loan on the left to inspect its amortisation schedule and prepayment impact."
+              />
+            )
           ) : (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

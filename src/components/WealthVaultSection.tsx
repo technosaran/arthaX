@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/context/ToastContext";
 import { formatINRClean } from "@/utils/money";
 import { readJsonSafe } from "@/utils/apiClient";
@@ -223,6 +224,11 @@ export default function WealthVaultSection() {
     message: string;
     confirmUpload: () => Promise<void>;
   } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    kind: WealthTab;
+    id: string;
+  } | null>(null);
+  const [deletingRecord, setDeletingRecord] = useState(false);
 
   const [properties, setProperties] = useState<PropertyRow[]>([]);
   const [policies, setPolicies] = useState<PolicyRow[]>([]);
@@ -769,32 +775,49 @@ export default function WealthVaultSection() {
     }
   };
 
-  const handleDelete = async (kind: WealthTab, id: string) => {
+  const executeDelete = async (kind: WealthTab, id: string) => {
+    const encodedId = encodeURIComponent(id);
+    const encodedKind = encodeURIComponent(kind);
     const endpoint =
       kind === "life_events"
-        ? `/api/v1/wealth/life-events?id=${id}`
+        ? `/api/v1/wealth/life-events?id=${encodedId}`
         : kind === "journal"
-        ? `/api/v1/investments/journal?id=${id}`
+        ? `/api/v1/investments/journal?id=${encodedId}`
         : kind === "documents"
-        ? `/api/v1/wealth/documents?id=${id}`
+        ? `/api/v1/wealth/documents?id=${encodedId}`
         : kind === "fixed_deposits"
-        ? `/api/v1/fixed-deposits?id=${id}`
+        ? `/api/v1/fixed-deposits?id=${encodedId}`
         : kind === "vehicles"
-        ? `/api/v1/vehicles?id=${id}`
-        : `/api/v1/wealth?kind=${kind}&id=${id}`;
-    const res = await fetch(endpoint, { method: "DELETE" });
-    if (res.ok) {
-      showToast("Record deleted.", "success");
-      if (kind === "life_events") {
-        setLifeEvents((prev) => prev.filter((x) => x.id !== id));
-      } else if (kind === "journal") {
-        setJournalEntries((prev) => prev.filter((x) => x.id !== id));
-      } else if (kind === "documents") {
-        setDocuments((prev) => prev.filter((x) => x.id !== id));
+        ? `/api/v1/vehicles?id=${encodedId}`
+        : `/api/v1/wealth?kind=${encodedKind}&id=${encodedId}`;
+    try {
+      const res = await fetch(endpoint, { method: "DELETE" });
+      if (res.ok) {
+        showToast("Record deleted.", "success");
+        if (kind === "life_events") {
+          setLifeEvents((prev) => prev.filter((x) => x.id !== id));
+        } else if (kind === "journal") {
+          setJournalEntries((prev) => prev.filter((x) => x.id !== id));
+        } else if (kind === "documents") {
+          setDocuments((prev) => prev.filter((x) => x.id !== id));
+        } else {
+          await reloadAll();
+        }
       } else {
-        await reloadAll();
+        const errJson = (await readJsonSafe(res)) as { error?: { message?: string } | string } | null;
+        const errMsg =
+          typeof errJson?.error === "string"
+            ? errJson.error
+            : errJson?.error?.message || "Failed to delete record.";
+        showToast(errMsg, "error");
       }
+    } catch {
+      showToast("Network error deleting record.", "error");
     }
+  };
+
+  const handleDelete = (kind: WealthTab, id: string) => {
+    setPendingDelete({ kind, id });
   };
 
   const handleAddLifeEvent = async (e: React.FormEvent) => {
@@ -824,6 +847,8 @@ export default function WealthVaultSection() {
       const refresh = await fetch("/api/v1/wealth/life-events");
       const json = (await readJsonSafe(refresh)) as { data?: { events?: LifeEventRow[] } } | null;
       if (refresh.ok && json?.data?.events) setLifeEvents(json.data.events);
+    } catch {
+      showToast("Network error saving life event.", "error");
     } finally {
       setSaving(false);
     }
@@ -856,6 +881,8 @@ export default function WealthVaultSection() {
       const refresh = await fetch("/api/v1/investments/journal");
       const json = (await readJsonSafe(refresh)) as { data?: { entries?: JournalEntryRow[] } } | null;
       if (refresh.ok && json?.data?.entries) setJournalEntries(json.data.entries);
+    } catch {
+      showToast("Network error saving investment journal entry.", "error");
     } finally {
       setSaving(false);
     }
@@ -923,6 +950,8 @@ export default function WealthVaultSection() {
               const refreshRes = await fetch("/api/v1/wealth/documents");
               const refreshJson = (await readJsonSafe(refreshRes)) as { data?: { documents?: DocumentVaultRow[] } } | null;
               if (refreshRes.ok && refreshJson?.data?.documents) setDocuments(refreshJson.data.documents);
+            } catch {
+              showToast("Network error uploading document.", "error");
             } finally {
               setSaving(false);
             }
@@ -946,18 +975,35 @@ export default function WealthVaultSection() {
       const refresh = await fetch("/api/v1/wealth/documents");
       const json = (await readJsonSafe(refresh)) as { data?: { documents?: DocumentVaultRow[] } } | null;
       if (refresh.ok && json?.data?.documents) setDocuments(json.data.documents);
+    } catch {
+      showToast("Network error saving document.", "error");
     } finally {
       setSaving(false);
     }
   };
 
   const handleOpenSignedDoc = async (id: string) => {
-    const res = await fetch(`/api/v1/wealth/documents?signed_id=${id}`);
-    const json = (await readJsonSafe(res)) as { data?: { signedUrl?: string } } | null;
-    if (res.ok && json?.data?.signedUrl) {
-      window.open(json.data.signedUrl, "_blank", "noopener,noreferrer");
-    } else {
-      showToast("No private file attachment stored for this entry.", "warning");
+    try {
+      const res = await fetch(`/api/v1/wealth/documents?signed_id=${encodeURIComponent(id)}`);
+      const json = (await readJsonSafe(res)) as { data?: { signedUrl?: string } } | null;
+      if (res.ok && json?.data?.signedUrl) {
+        try {
+          const parsed = new URL(json.data.signedUrl);
+          if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+            window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+            return;
+          }
+        } catch {
+          // Invalid URL
+        }
+        showToast("Received invalid attachment URL.", "error");
+      } else if (res.status === 404) {
+        showToast("No private file attachment stored for this entry.", "warning");
+      } else {
+        showToast("Could not retrieve document attachment.", "error");
+      }
+    } catch {
+      showToast("Network error retrieving document attachment.", "error");
     }
   };
 
@@ -985,24 +1031,33 @@ export default function WealthVaultSection() {
         )}
 
         {/* Summary Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <Card className="p-4 space-y-1">
-            <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Real Estate Equity</div>
-            <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.netRealEstateEquity || 0)}</div>
-          </Card>
-          <Card className="p-4 space-y-1">
-            <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Retirement Corpus</div>
-            <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.totalRetirementCorpus || 0)}</div>
-          </Card>
-          <Card className="p-4 space-y-1">
-            <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Active Life Cover</div>
-            <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.lifeCover || 0)}</div>
-          </Card>
-          <Card className="p-4 space-y-1">
-            <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Active Health Cover</div>
-            <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.healthCover || 0)}</div>
-          </Card>
-        </div>
+        {loading ? (
+          <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <StatCardSkeleton />
+            <StatCardSkeleton />
+            <StatCardSkeleton />
+            <StatCardSkeleton />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <Card className="p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Real Estate Equity</div>
+              <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.netRealEstateEquity || 0)}</div>
+            </Card>
+            <Card className="p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Retirement Corpus</div>
+              <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.totalRetirementCorpus || 0)}</div>
+            </Card>
+            <Card className="p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Active Life Cover</div>
+              <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.lifeCover || 0)}</div>
+            </Card>
+            <Card className="p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Active Health Cover</div>
+              <div className="text-xl font-extrabold font-mono">{formatINRClean(summary.healthCover || 0)}</div>
+            </Card>
+          </div>
+        )}
 
         {/* Sub-tabs */}
         <div className="flex flex-wrap gap-2">
@@ -1104,7 +1159,9 @@ export default function WealthVaultSection() {
               </form>
             </Card>
 
-            {!loading && properties.length === 0 ? (
+            {loading ? (
+              <CardSkeleton rows={4} />
+            ) : properties.length === 0 ? (
               <EmptyState
                 icon={<Building2 size={24} />}
                 title="No real estate properties recorded"
@@ -2003,7 +2060,7 @@ export default function WealthVaultSection() {
                 </Card>
               </>
             ) : (
-              <div className="text-xs text-[var(--app-muted)]">Loading consolidated nominee registry...</div>
+              <CardSkeleton rows={4} />
             )}
           </div>
         )}
@@ -2036,6 +2093,44 @@ export default function WealthVaultSection() {
       >
         <p className="text-xs text-[var(--app-muted)] leading-relaxed">
           {pendingDuplicateDoc?.message}
+        </p>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(pendingDelete)}
+        onClose={() => {
+          if (!deletingRecord) setPendingDelete(null);
+        }}
+        title="Delete Vault Record"
+        description="Are you sure you want to permanently remove this record from your Wealth Vault?"
+        size="sm"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" size="sm" disabled={deletingRecord} onClick={() => setPendingDelete(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={deletingRecord}
+              onClick={async () => {
+                if (!pendingDelete || deletingRecord) return;
+                setDeletingRecord(true);
+                try {
+                  await executeDelete(pendingDelete.kind, pendingDelete.id);
+                  setPendingDelete(null);
+                } finally {
+                  setDeletingRecord(false);
+                }
+              }}
+            >
+              Delete Record
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+          This action cannot be undone.
         </p>
       </Modal>
     </div>

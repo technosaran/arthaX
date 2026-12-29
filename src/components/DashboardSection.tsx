@@ -30,7 +30,19 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import type { LinePoint } from "@/components/charts/InteractiveLineChart";
 
 const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
-import WealthIntelligencePanel from "@/components/WealthIntelligencePanel";
+const WealthIntelligencePanel = dynamic(
+  () => import("@/components/WealthIntelligencePanel"),
+  {
+    loading: () => <CardSkeleton rows={4} />,
+  }
+);
+import {
+  analyticsQueryKey,
+  fetchAnalyticsSnapshot,
+  fetchRunwayForecast,
+  runwayQueryKey,
+  useQueryClient,
+} from "@/hooks/usePortfolioQueries";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
@@ -58,7 +70,7 @@ import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
 
 const CHART_PALETTE = DISTINCT_CHART_PALETTE;
 
@@ -276,6 +288,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(initialCacheMeta?.timestamp ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { showToast } = useToast();
+  const queryClient = useQueryClient();
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const pendingForceRef = useRef<boolean>(false);
@@ -358,12 +371,14 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         try {
       const istMonth = getCurrentMonthYear();
 
-      // Fire slower live-valuation analytics in parallel with fast BFF dashboard telemetry
+      // Fire slower live-valuation analytics in parallel with fast BFF dashboard telemetry (deduplicated via TanStack Query)
       setAnalyticsPending(true);
-      const analyticsPromise = fetch(
-        `/api/v1/analytics?month=${encodeURIComponent(istMonth)}${forceRefresh ? "&refresh=true" : ""}`
-      )
-        .then((r) => (r.ok ? r.json() : null))
+      const analyticsPromise = queryClient
+        .fetchQuery({
+          queryKey: analyticsQueryKey(reqUserId, istMonth),
+          queryFn: () => fetchAnalyticsSnapshot(istMonth, forceRefresh),
+          staleTime: forceRefresh ? 0 : 60_000,
+        })
         .catch(() => null);
 
       const dashRes = await fetchWithNetworkRetry(
@@ -572,26 +587,27 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         setAnomalyCount(0);
       }
 
+      const initialRunwayInput = {
+        liquid_cash: liquidBalance,
+        monthly_expenses: [Math.max(0, monthlyBurnEst)],
+        ...(Number.isFinite(monthlyIncomeEst) ? { monthly_income: [Math.max(0, monthlyIncomeEst)] } : {}),
+      };
+
       void Promise.all([
-        fetch("/api/v1/calculations/forecast/runway", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            liquid_cash: liquidBalance,
-            monthly_expenses: [Math.max(0, monthlyBurnEst)],
-            ...(Number.isFinite(monthlyIncomeEst) ? { monthly_income: [Math.max(0, monthlyIncomeEst)] } : {}),
-          }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((j) => {
+        queryClient
+          .fetchQuery({
+            queryKey: runwayQueryKey(reqUserId, initialRunwayInput),
+            queryFn: () => fetchRunwayForecast(initialRunwayInput),
+            staleTime: 60_000,
+          })
+          .then((rData) => {
             if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-            if (j && (j.runway_months !== undefined || j.result?.runway_months !== undefined)) {
-              const rData = j.result || j;
+            if (rData) {
               setRunwaySummary({
-                runway_months: Number(rData.runway_months || 0),
-                average_monthly_burn: Number(rData.average_monthly_burn || 0),
-                status: String(rData.status || "healthy"),
-                burn_trend: String(rData.burn_trend || "stable"),
+                runway_months: rData.runway_months,
+                average_monthly_burn: rData.average_monthly_burn,
+                status: rData.status,
+                burn_trend: rData.burn_trend,
               });
             }
           })
@@ -635,12 +651,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         })
         .catch(() => null);
 
-      void analyticsPromise.then((analyticsRes) => {
+      void analyticsPromise.then((analyticsPayload) => {
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId || fetchSeqRef.current !== reqSeq) {
           return;
         }
         setAnalyticsPending(false);
-        const analyticsPayload = analyticsRes?.data;
         let resolvedBreakdown = nextBreakdown;
         let resolvedLiveAssets: number | null = null;
         if (analyticsPayload) {
@@ -660,25 +675,25 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             ? (analyticsPayload.monthlyCashFlowHistory as Array<{ month: string; income: number; expenses: number }>)
             : [];
           if (cashHist.length > 0) {
-            void fetch("/api/v1/calculations/forecast/runway", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                liquid_cash: liquidBalance,
-                monthly_expenses: cashHist.map((h) => Math.max(0, Number(h.expenses || 0))),
-                monthly_income: cashHist.map((h) => Math.max(0, Number(h.income || 0))),
-              }),
-            })
-              .then((r) => (r.ok ? r.json() : null))
-              .then((j) => {
+            const histRunwayInput = {
+              liquid_cash: liquidBalance,
+              monthly_expenses: cashHist.map((h) => Math.max(0, Number(h.expenses || 0))),
+              monthly_income: cashHist.map((h) => Math.max(0, Number(h.income || 0))),
+            };
+            void queryClient
+              .fetchQuery({
+                queryKey: runwayQueryKey(reqUserId, histRunwayInput),
+                queryFn: () => fetchRunwayForecast(histRunwayInput),
+                staleTime: 60_000,
+              })
+              .then((rData) => {
                 if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-                const rData = j?.result || j;
-                if (rData && rData.runway_months !== undefined) {
+                if (rData) {
                   setRunwaySummary({
-                    runway_months: Number(rData.runway_months || 0),
-                    average_monthly_burn: Number(rData.average_monthly_burn || 0),
-                    status: String(rData.status || "healthy"),
-                    burn_trend: String(rData.burn_trend || "stable"),
+                    runway_months: rData.runway_months,
+                    average_monthly_burn: rData.average_monthly_burn,
+                    status: rData.status,
+                    burn_trend: rData.burn_trend,
                   });
                 }
               })
@@ -687,7 +702,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           if (typeof analyticsPayload.portfolio?.totalAssets === "number") {
             resolvedLiveAssets = analyticsPayload.portfolio.totalAssets;
             setLivePortfolioAssets(resolvedLiveAssets);
-            setNetWorth(analyticsPayload.portfolio.netWorth);
+            if (typeof analyticsPayload.portfolio.netWorth === "number") {
+              setNetWorth(analyticsPayload.portfolio.netWorth);
+            }
           } else {
             setLivePortfolioAssets(null);
           }
@@ -766,7 +783,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         pendingForceRef.current = false;
       }
     }
-  }, [user, redisPortfolioKey, profile?.name, showToast]);
+  }, [user, redisPortfolioKey, profile?.name, showToast, queryClient]);
 
   useEffect(() => {
     const updateTimeGreeting = () => {

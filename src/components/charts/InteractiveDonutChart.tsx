@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useId } from "react";
+import React, { useState, useMemo, useId, useRef, memo } from "react";
 import { PieChart as PieChartIcon } from "lucide-react";
 import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 
@@ -65,7 +65,7 @@ function describeArc(
   return `M ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${end.x} ${end.y}`;
 }
 
-export default function InteractiveDonutChart({
+function InteractiveDonutChart({
   title,
   totalLabel = "Total Assets",
   totalValue,
@@ -91,6 +91,8 @@ export default function InteractiveDonutChart({
 }: InteractiveDonutChartProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const segmentRefs = useRef<Array<SVGElement | null>>([]);
+  const chartTitleId = useId();
 
   // Generate unique filter & gradient IDs per instance to prevent clashes with multiple charts
   const reactId = useId();
@@ -200,6 +202,47 @@ export default function InteractiveDonutChart({
     setSelectedIndex((prev) => (prev === idx ? null : idx));
   };
 
+  const focusSegmentAtIndex = (nextIdx: number) => {
+    if (renderedSegments.length === 0) return;
+    const clamped = Math.max(0, Math.min(renderedSegments.length - 1, nextIdx));
+    setHoveredIndex(clamped);
+    segmentRefs.current[clamped]?.focus();
+  };
+
+  const handleSegmentKeyDown = (idx: number, e: React.KeyboardEvent) => {
+    if (renderedSegments.length === 0) return;
+    switch (e.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        e.preventDefault();
+        focusSegmentAtIndex(idx + 1 < renderedSegments.length ? idx + 1 : 0);
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        e.preventDefault();
+        focusSegmentAtIndex(idx - 1 >= 0 ? idx - 1 : renderedSegments.length - 1);
+        break;
+      case "Home":
+        e.preventDefault();
+        focusSegmentAtIndex(0);
+        break;
+      case "End":
+        e.preventDefault();
+        focusSegmentAtIndex(renderedSegments.length - 1);
+        break;
+      case "Enter":
+      case " ":
+        e.preventDefault();
+        handleSelectSegment(idx);
+        break;
+      case "Escape":
+        e.preventDefault();
+        setHoveredIndex(null);
+        setSelectedIndex(null);
+        break;
+    }
+  };
+
   // Formatted values and responsive typography
   const formattedCenterTotal = useMemo(() => {
     return formatter(totalValue).replace(".00", "");
@@ -270,11 +313,21 @@ export default function InteractiveDonutChart({
       {/* Donut SVG Ring Container */}
       <div className="flex justify-center items-center relative flex-shrink-0 select-none group">
         <svg
+          role="img"
+          aria-label={
+            title
+              ? `${title}: ${totalLabel} ${formattedCenterTotal} across ${validSegments.length} segments`
+              : `${totalLabel}: ${formattedCenterTotal} across ${validSegments.length} segments`
+          }
+          aria-labelledby={chartTitleId}
           width={size}
           height={size}
           viewBox={`0 0 ${size} ${size}`}
           className="overflow-visible select-none"
         >
+          <title id={chartTitleId}>
+            {title ? `${title} (${totalLabel}: ${formattedCenterTotal})` : `${totalLabel}: ${formattedCenterTotal}`}
+          </title>
           <defs>
             {/* High-intensity outer bloom filter for active slice */}
             <filter id={glowFilterId} x="-50%" y="-50%" width="200%" height="200%">
@@ -336,19 +389,29 @@ export default function InteractiveDonutChart({
               return (
                 <circle
                   key={idx}
+                  ref={(el) => {
+                    segmentRefs.current[idx] = el;
+                  }}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`${seg.label}: ${formatter(seg.value)} (${formatPercentage(seg.percentage)})`}
+                  aria-pressed={isSelected}
                   cx={size / 2}
                   cy={size / 2}
                   r={radius}
                   fill="none"
                   stroke={seg.color}
                   strokeWidth={currentStrokeWidth}
-                  className="transition-all duration-200 ease-out cursor-pointer"
+                  className="transition-all duration-200 ease-out cursor-pointer outline-none"
                   style={{
                     opacity: currentOpacity,
                     filter: isActive ? `url(#${glowFilterId})` : "none",
                   }}
                   onMouseEnter={() => setHoveredIndex(idx)}
                   onMouseLeave={() => setHoveredIndex(null)}
+                  onFocus={() => setHoveredIndex(idx)}
+                  onBlur={() => setHoveredIndex((prev) => (prev === idx ? null : prev))}
+                  onKeyDown={(e) => handleSegmentKeyDown(idx, e)}
                   onClick={() => handleSelectSegment(idx)}
                 />
               );
@@ -357,18 +420,28 @@ export default function InteractiveDonutChart({
             return (
               <path
                 key={idx}
+                ref={(el) => {
+                  segmentRefs.current[idx] = el;
+                }}
+                tabIndex={0}
+                role="button"
+                aria-label={`${seg.label}: ${formatter(seg.value)} (${formatPercentage(seg.percentage)})`}
+                aria-pressed={isSelected}
                 d={describeArc(size / 2, size / 2, radius, seg.startAngle, seg.endAngle)}
                 fill="none"
                 stroke={seg.color}
                 strokeWidth={currentStrokeWidth}
                 strokeLinecap="butt"
-                className="transition-all duration-200 ease-out cursor-pointer"
+                className="transition-all duration-200 ease-out cursor-pointer outline-none"
                 style={{
                   opacity: currentOpacity,
                   filter: isActive ? `url(#${glowFilterId})` : "none",
                 }}
                 onMouseEnter={() => setHoveredIndex(idx)}
                 onMouseLeave={() => setHoveredIndex(null)}
+                onFocus={() => setHoveredIndex(idx)}
+                onBlur={() => setHoveredIndex((prev) => (prev === idx ? null : prev))}
+                onKeyDown={(e) => handleSegmentKeyDown(idx, e)}
                 onClick={() => handleSelectSegment(idx)}
               />
             );
@@ -656,7 +729,14 @@ export default function InteractiveDonutChart({
           })}
         </div>
       </div>
+      <div className="sr-only" aria-live="polite">
+        {activeSegment
+          ? `${activeSegment.label}: ${formatter(activeSegment.value)} (${formatPercentage(activeSegment.percentage)})`
+          : ""}
+      </div>
     </div>
     </div>
   );
 }
+
+export default memo(InteractiveDonutChart);

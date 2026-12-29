@@ -20,7 +20,6 @@ import {
   Copy,
   AlertTriangle,
   Trash2,
-  Send,
   Bot,
   ExternalLink,
   RefreshCw,
@@ -60,6 +59,8 @@ import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Skeleton } from "@/components/ui/Skeleton";
 import BankLogo from "@/components/BankLogo";
 
 const McpIntegrationCard = dynamic(() =>
@@ -73,6 +74,10 @@ const StatementPasswordModal = dynamic(() =>
 );
 import { SettingsStatementsTab } from "@/components/settings/SettingsStatementsTab";
 import { SettingsDangerTab, SettingsDangerModals } from "@/components/settings/SettingsDangerTab";
+import { SettingsTelegramCard } from "@/components/settings/SettingsTelegramCard";
+import { SettingsIntegrationsHeader } from "@/components/settings/SettingsIntegrationsHeader";
+import { SettingsSecurityCentreTab } from "@/components/settings/SettingsSecurityCentreTab";
+import { StepUpReauthModal } from "@/components/settings/StepUpReauthModal";
 import {
   getDeferredInstallPrompt,
   isIosSafariBrowser,
@@ -89,11 +94,31 @@ interface DataCounts {
   total: number;
 }
 
-type SettingsTab = "profile" | "statements" | "integrations" | "danger";
+type SettingsTab = "profile" | "statements" | "integrations" | "security" | "danger";
 
 interface SettingsSectionProps {
   initialTab?: SettingsTab;
   navigationSeq?: number;
+  isActive?: boolean;
+}
+
+function safeDecodeParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function isSafeExternalRedirectUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl, typeof window !== "undefined" ? window.location.origin : "https://arthax.vercel.app");
+    if (parsed.protocol === "https:") return true;
+    if (typeof window !== "undefined" && parsed.origin === window.location.origin) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 interface TelegramData {
@@ -124,7 +149,7 @@ interface ZerodhaStatus {
   loginUrl: string | null;
 }
 
-export default function SettingsSection({ initialTab, navigationSeq = 0 }: SettingsSectionProps = {}) {
+export default function SettingsSection({ initialTab, navigationSeq = 0, isActive = true }: SettingsSectionProps = {}) {
   const router = useRouter();
   const { user, profile, refreshProfile, updateProfileLocally, signOut } = useAuth();
   const { theme } = useTheme();
@@ -141,7 +166,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     subscribeNoop,
     (): SettingsTab | null => {
       const sectionParam = new URLSearchParams(window.location.search).get("section") as SettingsTab;
-      return ["profile", "statements", "integrations", "danger"].includes(sectionParam) ? sectionParam : null;
+      return ["profile", "statements", "integrations", "security", "danger"].includes(sectionParam) ? sectionParam : null;
     },
     (): SettingsTab | null => null
   );
@@ -152,6 +177,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [copiedAccountId, setCopiedAccountId] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const clientOrigin = useSyncExternalStore(
+    subscribeNoop,
+    () => (typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://arthax.vercel.app"),
+    () => "https://arthax.vercel.app"
+  );
   const isStandalone = useSyncExternalStore(subscribeNoop, isStandalonePwa, () => false);
   const isIosPwa = useSyncExternalStore(subscribeNoop, isIosSafariBrowser, () => false);
   const hasNativePwaPrompt = useSyncExternalStore(
@@ -210,12 +240,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialTab, navigationSeq]);
 
-  // Telegram Integration State - hydrated instantly from cache to prevent empty state flash
+  // Telegram Integration State - link tokens stay in memory only (never localStorage)
   const [telegramData, setTelegramData] = useState<TelegramData>(() => {
     const cached = user?.id ? getFromLocalCache<TelegramData>(getUserCacheKey(user.id, CACHE_KEYS.TELEGRAM)) : null;
     if (cached) {
       return {
         ...cached,
+        link_token: null,
         loading: false,
       };
     }
@@ -224,7 +255,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       is_linked: hasProfileChatId,
       telegram_username: profile?.telegram_username || null,
       telegram_chat_id: profile?.telegram_chat_id || null,
-      link_token: profile?.telegram_link_token || null,
+      link_token: null,
       bot_username: "Artha_X_bot",
       loading: false,
     };
@@ -235,7 +266,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     if (profile?.telegram_chat_id) return false;
     return true;
   });
-  const [copiedLinkToken, setCopiedLinkToken] = useState(false);
   const [refreshingTelegram, setRefreshingTelegram] = useState(false);
 
   // Zerodha Kite Integration State - hydrated instantly from cache to prevent empty state flash
@@ -444,6 +474,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
   const [deleteAccountConfirmationInput, setDeleteAccountConfirmationInput] = useState("");
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [stepUpPendingAction, setStepUpPendingAction] = useState<"wipe" | "delete_account" | null>(null);
 
   const [counts, setCounts] = useState<DataCounts>({
     accounts: 0,
@@ -502,24 +533,34 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
   }, []);
 
-  const handleRollbackStatement = async (stmtId: string) => {
-    setRollingBackStmtId(stmtId);
-    try {
-      const res = await fetch(`/api/v1/statements?id=${encodeURIComponent(stmtId)}&purge_transactions=true`, {
-        method: "DELETE",
-      });
-      const j = await readJsonSafe<{ success?: boolean }>(res);
-      if (!res.ok || !j?.success) {
-        showToast("Rollback Failed", "Could not roll back imported statement.", "error");
-        return;
-      }
-      showToast("Statement Rolled Back", "Imported statement and linked transactions were safely removed.", "success");
-      await loadImportedStatements();
-    } catch {
-      showToast("Rollback Failed", "Network error rolling back statement.", "error");
-    } finally {
-      setRollingBackStmtId(null);
-    }
+  const handleRollbackStatement = (stmtId: string) => {
+    setConfirmModalState({
+      title: "Roll Back Statement Import",
+      description:
+        "This will permanently delete the selected imported statement and purge all transactions created from it. This action cannot be undone.",
+      confirmLabel: "Roll Back Statement",
+      onConfirm: async () => {
+        setRollingBackStmtId(stmtId);
+        try {
+          const headers = await getSettingsAuthHeaders();
+          const res = await fetch(`/api/v1/statements?id=${encodeURIComponent(stmtId)}&purge_transactions=true`, {
+            method: "DELETE",
+            headers,
+          });
+          const j = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
+          if (!res.ok || !j?.success) {
+            showToast("Rollback Failed", extractApiErrorMessage(j, "Could not roll back imported statement."), "error");
+            return;
+          }
+          showToast("Statement Rolled Back", "Imported statement and linked transactions were safely removed.", "success");
+          await loadImportedStatements();
+        } catch {
+          showToast("Rollback Failed", "Network error rolling back statement.", "error");
+        } finally {
+          setRollingBackStmtId(null);
+        }
+      },
+    });
   };
 
   const loadNotificationPrefs = useCallback(async () => {
@@ -537,13 +578,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const saveNotificationPrefs = async () => {
     setSavingNotifPrefs(true);
     try {
+      const headers = await getSettingsAuthHeaders(true);
       const res = await fetch("/api/v1/notifications", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(notifPrefs),
       });
-      if (res.ok) {
+      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
+      if (res.ok && json?.success !== false) {
         showToast("Preferences Saved", "In-app alert thresholds and reminder windows updated.", "success");
+      } else {
+        showToast("Save Failed", extractApiErrorMessage(json, "Could not update notification preferences."), "error");
       }
     } catch {
       showToast("Save Failed", "Could not update notification preferences.", "error");
@@ -772,16 +817,18 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && data?.success) {
-        const freshData: TelegramData = {
-          is_linked: Boolean(data.is_linked),
-          telegram_username: data.telegram_username || null,
-          telegram_chat_id: data.telegram_chat_id || null,
-          link_token: data.link_token || null,
-          bot_username: data.bot_username || "Artha_X_bot",
-          loading: false,
-        };
-        setTelegramData(freshData);
-        saveToLocalCache(telegramCacheKey, freshData, 86400);
+        setTelegramData((prev) => {
+          const freshData: TelegramData = {
+            is_linked: Boolean(data.is_linked),
+            telegram_username: data.telegram_username || null,
+            telegram_chat_id: data.telegram_chat_id || null,
+            link_token: data.is_linked ? null : (data.link_token || prev.link_token || null),
+            bot_username: data.bot_username || "Artha_X_bot",
+            loading: false,
+          };
+          saveToLocalCache(telegramCacheKey, { ...freshData, link_token: null }, 86400);
+          return freshData;
+        });
       }
     } catch (err) {
       console.warn("Failed to fetch Telegram link status:", err);
@@ -960,7 +1007,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         is_linked: true,
         telegram_chat_id: profile.telegram_chat_id || prev.telegram_chat_id,
         telegram_username: profile.telegram_username || prev.telegram_username,
-        link_token: profile.telegram_link_token || prev.link_token,
+        link_token: null,
       }));
       setLoadingTelegram(false);
     }
@@ -972,6 +1019,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   }, [telegramData.is_linked]);
 
   useEffect(() => {
+    if (!isActive) return;
     if (activeTab === "statements") {
       const t = setTimeout(() => {
         void loadImportedStatements();
@@ -990,6 +1038,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }, 0);
 
       const onFocus = () => {
+        if (document.visibilityState !== "visible") return;
         const now = Date.now();
         if (now - lastFocusSyncAtRef.current < 15_000) {
           return;
@@ -1016,7 +1065,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         clearInterval(interval);
       };
     }
-  }, [activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadImportedStatements, loadNotificationPrefs]);
+  }, [isActive, activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadImportedStatements, loadNotificationPrefs]);
 
   // Handle Zerodha URL Redirects / Callbacks and section deep links
   useEffect(() => {
@@ -1037,7 +1086,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         url.searchParams.delete("gmail_connected");
         window.history.replaceState({}, "", url.toString());
       } else if (authError) {
-        showToast("Authentication Error", decodeURIComponent(authError), "error");
+        showToast("Authentication Error", safeDecodeParam(authError), "error");
         url.searchParams.delete("error");
         url.searchParams.delete("auth_error");
         window.history.replaceState({}, "", url.toString());
@@ -1056,7 +1105,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         url.searchParams.delete("section");
         window.history.replaceState({}, "", url.toString());
       } else if (zerodhaError) {
-        showToast("Zerodha Connection Error", decodeURIComponent(zerodhaError), "error");
+        showToast("Zerodha Connection Error", safeDecodeParam(zerodhaError), "error");
         url.searchParams.delete("zerodha_error");
         url.searchParams.delete("section");
         window.history.replaceState({}, "", url.toString());
@@ -1091,21 +1140,21 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         }),
       });
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        const errorMsg =
-          json.error?.message ||
-          (typeof json.error === "string" ? json.error : null) ||
-          "Failed to save Zerodha credentials";
-        throw new Error(errorMsg);
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: { message?: string; loginUrl?: string; connected?: boolean };
+        error?: unknown;
+      }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to save Zerodha credentials"));
       }
 
-      showToast("Zerodha Connected", json.data.message || "Credentials and API keys saved successfully.", "success");
+      showToast("Zerodha Connected", json.data?.message || "Credentials and API keys saved successfully.", "success");
       await fetchZerodhaStatus();
 
-      // If login URL provided and not yet connected, open Kite login in new tab
-      if (json.data.loginUrl && !json.data.connected) {
-        window.open(json.data.loginUrl, "_blank");
+      // If login URL provided and not yet connected, open validated Kite login in new tab securely
+      if (json.data?.loginUrl && !json.data?.connected && isSafeExternalRedirectUrl(json.data.loginUrl)) {
+        window.open(json.data.loginUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : null;
@@ -1143,9 +1192,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (userId) {
         await invalidateAllFinancialCache(userId);
       }
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
@@ -1170,6 +1216,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       const json = await readJsonSafe<{ success?: boolean; data?: { loginUrl?: string }; error?: unknown }>(res);
       if (!res.ok || !json?.success || !json.data?.loginUrl) {
         throw new Error(extractApiErrorMessage(json, "Failed to initiate Kite login"));
+      }
+      if (!isSafeExternalRedirectUrl(json.data.loginUrl)) {
+        throw new Error("Untrusted Kite login redirect URL");
       }
       const opened = window.open(json.data.loginUrl, "_blank", "noopener,noreferrer");
       if (!opened) {
@@ -1205,9 +1254,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       );
       if (userId) {
         await invalidateAllFinancialCache(userId);
-      }
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
       }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
@@ -1797,10 +1843,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (data.link_token) {
         setTelegramData((prev) => {
           const updated = { ...prev, link_token: data.link_token };
-          saveToLocalCache(telegramCacheKey, updated, 86400);
+          saveToLocalCache(telegramCacheKey, { ...updated, link_token: null }, 86400);
           return updated;
         });
-        showToast("Telegram Link Code Generated", "Use this code with /link in Telegram bot.", "success");
+        showToast("Telegram Link Code Generated", "Use this code with /link in Telegram bot (valid for 15 minutes).", "success");
       } else {
         throw new Error("Missing link token");
       }
@@ -1836,7 +1882,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       updateProfileLocally({
         telegram_chat_id: null,
         telegram_username: null,
-        telegram_link_token: null,
       });
       saveToLocalCache(telegramCacheKey, resetTg, 86400);
       showToast("Telegram Disconnected", "Your Telegram chat is no longer linked to arthaX.", "info");
@@ -1950,7 +1995,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         body: JSON.stringify({ confirmation: "DELETE" }),
       });
 
-      const result = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
+      const result = await readJsonSafe<{
+        success?: boolean;
+        error?: { code?: string; message?: string } | unknown;
+      }>(res);
+
+      const errCode =
+        result?.error && typeof result.error === "object"
+          ? (result.error as { code?: string }).code
+          : undefined;
+      if (
+        res.status === 403 &&
+        (errCode === "STEP_UP_AUTH_REQUIRED" || errCode === "RECENT_AUTH_REQUIRED")
+      ) {
+        setStepUpPendingAction("wipe");
+        return;
+      }
 
       if (!res.ok || !result?.success) {
         throw new Error(extractApiErrorMessage(result, "Failed to wipe workspace data"));
@@ -2024,7 +2084,21 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
       });
-      const result = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
+      const result = await readJsonSafe<{
+        success?: boolean;
+        error?: { code?: string; message?: string } | unknown;
+      }>(res);
+      const errCode =
+        result?.error && typeof result.error === "object"
+          ? (result.error as { code?: string }).code
+          : undefined;
+      if (
+        res.status === 403 &&
+        (errCode === "STEP_UP_AUTH_REQUIRED" || errCode === "RECENT_AUTH_REQUIRED")
+      ) {
+        setStepUpPendingAction("delete_account");
+        return;
+      }
       if (!res.ok || !result?.success) {
         throw new Error(extractApiErrorMessage(result, "Failed to permanently delete account"));
       }
@@ -2234,9 +2308,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 <span className="flex items-center gap-2">
                   <FileText size={14} />
                   <span>Statements & Data</span>
-                  <Badge variant="neutral" className="ml-1">
-                    {loadingCounts ? "..." : counts.total}
-                  </Badge>
+                  {loadingCounts ? (
+                    <Skeleton className="h-4 w-7 rounded-md ml-1" />
+                  ) : (
+                    <Badge variant="neutral" className="ml-1">
+                      {counts.total}
+                    </Badge>
+                  )}
                 </span>
               ),
             },
@@ -2246,6 +2324,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 <span className="flex items-center gap-2">
                   <Bot size={14} />
                   <span>Integrations & Bots</span>
+                </span>
+              ),
+            },
+            {
+              value: "security",
+              label: (
+                <span className="flex items-center gap-2">
+                  <ShieldCheck size={14} />
+                  <span>Security Centre</span>
                 </span>
               ),
             },
@@ -2593,7 +2680,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         </span>
                       </div>
 
-                      {storedBankPasswords.length > 0 && (
+                      {storedBankPasswords.length === 0 ? (
+                        <EmptyState
+                          compact
+                          headingLevel="h3"
+                          icon={<KeyRound size={20} />}
+                          title="No Custom Statement Passwords Saved"
+                          description="Add custom encrypted bank or CAS PDF passwords below for automatic decryption."
+                        />
+                      ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                           {storedBankPasswords.map((sp) => (
                             <div
@@ -3019,305 +3114,32 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         {/* TAB 3: INTEGRATIONS & BOTS */}
         {activeTab === "integrations" && (
           <div className="space-y-6 animate-in fade-in duration-200">
-            {/* UNIFIED INTEGRATION HEALTH CENTRE */}
-            <Card className="p-5 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--app-border-subtle)]">
-                <div>
-                  <h2 className="text-sm font-bold text-[var(--app-fg)]">Integration Health Centre</h2>
-                  <p className="text-xs text-[var(--app-muted)]">
-                    Read-only permission posture, token health, recent sync jobs, and notification schedules. Never exposes raw tokens.
-                  </p>
-                </div>
-                <Badge variant="emerald" size="xs">READ-ONLY SCOPE VERIFIED</Badge>
-              </div>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                  <div className="text-[11px] text-[var(--app-muted)]">Gmail OAuth</div>
-                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
-                    {gmailStatus.connected ? "Connected (Read-Only)" : "Not Connected"}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                  <div className="text-[11px] text-[var(--app-muted)]">Zerodha Kite</div>
-                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
-                    {zerodhaStatus.connected ? "Connected (Daily 6 AM IST Expiry)" : zerodhaStatus.configured ? "Credentials Saved" : "Disconnected"}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                  <div className="text-[11px] text-[var(--app-muted)]">Binance Spot</div>
-                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
-                    {binanceStatus.connected ? `Connected (${binanceStatus.assetsCount} assets)` : "Disconnected"}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                  <div className="text-[11px] text-[var(--app-muted)]">Telegram Bot</div>
-                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
-                    {telegramData.is_linked ? "Linked" : "Not Linked"}
-                  </div>
-                </div>
-              </div>
-              {Array.isArray(automationStatus?.recentJobs) && automationStatus.recentJobs.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-[10px] font-mono uppercase text-[var(--app-muted)]">Recent Automation &amp; Sync Runs</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {automationStatus.recentJobs.slice(0, 6).map((j) => (
-                      <div key={j.id} className="px-3 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-[11px] flex items-center justify-between gap-2">
-                        <span className="font-mono truncate">{j.job_type}</span>
-                        <Badge variant={j.status === "COMPLETED" || j.status === "SUCCESS" ? "emerald" : "warning"} size="xs">{j.status}</Badge>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </Card>
+            <SettingsIntegrationsHeader
+              gmailConnected={gmailStatus.connected}
+              zerodhaConnected={zerodhaStatus.connected}
+              zerodhaConfigured={zerodhaStatus.configured}
+              binanceConnected={binanceStatus.connected}
+              binanceAssetsCount={binanceStatus.assetsCount}
+              telegramLinked={telegramData.is_linked}
+              recentJobs={automationStatus?.recentJobs}
+              notifPrefs={notifPrefs}
+              savingNotifPrefs={savingNotifPrefs}
+              onChangeNotifPrefs={setNotifPrefs}
+              onSaveNotifPrefs={saveNotificationPrefs}
+            />
 
-            {/* IN-APP NOTIFICATION PREFERENCES */}
-            <Card className="p-5 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--app-border-subtle)]">
-                <div>
-                  <h2 className="text-sm font-bold text-[var(--app-fg)]">Alert &amp; Reminder Preferences</h2>
-                  <p className="text-xs text-[var(--app-muted)]">Configure lead days and thresholds for CC due, EMI, FD maturity, insurance renewal, and vault expiry alerts.</p>
-                </div>
-                <Button type="button" variant="primary" size="xs" loading={savingNotifPrefs} onClick={() => void saveNotificationPrefs()}>
-                  Save Alert Rules
-                </Button>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[var(--app-muted)] block">CC Due Lead (Days)</span>
-                  <input type="number" min={1} max={30} value={notifPrefs.cc_due_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, cc_due_days_before: Number(e.target.value) || 5 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[var(--app-muted)] block">CC Util Alert (%)</span>
-                  <input type="number" min={5} max={100} value={notifPrefs.cc_utilization_threshold_pct} onChange={(e) => setNotifPrefs((p) => ({ ...p, cc_utilization_threshold_pct: Number(e.target.value) || 30 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[var(--app-muted)] block">EMI Lead (Days)</span>
-                  <input type="number" min={1} max={30} value={notifPrefs.emi_due_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, emi_due_days_before: Number(e.target.value) || 3 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[var(--app-muted)] block">FD Maturity (Days)</span>
-                  <input type="number" min={1} max={90} value={notifPrefs.fd_maturity_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, fd_maturity_days_before: Number(e.target.value) || 14 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[var(--app-muted)] block">Insurance/Doc (Days)</span>
-                  <input type="number" min={1} max={90} value={notifPrefs.insurance_renewal_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, insurance_renewal_days_before: Number(e.target.value) || 30 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
-                </label>
-              </div>
-              <div className="flex flex-wrap gap-4 text-xs pt-1">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={notifPrefs.in_app_enabled} onChange={(e) => setNotifPrefs((p) => ({ ...p, in_app_enabled: e.target.checked }))} />
-                  <span>In-App Bell Alerts</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={notifPrefs.missed_payment_alerts} onChange={(e) => setNotifPrefs((p) => ({ ...p, missed_payment_alerts: e.target.checked }))} />
-                  <span>Missed Payment &amp; Overdue Alerts</span>
-                </label>
-              </div>
-            </Card>
-
-            {/* MODEL CONTEXT PROTOCOL (MCP) CARD */}
             <McpIntegrationCard userId={userId} />
 
-            {/* SMART EMAIL ALERTS & DIGEST (RESEND) */}
             <EmailAlertsCard />
 
-            {/* TELEGRAM BOT CARD */}
-            <Card className="p-6 sm:p-7 space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#229ED9]/10 text-[#229ED9] border border-[#229ED9]/25 flex items-center justify-center flex-shrink-0 shadow-sm">
-                    <Send size={18} className="translate-x-[-1px] translate-y-[-1px]" />
-                  </div>
-                  <div>
-                    <h2 className="text-sm font-bold tracking-tight">Telegram Bot Integration</h2>
-                    <p className="text-xs text-[var(--app-fg-muted)]">Log expenses, check balances, and parse bank SMS alerts right from Telegram</p>
-                  </div>
-                </div>
-
-                <div>
-                  {loadingTelegram ? (
-                    <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
-                      <Loader2 size={11} className="animate-spin text-sky-700 dark:text-[#229ED9]" />
-                      <span>Checking...</span>
-                    </Badge>
-                  ) : telegramData.is_linked ? (
-                    <Badge variant="emerald" dot>
-                      Connected: @{telegramData.telegram_username || "Direct Chat"}
-                    </Badge>
-                  ) : (
-                    <Badge variant="neutral">Not Linked</Badge>
-                  )}
-                </div>
-              </div>
-
-              {/* Status & Connection Actions */}
-              {loadingTelegram ? (
-                <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] space-y-3 animate-pulse">
-                  <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
-                    <div className="space-y-1.5 flex-1 min-w-[200px]">
-                      <div className="h-4 w-40 rounded bg-[var(--app-border-subtle)]" />
-                      <div className="h-3 w-56 rounded bg-[var(--app-border-subtle)]" />
-                    </div>
-                    <div className="h-8 w-24 rounded-lg bg-[var(--app-border-subtle)]" />
-                  </div>
-                </div>
-              ) : telegramData.is_linked ? (
-                <div className="p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 space-y-4">
-                  <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
-                    <div className="space-y-1">
-                      <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                        <CheckCircle2 size={14} />
-                        <span>Telegram Chat Active</span>
-                      </div>
-                      <p className="text-[var(--app-fg-muted)] text-[11px]">
-                        Chat ID: <span className="font-mono text-xs">{telegramData.telegram_chat_id}</span>
-                        {telegramData.telegram_username && (
-                          <span> • Username: <span className="font-mono">@{telegramData.telegram_username}</span></span>
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={`tg://resolve?domain=${telegramData.bot_username}`}
-                        className="min-h-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] text-white text-xs font-medium transition-all shadow-sm"
-                      >
-                        <Send size={12} />
-                        <span>Open in App</span>
-                      </a>
-
-                      <a
-                        href={`https://telegram.me/${telegramData.bot_username}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="min-h-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#229ED9]/30 hover:bg-[#229ED9]/10 text-xs font-medium transition-all shadow-sm"
-                      >
-                        <span>Browser</span>
-                        <ExternalLink size={11} className="text-[var(--app-fg-muted)]" />
-                      </a>
-
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10"
-                        loading={refreshingTelegram}
-                        onClick={handleUnlinkTelegram}
-                      >
-                        Disconnect
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] space-y-4">
-                  <div className="text-xs space-y-1">
-                    <h3 className="font-semibold">Connect Your Telegram Account</h3>
-                    <p className="text-[var(--app-fg-muted)]">
-                      Link your Telegram chat to automatically record expenses from text messages and forwarded bank debit alerts.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                    {/* Option 1: 1-Click Deep Link */}
-                    <div className="p-3.5 rounded-lg border border-[#229ED9]/20 bg-[#229ED9]/5 space-y-2.5 flex flex-col justify-between">
-                      <div>
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-[#229ED9]">Quick Connect</span>
-                      </div>
-
-                      <div className="space-y-2 pt-1">
-                        {/* Direct App Link (bypasses browser and DNS) */}
-                        <a
-                          href={
-                            telegramData.link_token
-                              ? `tg://resolve?domain=${telegramData.bot_username}&start=${encodeURIComponent(telegramData.link_token)}`
-                              : user?.id
-                              ? `tg://resolve?domain=${telegramData.bot_username}&start=${encodeURIComponent(user.id)}`
-                              : `tg://resolve?domain=${telegramData.bot_username}`
-                          }
-                          className="min-h-10 inline-flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] text-white text-xs font-semibold transition-all shadow-sm"
-                        >
-                          <Send size={13} />
-                          <span>Open in Telegram App</span>
-                        </a>
-
-                        {/* Browser fallback via telegram.me */}
-                        <a
-                          href={
-                            telegramData.link_token
-                              ? `https://telegram.me/${telegramData.bot_username}?start=${encodeURIComponent(telegramData.link_token)}`
-                              : user?.id
-                              ? `https://telegram.me/${telegramData.bot_username}?start=${encodeURIComponent(user.id)}`
-                              : `https://telegram.me/${telegramData.bot_username}`
-                          }
-                          target="_blank"
-                          rel="noreferrer"
-                          className="min-h-10 inline-flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg border border-[#229ED9]/30 hover:bg-[#229ED9]/10 text-xs font-medium transition-all"
-                        >
-                          <span>Open in Browser (telegram.me)</span>
-                          <ExternalLink size={11} className="text-[var(--app-fg-muted)]" />
-                        </a>
-                      </div>
-                    </div>
-
-                    {/* Option 2: Copy Command */}
-                    <div className="p-3.5 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5 flex flex-col justify-between">
-                      <div>
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--app-fg-muted)]">Link Token</span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-[var(--app-bg)] border border-[var(--app-border-subtle)] min-w-0">
-                        <code className="text-xs font-mono text-emerald-400 select-all font-semibold break-all min-w-0 flex-1">
-                          /link {telegramData.link_token || (user?.id ? user.id : "AX-CONNECT")}
-                        </code>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            icon={copiedLinkToken ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                            onClick={async () => {
-                              const codeToCopy = telegramData.link_token
-                                ? `/link ${telegramData.link_token}`
-                                : user?.id
-                                ? `/link ${user.id}`
-                                : "/start";
-                              try {
-                                await navigator.clipboard.writeText(codeToCopy);
-                                setCopiedLinkToken(true);
-                                setTimeout(() => setCopiedLinkToken(false), 2000);
-                                showToast(
-                                  "Copied to Clipboard",
-                                  `Code "${codeToCopy}" copied. Send it to @${telegramData.bot_username || "Artha_X_bot"}.`,
-                                  "success"
-                                );
-                              } catch {
-                                showToast(
-                                  "Copy Failed",
-                                  "Could not write to clipboard. Copy the command manually.",
-                                  "error"
-                                );
-                              }
-                            }}
-                          >
-                            {copiedLinkToken ? "Copied" : "Copy"}
-                          </Button>
-
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            icon={<RefreshCw size={11} className={refreshingTelegram ? "animate-spin text-cyan-400" : ""} />}
-                            disabled={refreshingTelegram}
-                            onClick={handleRegenerateToken}
-                            title="Generate fresh link code"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </Card>
+            <SettingsTelegramCard
+              telegramData={telegramData}
+              loadingTelegram={loadingTelegram}
+              refreshingTelegram={refreshingTelegram}
+              onRegenerateToken={handleRegenerateToken}
+              onUnlinkTelegram={handleUnlinkTelegram}
+              onNotify={showToast}
+            />
 
             {/* GMAIL BANK STATEMENT INTEGRATION CARD */}
             <Card className="p-6 sm:p-7 space-y-6">
@@ -3898,9 +3720,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center gap-1.5 flex-wrap min-w-0">
                       <span>Redirect URL for Kite Developer Portal:</span>
                       <code className="bg-[var(--app-bg)] px-1.5 py-0.5 rounded border font-mono text-[11px] break-all max-w-full">
-                        {typeof window !== "undefined"
-                          ? `${window.location.origin}/api/v1/integrations/zerodha/callback`
-                          : "https://arthax.vercel.app/api/v1/integrations/zerodha/callback"}
+                        {`${clientOrigin}/api/v1/integrations/zerodha/callback`}
                       </code>
                     </div>
 
@@ -4090,7 +3910,18 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           </div>
         )}
 
-        {/* TAB 4: DANGER ZONE (MASTER DATA WIPE) */}
+        {/* TAB 4: SECURITY CENTRE */}
+        {activeTab === "security" && (
+          <SettingsSecurityCentreTab
+            onNotify={showToast}
+            onSignedOutAll={async () => {
+              if (signOut) await signOut();
+              router.push("/login");
+            }}
+          />
+        )}
+
+        {/* TAB 5: DANGER ZONE (MASTER DATA WIPE) */}
         {activeTab === "danger" && (
           <SettingsDangerTab
             loadingCounts={loadingCounts}
@@ -4179,6 +4010,26 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         noticeMessage={passwordModalState.noticeMessage}
         isSubmitting={decryptingModal}
         onDecrypt={handleDecryptModalSubmit}
+      />
+
+      <StepUpReauthModal
+        isOpen={stepUpPendingAction !== null}
+        onClose={() => setStepUpPendingAction(null)}
+        userEmail={user?.email}
+        actionLabel={
+          stepUpPendingAction === "delete_account"
+            ? "permanently delete your ArthaX account"
+            : "permanently wipe all workspace data"
+        }
+        onVerified={async () => {
+          const action = stepUpPendingAction;
+          setStepUpPendingAction(null);
+          if (action === "wipe") {
+            await handleMasterWipe();
+          } else if (action === "delete_account") {
+            await handleDeleteAccount();
+          }
+        }}
       />
 
     </div>

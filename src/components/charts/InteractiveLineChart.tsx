@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useRef, useId } from "react";
+import { useState, useMemo, useRef, useId, memo } from "react";
 import {
   TrendingUp,
   TrendingDown,
@@ -34,7 +34,7 @@ export interface InteractiveLineChartProps {
   type?: "expense" | "income" | "networth";
 }
 
-export default function InteractiveLineChart({
+function InteractiveLineChart({
   data,
   color = "#10b981",
   gradientId,
@@ -54,6 +54,8 @@ export default function InteractiveLineChart({
   const resolvedGradientId = gradientId || `interactiveChartGradient-${autoGradId}`;
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const pointRefs = useRef<Array<SVGGElement | null>>([]);
+  const chartTitleId = useId();
 
   // SVG coordinate boundaries (600 x 210)
   const svgWidth = 600;
@@ -192,6 +194,39 @@ export default function InteractiveLineChart({
   const activePoint =
     hoveredIdx !== null && points[hoveredIdx] ? points[hoveredIdx] : null;
 
+  const focusPointAtIndex = (nextIdx: number) => {
+    if (points.length === 0) return;
+    const clamped = Math.max(0, Math.min(points.length - 1, nextIdx));
+    setHoveredIdx(clamped);
+    pointRefs.current[clamped]?.focus();
+  };
+
+  const handlePointKeyDown = (idx: number, e: React.KeyboardEvent) => {
+    if (points.length === 0) return;
+    switch (e.key) {
+      case "ArrowRight":
+        e.preventDefault();
+        focusPointAtIndex(idx + 1 < points.length ? idx + 1 : 0);
+        break;
+      case "ArrowLeft":
+        e.preventDefault();
+        focusPointAtIndex(idx - 1 >= 0 ? idx - 1 : points.length - 1);
+        break;
+      case "Home":
+        e.preventDefault();
+        focusPointAtIndex(0);
+        break;
+      case "End":
+        e.preventDefault();
+        focusPointAtIndex(points.length - 1);
+        break;
+      case "Escape":
+        e.preventDefault();
+        setHoveredIdx(null);
+        break;
+    }
+  };
+
   // Month-over-Month Delta
   const momGrowth = useMemo(() => {
     if (!activePoint || activePoint.index === 0) return null;
@@ -327,6 +362,13 @@ export default function InteractiveLineChart({
         ) : (
           <svg
             ref={svgRef}
+            role="img"
+            aria-label={
+              title
+                ? `${title}${subtitle ? ` — ${subtitle}` : ""} (${data.length} data points)`
+                : `Interactive ${type} chart (${data.length} data points)`
+            }
+            aria-labelledby={chartTitleId}
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             className="w-full h-48 sm:h-52 overflow-visible cursor-crosshair touch-none"
             onMouseMove={(e) => handlePointerMove(e.clientX)}
@@ -336,6 +378,9 @@ export default function InteractiveLineChart({
             }}
             onTouchEnd={() => setHoveredIdx(null)}
           >
+            <title id={chartTitleId}>
+              {title ? `${title}${subtitle ? ` (${subtitle})` : ""}` : `Interactive ${type} chart`}
+            </title>
             <defs>
               {/* Bar gradient with vibrant top cap */}
               <linearGradient id={`barGradient-${resolvedGradientId}`} x1="0" y1="0" x2="0" y2="1">
@@ -420,7 +465,19 @@ export default function InteractiveLineChart({
                   const isZero = col.value === 0;
 
                   return (
-                    <g key={idx} className="transition-all duration-150">
+                    <g
+                      key={idx}
+                      ref={(el) => {
+                        pointRefs.current[idx] = el;
+                      }}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`${col.fullLabel || col.label}: ${formatter(col.value)}${isPeak ? " (Peak)" : ""}`}
+                      onFocus={() => setHoveredIdx(idx)}
+                      onBlur={() => setHoveredIdx((prev) => (prev === idx ? null : prev))}
+                      onKeyDown={(e) => handlePointKeyDown(idx, e)}
+                      className="transition-all duration-150 outline-none focus-visible:opacity-100"
+                    >
                       {/* Subtle background slot track */}
                       <rect
                         x={col.barX}
@@ -532,6 +589,10 @@ export default function InteractiveLineChart({
             )}
           </svg>
         )}
+
+        <div className="sr-only" aria-live="polite">
+          {activePoint ? `${activePoint.fullLabel || activePoint.label}: ${formatter(activePoint.value)}` : ""}
+        </div>
 
         {/* Dynamic Glassmorphic Floating HUD Tooltip */}
         {activePoint && (
@@ -649,3 +710,5 @@ export default function InteractiveLineChart({
     </div>
   );
 }
+
+export default memo(InteractiveLineChart);
