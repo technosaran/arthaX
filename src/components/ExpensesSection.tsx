@@ -4,7 +4,6 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "
 import dynamic from "next/dynamic";
 import { addMoney, formatINRFlex as formatINR } from "@/utils/money";
 import {
-  Plus,
   Trash2,
   X,
   TrendingDown,
@@ -16,7 +15,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Flame,
-  Search,
   AlertCircle,
   Sparkles,
   AlertTriangle,
@@ -169,7 +167,6 @@ export default function ExpensesSection() {
   const [category, setCategory] = useState("Food & Dining");
   const [expenseDate, setExpenseDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [accountId, setAccountId] = useState<string>("");
-  const [deductFromAccount, setDeductFromAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [rememberRule, setRememberRule] = useState(false);
@@ -615,27 +612,6 @@ export default function ExpensesSection() {
     }
   }, [user]);
 
-  const openAddModal = useCallback(() => {
-    setEditingExpense(null);
-    setTitle("");
-    setAmount("");
-    setCategory("Food & Dining");
-    setExpenseDate(getLocalDateString(new Date(), "Asia/Kolkata"));
-    setAccountId("");
-    setDeductFromAccount(true);
-    setNotes("");
-    setTagsInput("");
-    setPreservedSystemTags([]);
-    setIsSplitMode(false);
-    setSplitItems([]);
-    setRefundAmountInput("");
-    setRefundIncomeId("");
-    setExcludeFromCashflow(false);
-    setRememberRule(false);
-    setRulePattern("");
-    void loadRecentRefundIncomes();
-    setIsModalOpen(true);
-  }, [loadRecentRefundIncomes]);
 
   const openEditModal = useCallback((item: ExpenseItem) => {
     const sem = parseExpenseSemantics(item);
@@ -651,7 +627,6 @@ export default function ExpensesSection() {
     setCategory(item.category);
     setExpenseDate(item.expense_date);
     setAccountId(item.account_id || "");
-    setDeductFromAccount(false);
     setNotes(item.notes || "");
     setTagsInput(userEditableTags.join(", "));
     setPreservedSystemTags(internalKeep);
@@ -690,7 +665,7 @@ export default function ExpensesSection() {
 
   const handleSubmitExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || submitting) return;
+    if (!user || submitting || !editingExpense) return;
     const parsedAmount = parseFloat(amount);
     if (!title.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Expense Input", "Please enter a valid expense title and an amount greater than ₹0.", "warning");
@@ -738,113 +713,69 @@ export default function ExpensesSection() {
     try {
       const parsedTags = Array.from(new Set([...preservedSystemTags, ...parseTagsInput(tagsInput)]));
       const primaryCategory = isSplitMode && resolvedSplits[0] ? resolvedSplits[0].category : category;
-      if (editingExpense) {
-        const res = await fetch("/api/v1/transactions", {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": `exp-upd-${editingExpense.id}-${Date.now()}`,
-          },
-          body: JSON.stringify({
-            id: editingExpense.id,
-            type: "expense",
-            title: title.trim(),
-            amount: parsedAmount,
-            category: primaryCategory,
-            account_id: accountId || null,
-            date: expenseDate,
-            notes: notes.trim() || null,
-            tags: parsedTags,
-            exclude_from_cashflow: excludeFromCashflow,
-            refund_amount: parsedRefund,
-            refund_income_id: refundIncomeId || null,
-            splits: isSplitMode ? resolvedSplits : [],
-          }),
-        });
-        const json = await readJsonSafe(res);
+      const res = await fetch("/api/v1/transactions", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `exp-upd-${editingExpense.id}-${Date.now()}`,
+        },
+        body: JSON.stringify({
+          id: editingExpense.id,
+          type: "expense",
+          title: title.trim(),
+          amount: parsedAmount,
+          category: primaryCategory,
+          account_id: accountId || null,
+          date: expenseDate,
+          notes: notes.trim() || null,
+          tags: parsedTags,
+          exclude_from_cashflow: excludeFromCashflow,
+          refund_amount: parsedRefund,
+          refund_income_id: refundIncomeId || null,
+          splits: isSplitMode ? resolvedSplits : [],
+        }),
+      });
+      const json = await readJsonSafe(res);
 
-        if (!res.ok || !json?.success) {
-          showToast("Expense Update Failed", extractApiErrorMessage(json, "Failed to update record."), "error");
-        } else {
-          let ruleSaved = false;
-          let ruleFailed = false;
-          if (rememberRule && rulePattern.trim().length >= 2) {
-            try {
-              const ruleRes = await fetch("/api/v1/transactions/rules", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  match_field: ruleField,
-                  match_pattern: rulePattern.trim(),
-                  assigned_category: primaryCategory,
-                  assigned_type: "EXPENSE",
-                }),
-              });
-              ruleSaved = ruleRes.ok;
-              if (!ruleRes.ok) ruleFailed = true;
-            } catch {
-              ruleFailed = true;
-            }
-          }
-          showToast(
-            ruleSaved ? "Expense Updated & Rule Saved" : ruleFailed ? "Expense Updated (Rule Not Saved)" : "Expense Updated",
-            ruleSaved
-              ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${primaryCategory}.`
-              : ruleFailed
-              ? `${title.trim()} was updated, but saving the auto-categorization rule failed.`
-              : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,
-            ruleFailed ? "warning" : "success"
-          );
-          setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
-          await fetchExpenses(true);
-          await fetchAccounts(true);
-        }
+      if (!res.ok || !json?.success) {
+        showToast("Expense Update Failed", extractApiErrorMessage(json, "Failed to update record."), "error");
       } else {
-        const targetAccountId = (accountId && deductFromAccount) ? accountId : null;
-        const res = await fetch("/api/v1/transactions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": `exp-new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          },
-          body: JSON.stringify({
-            type: "expense",
-            title: title.trim(),
-            amount: parsedAmount,
-            category: primaryCategory,
-            account_id: targetAccountId,
-            date: expenseDate,
-            notes: notes.trim() || null,
-            tags: parsedTags,
-            exclude_from_cashflow: excludeFromCashflow,
-            refund_amount: parsedRefund,
-            refund_income_id: refundIncomeId || null,
-            splits: isSplitMode ? resolvedSplits : [],
-          }),
-        });
-        const json = await readJsonSafe(res);
-
-        if (!res.ok || !json?.success) {
-          showToast("Expense Record Failed", extractApiErrorMessage(json, "Failed to log expense."), "error");
-        } else {
-          if (category === "Family & Child Care" || parsedTags.includes("family") || parsedTags.includes("family_support")) {
-            showToast(
-              "Family Transfer Logged",
-              `Recorded ${title.trim()} (${formatINR(parsedAmount)}) and synced with Family & Ledger.`,
-              "success"
-            );
-          } else {
-            showToast("Expense Recorded", `${title.trim()} (${formatINR(parsedAmount)}) recorded successfully.`, "success");
+        let ruleSaved = false;
+        let ruleFailed = false;
+        if (rememberRule && rulePattern.trim().length >= 2) {
+          try {
+            const ruleRes = await fetch("/api/v1/transactions/rules", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                match_field: ruleField,
+                match_pattern: rulePattern.trim(),
+                assigned_category: primaryCategory,
+                assigned_type: "EXPENSE",
+              }),
+            });
+            ruleSaved = ruleRes.ok;
+            if (!ruleRes.ok) ruleFailed = true;
+          } catch {
+            ruleFailed = true;
           }
-          setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
-          await fetchExpenses(true);
-          await fetchAccounts(true);
         }
+        showToast(
+          ruleSaved ? "Expense Updated & Rule Saved" : ruleFailed ? "Expense Updated (Rule Not Saved)" : "Expense Updated",
+          ruleSaved
+            ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${primaryCategory}.`
+            : ruleFailed
+            ? `${title.trim()} was updated, but saving the auto-categorization rule failed.`
+            : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,
+          ruleFailed ? "warning" : "success"
+        );
+        setIsModalOpen(false);
+        await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
+        await fetchExpenses(true);
+        await fetchAccounts(true);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to record expense.";
+      const msg = err instanceof Error ? err.message : "Failed to update expense.";
       showToast("Expense Operation Failed", msg, "error");
     } finally {
       setSubmitting(false);
@@ -1217,14 +1148,6 @@ export default function ExpensesSection() {
               Rules
             </Button>
 
-            <Button
-              size="sm"
-              variant="danger"
-              icon={<Plus size={15} />}
-              onClick={openAddModal}
-            >
-              Add Expense
-            </Button>
           </div>
         }
       />
@@ -1446,27 +1369,6 @@ export default function ExpensesSection() {
         className="p-3 sm:p-4 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] mb-4 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-xs"
       >
         <div className="flex items-center gap-2 w-full sm:w-auto flex-1 max-w-md">
-          <div className="relative w-full">
-            <Search size={14} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
-            <input
-              type="text"
-              aria-label="Search expenses by title or notes"
-              placeholder="Search expenses by title or notes..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                aria-label="Clear expense search"
-                onClick={() => setSearchTerm("")}
-                className="absolute right-2.5 top-2.5 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap justify-end">
@@ -1528,16 +1430,7 @@ export default function ExpensesSection() {
               >
                 Clear Filters
               </Button>
-            ) : (
-              <Button
-                variant="danger"
-                size="sm"
-                icon={<Plus size={14} />}
-                onClick={openAddModal}
-              >
-                Add Expense
-              </Button>
-            )
+            ) : null
           }
         />
       ) : (
@@ -1598,11 +1491,11 @@ export default function ExpensesSection() {
         </div>
       )}
 
-      {/* POPUP MODAL: Add / Edit Expense */}
+      {/* POPUP MODAL: Edit Expense */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => !submitting && setIsModalOpen(false)}
-        title={editingExpense ? "Edit Expense" : "Record Expense"}
+        title="Edit Expense"
         size="md"
       >
         <form onSubmit={handleSubmitExpense} className="space-y-2.5">
@@ -1664,20 +1557,7 @@ export default function ExpensesSection() {
               required
             />
 
-            {!editingExpense && accountId ? (
-              <label className="flex items-center gap-2 py-2 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)] min-w-0">
-                <input
-                  type="checkbox"
-                  checked={deductFromAccount}
-                  onChange={(e) => setDeductFromAccount(e.target.checked)}
-                  className="rounded accent-emerald-500 cursor-pointer shrink-0"
-                />
-                <BankLogo name={accounts.find((a) => a.id === accountId)?.name || ""} size={15} />
-                <span className="truncate">Deduct from {accounts.find((a) => a.id === accountId)?.name} balance</span>
-              </label>
-            ) : (
-              <div />
-            )}
+            <div />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1925,7 +1805,7 @@ export default function ExpensesSection() {
               size="sm"
               loading={submitting}
             >
-              {editingExpense ? "Update Expense" : "Save Expense"}
+              Update Expense
             </Button>
           </div>
         </form>

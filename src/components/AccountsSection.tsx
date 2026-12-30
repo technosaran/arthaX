@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import dynamic from "next/dynamic";
 import {
   addMoney,
   formatINRClean,
@@ -10,7 +9,6 @@ import {
 } from "@/utils/money";
 import {
   Clock,
-  Plus,
   Loader2,
   PieChart as PieChartIcon,
   ArrowRightLeft,
@@ -32,13 +30,12 @@ import {
   isZerodhaAccount,
   getProtectedAccountReason,
 } from "@/utils/accountGuards";
-import { formatLastUpdatedStamp, getLocalDateString } from "@/utils/monthUtils";
+import { formatLastUpdatedStamp } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import AppleWalletCard from "@/components/AppleWalletCard";
 import BankLogo from "@/components/BankLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 
-const AccountAdjustModal = dynamic(() => import("@/components/AccountAdjustModal"));
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, getLocalCacheMeta, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -46,7 +43,6 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
-import { Select } from "@/components/ui/Select";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -118,9 +114,7 @@ export default function AccountsSection() {
   const [accounts, setAccounts] = useState<Account[]>(initialAccounts);
   const [loading, setLoading] = useState<boolean>(initialAccounts.length === 0);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(initialAccountsMeta?.timestamp ?? null);
-  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Linked transfer state (used for account deletion impact check)
   const [activityHistory, setActivityHistory] = useState<AccountActivity[]>(initialHistory);
@@ -159,27 +153,6 @@ export default function AccountsSection() {
     activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
-  // Account Adjustment & Deposit Modal state
-  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
-  const [adjustAccount, setAdjustAccount] = useState<Account | null>(null);
-  const [adjustInitialMode, setAdjustInitialMode] = useState<"deposit" | "withdraw" | "adjust">("deposit");
-
-  // Form states for new accounts
-  const [name, setName] = useState("");
-  const [type, setType] = useState("Savings Account");
-  const [classification, setClassification] = useState<"asset" | "liability">("asset");
-  const [balance, setBalance] = useState("");
-  const [lastFour, setLastFour] = useState("");
-  const [creditLimitInput, setCreditLimitInput] = useState("");
-  const [billingCycleDayInput, setBillingCycleDayInput] = useState("");
-  const [paymentDueDayInput, setPaymentDueDayInput] = useState("");
-  const [rewardPointsInput, setRewardPointsInput] = useState("");
-  const [aprPctInput, setAprPctInput] = useState("42");
-  const [annualFeeInput, setAnnualFeeInput] = useState("");
-  const [rewardPointValueInput, setRewardPointValueInput] = useState("0.25");
-  const [utilAlertInput, setUtilAlertInput] = useState("30");
-  const [nomineeNameInput, setNomineeNameInput] = useState("");
-
   // Edit Card / Credit Cycle Details Modal
   const [editingCardAccount, setEditingCardAccount] = useState<Account | null>(null);
   const [editCardName, setEditCardName] = useState("");
@@ -217,28 +190,9 @@ export default function AccountsSection() {
     }>;
   } | null>(null);
 
-  // Internal Transfer State
-  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
-  const [transferFromId, setTransferFromId] = useState("");
-  const [transferToId, setTransferToId] = useState("");
-  const [transferAmount, setTransferAmount] = useState("");
-  const [transferDate, setTransferDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
-  const [transferNotes, setTransferNotes] = useState("");
-  const [transferSubmitting, setTransferSubmitting] = useState(false);
-
   const [deletingTransferId, setDeletingTransferId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"accounts" | "transfers">("accounts");
   const [showAllTransfers, setShowAllTransfers] = useState(false);
-
-  const handleOpenTransferModal = useCallback(() => {
-    if (accounts.length < 2) {
-      showToast("Need 2 Accounts", "Please create at least 2 accounts to transfer funds.", "info");
-      return;
-    }
-    setTransferFromId(accounts[0]?.id || "");
-    setTransferToId(accounts[1]?.id || "");
-    setIsTransferModalOpen(true);
-  }, [accounts, showToast]);
 
   // Removed redundant per-render Intl.NumberFormat closure (shared via @/utils/money)
 
@@ -494,117 +448,6 @@ export default function AccountsSection() {
     };
   }, [fetchAccounts]);
 
-  const handleAddAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || submitting) return;
-
-    if (!name.trim()) {
-      showToast("Account Name Required", "Please enter a descriptive name for your bank or account.", "warning");
-      return;
-    }
-
-    const parsedInitialBalance = parseFloat(balance);
-    if (!balance || !Number.isFinite(parsedInitialBalance) || parsedInitialBalance < 0) {
-      showToast("Initial Balance Required", "Please enter a valid non-negative starting balance.", "warning");
-      return;
-    }
-
-    const parseOptionalInt = (raw: string, min: number, max: number): number | null => {
-      const clean = raw.trim();
-      if (!clean) return null;
-      const n = parseInt(clean, 10);
-      if (!Number.isFinite(n) || n < min || n > max) return null;
-      return n;
-    };
-
-    const parsedLimit = creditLimitInput.trim() ? parseFloat(creditLimitInput) : null;
-    if (creditLimitInput.trim() && (parsedLimit === null || !Number.isFinite(parsedLimit) || parsedLimit < 0)) {
-      showToast("Invalid Credit Limit", "Please enter a non-negative credit limit.", "warning");
-      return;
-    }
-
-    const parsedCycleDay = parseOptionalInt(billingCycleDayInput, 1, 31);
-    if (billingCycleDayInput.trim() && parsedCycleDay === null) {
-      showToast("Invalid Statement Day", "Billing cycle day must be between 1 and 31.", "warning");
-      return;
-    }
-
-    const parsedDueDay = parseOptionalInt(paymentDueDayInput, 1, 31);
-    if (paymentDueDayInput.trim() && parsedDueDay === null) {
-      showToast("Invalid Due Day", "Payment due day must be between 1 and 31.", "warning");
-      return;
-    }
-
-    const parsedPoints = parseOptionalInt(rewardPointsInput, 0, 100_000_000);
-    if (rewardPointsInput.trim() && parsedPoints === null) {
-      showToast("Invalid Reward Points", "Reward points must be a whole number of 0 or more.", "warning");
-      return;
-    }
-
-    setSubmitting(true);
-    setErrorMsg(null);
-
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch("/api/v1/accounts", {
-        method: "POST",
-        headers: {
-          ...headers,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          name: name.trim(),
-          type,
-          classification,
-          balance: parsedInitialBalance,
-          last_four: lastFour.trim() ? lastFour.trim().slice(-4) : null,
-          credit_limit: parsedLimit,
-          billing_cycle_day: parsedCycleDay,
-          payment_due_day: parsedDueDay,
-          reward_points: parsedPoints,
-          apr_pct: aprPctInput.trim() ? Number(aprPctInput) : null,
-          annual_fee: annualFeeInput.trim() ? Number(annualFeeInput) : null,
-          reward_point_value_inr: rewardPointValueInput.trim() ? Number(rewardPointValueInput) : null,
-          utilization_alert_pct: utilAlertInput.trim() ? Number(utilAlertInput) : null,
-          nominee_name: nomineeNameInput.trim() || null,
-        }),
-      });
-      const json = await readJsonSafe(res);
-
-      if (!res.ok || !json?.success) {
-        const errMsg = extractApiErrorMessage(json, "Please check your inputs.");
-        setErrorMsg("Failed to add account. Please try again.");
-        showToast("Account Link Failed", errMsg, "error");
-      } else {
-        const addedName = name.trim();
-        setName("");
-        setBalance("");
-        setLastFour("");
-        setClassification("asset");
-        setCreditLimitInput("");
-        setBillingCycleDayInput("");
-        setPaymentDueDayInput("");
-        setRewardPointsInput("");
-        setAprPctInput("42");
-        setAnnualFeeInput("");
-        setRewardPointValueInput("0.25");
-        setUtilAlertInput("30");
-        setNomineeNameInput("");
-        setIsModalOpen(false);
-        showToast("Account Linked", `"${addedName}" has been successfully added to your portfolio.`, "success");
-
-        await invalidateAllFinancialCache(user.id);
-        await fetchAccounts(true);
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to add account.";
-      setErrorMsg(msg);
-      showToast("Account Link Failed", msg, "error");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleOpenEditCard = (acc: { id: string }) => {
     const full = accounts.find((a) => a.id === acc.id);
     if (!full) return;
@@ -700,64 +543,6 @@ export default function AccountsSection() {
       showToast("Update Failed", err instanceof Error ? err.message : "Could not save card details.", "error");
     } finally {
       setSavingCardEdit(false);
-    }
-  };
-
-  const handleExecuteTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    const parsedAmount = parseFloat(transferAmount);
-    if (!transferFromId || !transferToId || isNaN(parsedAmount) || parsedAmount <= 0) {
-      showToast("Invalid Transfer", "Please select source and destination accounts and enter an amount greater than ₹0.", "warning");
-      return;
-    }
-    if (transferFromId === transferToId) {
-      showToast("Invalid Transfer", "Source and destination accounts must be distinct.", "warning");
-      return;
-    }
-
-    setTransferSubmitting(true);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch("/api/v1/transfers", {
-        method: "POST",
-        headers: {
-          ...headers,
-          "Content-Type": "application/json",
-          "Idempotency-Key": `tr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        },
-        body: JSON.stringify({
-          from_account_id: transferFromId,
-          to_account_id: transferToId,
-          amount: parsedAmount,
-          transfer_date: transferDate,
-          notes: transferNotes.trim() || null,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-
-      if (!res.ok || !json.success) {
-        showToast("Transfer Failed", json?.error?.message || "Failed to execute transfer.", "error");
-      } else {
-        const d = json.data || {};
-        showToast(
-          "Transfer Complete",
-          `Transferred ${formatINR(parsedAmount)} from ${d.from_account || "source"} to ${d.to_account || "destination"}.`,
-          "success"
-        );
-        setIsTransferModalOpen(false);
-        setTransferAmount("");
-        setTransferNotes("");
-        if (user?.id) {
-          await invalidateAllFinancialCache(user.id);
-        }
-        await fetchAccounts(true);
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "An unexpected transfer error occurred.";
-      showToast("Transfer Failed", msg, "error");
-    } finally {
-      setTransferSubmitting(false);
     }
   };
 
@@ -927,39 +712,6 @@ export default function AccountsSection() {
     }
   };
 
-  const handleOpenAdjust = (acc: Account, mode: "deposit" | "withdraw" | "adjust" = "deposit") => {
-    setAdjustAccount(acc);
-    setAdjustInitialMode(mode);
-    setAdjustModalOpen(true);
-  };
-
-  const handleAdjustSuccess = async (updatedAccount?: { id?: string; balance?: number; classification?: "asset" | "liability"; name?: string; type?: string; last_four?: string }) => {
-    if (updatedAccount?.id) {
-      setAccounts((prev) => {
-        const next = prev.map((acc) =>
-          acc.id === updatedAccount.id
-            ? {
-                ...acc,
-                ...updatedAccount,
-                balance: Number(updatedAccount.balance ?? acc.balance),
-              }
-            : acc
-        );
-        setLastUpdatedAt(Date.now());
-        if (redisKey) {
-          saveToCache(redisKey, next);
-        }
-        return next;
-      });
-    }
-    await invalidateAllFinancialCache(user?.id);
-    void fetchAccounts(true);
-  };
-
-  const handleOpenEditCash = (cashAcc: Account) => {
-    handleOpenAdjust(cashAcc, "adjust");
-  };
-
   const emailSync = useEmailStatementSync({
     scope: "accounts",
     onSynced: () => fetchAccounts(true),
@@ -1016,27 +768,6 @@ export default function AccountsSection() {
       <PageHeader
         title="Accounts & Holdings"
         description="Bank accounts, credit cards, brokerage balances, and physical cash reserves."
-        actions={
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<ArrowRightLeft size={14} className="text-sky-400" />}
-              onClick={handleOpenTransferModal}
-            >
-              Transfer Funds
-            </Button>
-
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Plus size={15} />}
-              onClick={() => setIsModalOpen(true)}
-            >
-              Add Account
-            </Button>
-          </>
-        }
       />
 
       <div className="mb-6">
@@ -1159,7 +890,7 @@ export default function AccountsSection() {
                 formatter={formatINR}
                 align="end"
                 emptyMessage="No allocation data available."
-                emptySubMessage="Update Cash in Hand or link an account to view your breakdown."
+                emptySubMessage="Accounts will appear here once they are linked automatically."
                 icon={<PieChartIcon size={24} className="opacity-50 text-[var(--app-accent)]" />}
               />
             )}
@@ -1228,17 +959,7 @@ export default function AccountsSection() {
               <EmptyState
                 icon={<Landmark size={28} />}
                 title="No accounts linked"
-                description="Add bank accounts, debit/credit cards, or your cash holding to start tracking your financial assets."
-                action={
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<Plus size={14} />}
-                    onClick={() => setIsModalOpen(true)}
-                  >
-                    Add First Account
-                  </Button>
-                }
+                description="Accounts will appear here once they are linked automatically."
               />
             ) : (
               /* Apple Wallet Grid View */
@@ -1251,9 +972,7 @@ export default function AccountsSection() {
                       isCash={isCashAccount(acc)}
                       isDemat={isDematAccount(acc)}
                       isZerodha={isZerodhaAccount(acc)}
-                      onEditCash={handleOpenEditCash}
                       onEditCard={handleOpenEditCard}
-                      onAdjust={handleOpenAdjust}
                       onDelete={handleRequestDeleteAccount}
                       isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
                       formatCurrency={formatINR}
@@ -1407,19 +1126,7 @@ export default function AccountsSection() {
               <EmptyState
                 icon={<ArrowRightLeft size={28} />}
                 title="No internal transfers yet"
-                description="Account-to-account movements (atomic dual-balance updates) will appear here when you transfer funds or reconcile statements."
-                action={
-                  accounts.length >= 2 ? (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon={<ArrowRightLeft size={14} />}
-                      onClick={handleOpenTransferModal}
-                    >
-                      Transfer Funds
-                    </Button>
-                  ) : undefined
-                }
+                description="Account-to-account movements (atomic dual-balance updates) will appear here when they are recorded or statements are reconciled."
               />
             ) : (
               <div
@@ -1447,16 +1154,6 @@ export default function AccountsSection() {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {accounts.length >= 2 && (
-                      <Button
-                        variant="subtle"
-                        size="xs"
-                        icon={<Plus size={12} />}
-                        onClick={handleOpenTransferModal}
-                      >
-                        New Transfer
-                      </Button>
-                    )}
                     {activityHistory.length > 10 && (
                       <Button
                         variant="ghost"
@@ -1546,253 +1243,6 @@ export default function AccountsSection() {
           </section>
         )}
       </div>
-
-      {/* POPUP MODAL: Add New Account */}
-      <Modal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title="Add Account"
-        size="md"
-      >
-        <form onSubmit={handleAddAccount} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Bank / Institution Name *"
-              placeholder="e.g. HDFC Bank, SBI, Zerodha"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              leftIcon={name.trim() ? <BankLogo name={name} size={16} /> : <Landmark size={13} />}
-            />
-
-            <Select
-              label="Account Type"
-              value={type}
-              onChange={(e) => {
-                const nextType = e.target.value;
-                setType(nextType);
-                if (nextType === "Credit Card") {
-                  setClassification("liability");
-                }
-              }}
-              options={[
-                { value: "Savings Account", label: "Savings Account" },
-                { value: "Checking / Current", label: "Checking / Current" },
-                { value: "Salary Account", label: "Salary Account" },
-                { value: "Trading / Demat", label: "Trading / Demat" },
-                { value: "Fixed Deposit", label: "Fixed Deposit" },
-                { value: "Mutual Funds", label: "Mutual Funds" },
-                { value: "Credit Card", label: "Credit Card" },
-              ]}
-            />
-          </div>
-
-          {/* Quick-Pick Popular Bank Chips */}
-          <div className="space-y-1.5">
-            <span className="block text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)]">
-              Quick Select Bank / Broker
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                { label: "HDFC Bank", accType: "Savings Account" },
-                { label: "SBI", accType: "Savings Account" },
-                { label: "ICICI Bank", accType: "Savings Account" },
-                { label: "Axis Bank", accType: "Savings Account" },
-                { label: "Kotak Mahindra Bank", accType: "Savings Account" },
-                { label: "Indian Bank", accType: "Savings Account" },
-                { label: "Bank of Baroda", accType: "Savings Account" },
-                { label: "PNB", accType: "Savings Account" },
-                { label: "IDFC FIRST Bank", accType: "Savings Account" },
-                { label: "Zerodha", accType: "Trading / Demat" },
-              ].map((preset) => {
-                const isActive = name.trim().toLowerCase() === preset.label.toLowerCase();
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => {
-                      setName(preset.label);
-                      setType(preset.accType);
-                      setClassification("asset");
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium transition-all cursor-pointer ${
-                      isActive
-                        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
-                        : "border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] hover:border-[var(--app-border)] hover:bg-[var(--app-card-hover)]"
-                    }`}
-                  >
-                    <BankLogo name={preset.label} size={15} />
-                    <span>{preset.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
-            <Input
-              label="Initial Balance (₹ INR) *"
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="0.00"
-              value={balance}
-              onChange={(e) => setBalance(e.target.value)}
-              required
-              leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
-            />
-
-            <Input
-              label="Last 4 Digits (Optional)"
-              placeholder="e.g. 4242"
-              maxLength={4}
-              value={lastFour}
-              onChange={(e) => setLastFour(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            />
-          </div>
-
-          <div>
-              <label className="block text-[11px] sm:text-xs font-semibold tracking-tight text-[var(--app-fg)] mb-1">
-                Classification
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setClassification("asset")}
-                  className={`py-1.5 px-2 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                    classification === "asset"
-                      ? "border-emerald-500 bg-emerald-500/10 text-emerald-400 font-bold shadow-xs"
-                      : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                  }`}
-                >
-                  Asset
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setClassification("liability")}
-                  className={`py-1.5 px-2 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                    classification === "liability"
-                      ? "border-rose-500 bg-rose-500/10 text-rose-400 font-bold shadow-xs"
-                      : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                  }`}
-                >
-                  Liability
-                </button>
-              </div>
-            </div>
-
-          {(type === "Credit Card" || classification === "liability") && (
-            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
-                Credit Card Billing Cycle &amp; Utilization (Optional)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <Input
-                  label="Credit Limit (₹ INR)"
-                  type="number"
-                  min="0"
-                  step="100"
-                  placeholder="e.g. 250000"
-                  value={creditLimitInput}
-                  onChange={(e) => setCreditLimitInput(e.target.value)}
-                />
-                <Input
-                  label="Reward Points"
-                  type="number"
-                  min="0"
-                  placeholder="e.g. 4250"
-                  value={rewardPointsInput}
-                  onChange={(e) => setRewardPointsInput(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <Input
-                  label="Statement Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  placeholder="e.g. 15"
-                  value={billingCycleDayInput}
-                  onChange={(e) => setBillingCycleDayInput(e.target.value)}
-                />
-                <Input
-                  label="Due Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  placeholder="e.g. 5"
-                  value={paymentDueDayInput}
-                  onChange={(e) => setPaymentDueDayInput(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <Input
-                  label="APR (% p.a.)"
-                  type="number"
-                  min="0"
-                  step="0.1"
-                  placeholder="42"
-                  value={aprPctInput}
-                  onChange={(e) => setAprPctInput(e.target.value)}
-                />
-                <Input
-                  label="Annual Fee (₹)"
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={annualFeeInput}
-                  onChange={(e) => setAnnualFeeInput(e.target.value)}
-                />
-                <Input
-                  label="Alert Util (%)"
-                  type="number"
-                  min="1"
-                  max="100"
-                  placeholder="30"
-                  value={utilAlertInput}
-                  onChange={(e) => setUtilAlertInput(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Reward Point Value (₹)"
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="0.25"
-              value={rewardPointValueInput}
-              onChange={(e) => setRewardPointValueInput(e.target.value)}
-            />
-            <Input
-              label="Account Nominee"
-              placeholder="Optional nominee name"
-              value={nomineeNameInput}
-              onChange={(e) => setNomineeNameInput(e.target.value)}
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={submitting}
-            >
-              Save Account
-            </Button>
-          </div>
-        </form>
-      </Modal>
 
       {/* POPUP MODAL: Edit Card & Billing Cycle Details */}
       <Modal
@@ -1963,17 +1413,6 @@ export default function AccountsSection() {
         </form>
       </Modal>
 
-      {/* POPUP MODAL: Account Adjust & Quick Deposit / Withdraw (+ / - / Calibrate) */}
-      <AccountAdjustModal
-        isOpen={adjustModalOpen}
-        onClose={() => setAdjustModalOpen(false)}
-        account={adjustAccount}
-        initialMode={adjustInitialMode}
-        accounts={accounts}
-        onSuccess={handleAdjustSuccess}
-        formatINR={formatINR}
-      />
-
       {/* POPUP MODAL: Confirm Transfer Reversal */}
       <Modal
         isOpen={Boolean(reverseConfirmTransfer)}
@@ -2010,150 +1449,6 @@ export default function AccountsSection() {
             </Button>
           </div>
         </div>
-      </Modal>
-
-      {/* POPUP MODAL: Account-to-Account Internal Transfer */}
-      <Modal
-        isOpen={isTransferModalOpen}
-        onClose={() => {
-          if (!transferSubmitting) {
-            setIsTransferModalOpen(false);
-            setTransferAmount("");
-            setTransferNotes("");
-          }
-        }}
-        title="Internal Account Transfer"
-        size="md"
-      >
-        <form onSubmit={handleExecuteTransfer} className="space-y-2.5">
-          {(() => {
-            const fromAcc = accounts.find((a) => a.id === transferFromId);
-            const toAcc = accounts.find((a) => a.id === transferToId);
-            if (!fromAcc && !toAcc) return null;
-            return (
-              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-xs">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <BankLogo name={fromAcc?.name || ""} size={18} />
-                  <span className="font-semibold truncate">{fromAcc?.name || "Source"}</span>
-                </div>
-                <ArrowRight size={14} className="text-sky-400 shrink-0" />
-                <div className="flex items-center justify-end gap-2 min-w-0 flex-1">
-                  <BankLogo name={toAcc?.name || ""} size={18} />
-                  <span className="font-semibold truncate">{toAcc?.name || "Destination"}</span>
-                </div>
-              </div>
-            );
-          })()}
-
-          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-2.5 items-end">
-            <Select
-              label="From Account"
-              value={transferFromId}
-              onChange={(e) => {
-                const nextFrom = e.target.value;
-                if (nextFrom === transferToId) {
-                  setTransferToId(transferFromId);
-                }
-                setTransferFromId(nextFrom);
-              }}
-              required
-            >
-              <option value="" disabled>Select source account</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({formatINR(a.balance)})
-                </option>
-              ))}
-            </Select>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              className="mb-0.5 self-center sm:self-end"
-              title="Swap From & To accounts"
-              aria-label="Swap From and To accounts"
-              onClick={() => {
-                setTransferFromId(transferToId);
-                setTransferToId(transferFromId);
-              }}
-            >
-              <ArrowRightLeft size={14} />
-            </Button>
-
-            <Select
-              label="To Account"
-              value={transferToId}
-              onChange={(e) => {
-                const nextTo = e.target.value;
-                if (nextTo === transferFromId) {
-                  setTransferFromId(transferToId);
-                }
-                setTransferToId(nextTo);
-              }}
-              required
-            >
-              <option value="" disabled>Select destination account</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({formatINR(a.balance)})
-                </option>
-              ))}
-            </Select>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Transfer Amount (₹ INR) *"
-              type="number"
-              step="0.01"
-              min="0.01"
-              placeholder="0.00"
-              value={transferAmount}
-              onChange={(e) => setTransferAmount(e.target.value)}
-              required
-              leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
-            />
-
-            <Input
-              label="Transfer Date"
-              type="date"
-              value={transferDate}
-              onChange={(e) => setTransferDate(e.target.value)}
-              required
-            />
-          </div>
-
-          <Input
-            label="Transfer Notes (Optional)"
-            placeholder="e.g. Monthly rent transfer, Credit card bill..."
-            value={transferNotes}
-            onChange={(e) => setTransferNotes(e.target.value)}
-          />
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setIsTransferModalOpen(false);
-                setTransferAmount("");
-                setTransferNotes("");
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={transferSubmitting}
-            >
-              Execute Transfer
-            </Button>
-          </div>
-        </form>
       </Modal>
 
       {/* POPUP MODAL: Confirm Card Deletion */}

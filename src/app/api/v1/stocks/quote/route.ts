@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { getAuthenticatedUser } from "@/utils/auth";
@@ -8,7 +9,7 @@ import {
   getIndianMarketStatus,
 } from "@/lib/backend/marketValuation";
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const requestId = extractRequestId(req);
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`stocks_quote:${clientIp}`, 120, 60);
@@ -67,3 +68,9 @@ export async function GET(req: NextRequest) {
     }
   );
 }
+
+export const GET = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

@@ -562,7 +562,7 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
   return issues;
 }
 
-export async function recordReconciliationIssueEvent(params: {
+export interface ReconciliationIssueEventInput {
   userId: string;
   issueId: string;
   eventType: "DETECTED" | "REOPENED" | "APPROVED" | "RESOLVED" | "DISMISSED" | "NOTE_ADDED";
@@ -571,14 +571,21 @@ export async function recordReconciliationIssueEvent(params: {
   actorRole?: string;
   note?: string | null;
   metadata?: Record<string, unknown>;
-}): Promise<void> {
+}
+
+export async function recordReconciliationIssueEventsBatch(
+  events: ReconciliationIssueEventInput[]
+): Promise<void> {
+  if (events.length === 0) return;
   try {
     const eventsTable = (supabaseAdmin as unknown as {
       from: (t: string) => {
-        insert: (row: Record<string, unknown>) => Promise<{ error: { code?: string; message?: string } | null }>;
+        insert: (
+          rows: Record<string, unknown> | Array<Record<string, unknown>>
+        ) => Promise<{ error: { code?: string; message?: string } | null }>;
       };
     }).from("reconciliation_issue_events");
-    const { error } = await eventsTable.insert({
+    const rows = events.map((params) => ({
       user_id: params.userId,
       issue_id: params.issueId,
       event_type: params.eventType,
@@ -587,145 +594,203 @@ export async function recordReconciliationIssueEvent(params: {
       actor_role: params.actorRole || "system",
       note: params.note ?? null,
       metadata: params.metadata ?? {},
-    });
-    if (error && !isMissingRelationError(error)) {
-      logger.warn("Failed recording reconciliation_issue_events", "ReconciliationScanner", { error: error.message });
+    }));
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+      const { error } = await eventsTable.insert(rows.slice(i, i + CHUNK_SIZE));
+      if (error && !isMissingRelationError(error)) {
+        logger.warn("Failed recording reconciliation_issue_events", "ReconciliationScanner", { error: error.message });
+      }
     }
   } catch {
     // Non-blocking audit append
   }
 }
 
+export async function recordReconciliationIssueEvent(
+  params: ReconciliationIssueEventInput
+): Promise<void> {
+  await recordReconciliationIssueEventsBatch([params]);
+}
+
 export async function syncUserReconciliationIssues(userId: string): Promise<{ detectedCount: number; autoResolvedCount: number }> {
-  const detected = await scanUserReconciliationIssues(userId);
+  const [detectedRaw, existingRes] = await Promise.all([
+    scanUserReconciliationIssues(userId),
+    supabaseAdmin
+      .from("reconciliation_issues")
+      .select("id, issue_fingerprint, status")
+      .eq("user_id", userId),
+  ]);
+
+  // Deduplicate detected issues by fingerprint so batch upsert never hits intra-batch conflicts
+  const detectedByFp = new Map<string, DetectedReconciliationIssue>();
+  for (const issue of detectedRaw) {
+    if (!detectedByFp.has(issue.issue_fingerprint)) {
+      detectedByFp.set(issue.issue_fingerprint, issue);
+    }
+  }
+  const detected = Array.from(detectedByFp.values());
   const nowIso = new Date().toISOString();
 
-  for (const issue of detected) {
-    const fullRow = {
+  const existingByFp = new Map<string, { id: string; status: string }>();
+  if (!existingRes.error && Array.isArray(existingRes.data)) {
+    for (const row of existingRes.data) {
+      if (row.issue_fingerprint) {
+        existingByFp.set(String(row.issue_fingerprint), {
+          id: String(row.id),
+          status: String(row.status || "OPEN"),
+        });
+      }
+    }
+  }
+
+  const eventsToRecord: ReconciliationIssueEventInput[] = [];
+  const newIssues = detected.filter((d) => !existingByFp.has(d.issue_fingerprint));
+  const reopenIssues = detected
+    .map((d) => ({ issue: d, existing: existingByFp.get(d.issue_fingerprint) }))
+    .filter(
+      (entry): entry is { issue: DetectedReconciliationIssue; existing: { id: string; status: string } } =>
+        Boolean(entry.existing && (entry.existing.status === "RESOLVED" || entry.existing.status === "DISMISSED"))
+    );
+
+  // 1. Batch upsert newly detected issues
+  if (newIssues.length > 0) {
+    const fullRows = newIssues.map((issue) => ({
       user_id: userId,
       ...issue,
       updated_at: nowIso,
-    };
+    }));
+
     let upsertErr: { code?: string; message?: string } | null = null;
-    let upsertedId: string | null = null;
+    let insertedRows: Array<{ id?: string; issue_fingerprint?: string }> = [];
 
     const fullRes = await supabaseAdmin
       .from("reconciliation_issues")
-      .upsert(fullRow as never, { onConflict: "user_id,issue_fingerprint", ignoreDuplicates: true })
-      .select("id")
-      .maybeSingle();
+      .upsert(fullRows as never, { onConflict: "user_id,issue_fingerprint", ignoreDuplicates: true })
+      .select("id, issue_fingerprint");
 
     if (fullRes.error && /column .* does not exist/i.test(fullRes.error.message || "")) {
-      const { confidence_score: _c, suggested_correction: _s, source_document: _d, ...legacyIssue } = issue;
+      const legacyRows = newIssues.map(({ confidence_score: _c, suggested_correction: _s, source_document: _d, ...legacy }) => ({
+        user_id: userId,
+        ...legacy,
+        updated_at: nowIso,
+      }));
       const legacyRes = await supabaseAdmin
         .from("reconciliation_issues")
-        .upsert({ user_id: userId, ...legacyIssue, updated_at: nowIso }, { onConflict: "user_id,issue_fingerprint", ignoreDuplicates: true })
-        .select("id")
-        .maybeSingle();
+        .upsert(legacyRows as never, { onConflict: "user_id,issue_fingerprint", ignoreDuplicates: true })
+        .select("id, issue_fingerprint");
       upsertErr = legacyRes.error;
-      upsertedId = (legacyRes.data as { id?: string } | null)?.id ?? null;
+      insertedRows = (legacyRes.data as Array<{ id?: string; issue_fingerprint?: string }> | null) || [];
     } else {
       upsertErr = fullRes.error;
-      upsertedId = (fullRes.data as { id?: string } | null)?.id ?? null;
+      insertedRows = (fullRes.data as Array<{ id?: string; issue_fingerprint?: string }> | null) || [];
     }
 
-    if (upsertedId) {
-      await recordReconciliationIssueEvent({
+    if (upsertErr && !isMissingRelationError(upsertErr)) {
+      logger.warn("Reconciliation issue batch upsert failed", "ReconciliationScanner", {
         userId,
-        issueId: upsertedId,
-        eventType: "DETECTED",
-        previousStatus: null,
-        newStatus: "OPEN",
-        actorRole: "system",
-        metadata: {
-          confidence_score: issue.confidence_score,
-          source_module: issue.source_module,
-        },
+        count: newIssues.length,
+        error: upsertErr.message,
       });
-    } else if (!upsertErr) {
-      // Reopen previously RESOLVED/DISMISSED issue if the discrepancy persists in current data
-      const { data: existingIssue } = await supabaseAdmin
+    } else {
+      for (const row of insertedRows) {
+        if (!row?.id) continue;
+        const matched = row.issue_fingerprint ? detectedByFp.get(String(row.issue_fingerprint)) : undefined;
+        eventsToRecord.push({
+          userId,
+          issueId: String(row.id),
+          eventType: "DETECTED",
+          previousStatus: null,
+          newStatus: "OPEN",
+          actorRole: "system",
+          metadata: matched
+            ? {
+                confidence_score: matched.confidence_score,
+                source_module: matched.source_module,
+              }
+            : {},
+        });
+      }
+    }
+  }
+
+  // 2. Batch reopen previously RESOLVED/DISMISSED issues that persist
+  if (reopenIssues.length > 0) {
+    const CHUNK = 100;
+    const reopenIds = reopenIssues.map((r) => r.existing.id);
+    for (let i = 0; i < reopenIds.length; i += CHUNK) {
+      const sliceIds = reopenIds.slice(i, i + CHUNK);
+      const sliceSet = new Set(sliceIds);
+      const { error: reopenErr } = await supabaseAdmin
         .from("reconciliation_issues")
-        .select("id, status")
+        .update({
+          status: "OPEN",
+          resolved_at: null,
+          updated_at: nowIso,
+        })
         .eq("user_id", userId)
-        .eq("issue_fingerprint", issue.issue_fingerprint)
-        .maybeSingle();
-      if (existingIssue && (existingIssue.status === "RESOLVED" || existingIssue.status === "DISMISSED")) {
-        const { error: reopenErr } = await supabaseAdmin
-          .from("reconciliation_issues")
-          .update({
-            status: "OPEN",
-            resolved_at: null,
-            updated_at: nowIso,
-          })
-          .eq("id", existingIssue.id)
-          .eq("user_id", userId);
-        if (!reopenErr) {
-          await recordReconciliationIssueEvent({
+        .in("id", sliceIds);
+
+      if (!reopenErr) {
+        for (const r of reopenIssues) {
+          if (!sliceSet.has(r.existing.id)) continue;
+          eventsToRecord.push({
             userId,
-            issueId: String(existingIssue.id),
+            issueId: r.existing.id,
             eventType: "REOPENED",
-            previousStatus: String(existingIssue.status),
+            previousStatus: r.existing.status,
             newStatus: "OPEN",
             actorRole: "system",
             note: "Discrepancy detected again on reconciliation scan.",
             metadata: {
-              confidence_score: issue.confidence_score,
-              source_module: issue.source_module,
+              confidence_score: r.issue.confidence_score,
+              source_module: r.issue.source_module,
             },
           });
         }
       }
     }
-
-    if (upsertErr && !isMissingRelationError(upsertErr)) {
-      logger.warn("Reconciliation issue upsert failed", "ReconciliationScanner", {
-        userId,
-        fingerprint: issue.issue_fingerprint,
-        error: upsertErr.message,
-      });
-    }
   }
 
+  // 3. Batch auto-resolve OPEN issues that no longer reproduce
   let autoResolvedCount = 0;
   try {
-    const { data: existingOpen } = await supabaseAdmin
-      .from("reconciliation_issues")
-      .select("id, issue_fingerprint")
-      .eq("user_id", userId)
-      .eq("status", "OPEN");
-
-    const activeFingerprints = new Set(detected.map((d) => d.issue_fingerprint));
-    const staleOpenIds = (existingOpen || [])
-      .filter((row) => row.issue_fingerprint && !activeFingerprints.has(row.issue_fingerprint))
-      .map((row) => row.id);
+    const staleOpenIds: string[] = [];
+    for (const [fp, existing] of existingByFp.entries()) {
+      if (existing.status === "OPEN" && !detectedByFp.has(fp)) {
+        staleOpenIds.push(existing.id);
+      }
+    }
 
     if (staleOpenIds.length > 0) {
-      const { error: resolveErr } = await supabaseAdmin
-        .from("reconciliation_issues")
-        .update({
-          status: "RESOLVED",
-          resolution_note: "Auto-resolved: source data now reconciles.",
-          resolved_at: nowIso,
-          updated_at: nowIso,
-        })
-        .eq("user_id", userId)
-        .in("id", staleOpenIds);
-      if (!resolveErr) {
-        autoResolvedCount = staleOpenIds.length;
-        await Promise.allSettled(
-          staleOpenIds.map((iid) =>
-            recordReconciliationIssueEvent({
+      const CHUNK = 100;
+      for (let i = 0; i < staleOpenIds.length; i += CHUNK) {
+        const sliceIds = staleOpenIds.slice(i, i + CHUNK);
+        const { error: resolveErr } = await supabaseAdmin
+          .from("reconciliation_issues")
+          .update({
+            status: "RESOLVED",
+            resolution_note: "Auto-resolved: source data now reconciles.",
+            resolved_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("user_id", userId)
+          .in("id", sliceIds);
+
+        if (!resolveErr) {
+          autoResolvedCount += sliceIds.length;
+          for (const iid of sliceIds) {
+            eventsToRecord.push({
               userId,
-              issueId: String(iid),
+              issueId: iid,
               eventType: "RESOLVED",
               previousStatus: "OPEN",
               newStatus: "RESOLVED",
               actorRole: "system",
               note: "Auto-resolved: source data now reconciles.",
-            })
-          )
-        );
+            });
+          }
+        }
       }
     }
   } catch (err) {
@@ -734,6 +799,8 @@ export async function syncUserReconciliationIssues(userId: string): Promise<{ de
       error: err instanceof Error ? err.message : String(err),
     });
   }
+
+  await recordReconciliationIssueEventsBatch(eventsToRecord);
 
   return { detectedCount: detected.length, autoResolvedCount };
 }

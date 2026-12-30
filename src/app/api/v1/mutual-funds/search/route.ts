@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
 import { getClientIp } from "@/lib/backend/requestIp";
@@ -163,7 +164,7 @@ const POPULAR_COIN_FUNDS: MutualFundSearchResult[] = [
   },
 ];
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const requestId = extractRequestId(req);
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`mf_search:${clientIp}`, 60, 60);
@@ -283,3 +284,9 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+
+export const GET = createApiRoute({
+  auth: "none",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

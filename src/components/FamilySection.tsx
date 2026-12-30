@@ -6,7 +6,6 @@ import { formatINRWhole as formatINR, roundMoney, subMoney, sumMoney } from "@/u
 import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import {
   Users,
-  UserPlus,
   Trash2,
   Pencil,
   Phone,
@@ -21,8 +20,6 @@ import {
   ChevronLeft,
   ChevronRight,
   History,
-  LayoutGrid,
-  List,
   Calendar,
   Clock,
   AlertTriangle,
@@ -35,7 +32,6 @@ import { getFromLocalCache, saveToLocalCache, invalidateCacheKeys, invalidateAll
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import {
-  doesExpenseMatchFamilyMember,
   normalizePhone10,
   parseUpiVpaList,
 } from "@/utils/familyMatcher";
@@ -44,10 +40,9 @@ import type { LinePoint } from "@/components/charts/InteractiveLineChart";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 
 const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
-import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
+import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   getCurrentMonthYear,
-  getLocalDateString,
   formatMonthDisplay,
   formatDisplayDate,
   formatChartMonthLabels,
@@ -57,7 +52,7 @@ import {
 } from "@/utils/monthUtils";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
-import { Badge, BadgeVariant } from "@/components/ui/Badge";
+import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Modal } from "@/components/ui/Modal";
@@ -67,86 +62,16 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton, CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 
-// ==========================================
-// TypeScript Interfaces
-// ==========================================
-
-export interface FamilyMember {
-  id: string;
-  user_id: string;
-  name: string;
-  relationship: string;
-  avatar_color: string;
-  monthly_allowance: number; // Target monthly support
-  current_spending: number;  // Total money sent this cycle
-  role: string;
-  email?: string | null;
-  phone?: string | null;
-  upi_vpa?: string | null;
-  aliases?: string[] | null;
-  notes?: string | null;
-  created_at?: string;
-}
-
-interface AccountItem {
-  id: string;
-  name: string;
-  type: string;
-  balance: number;
-}
-
-interface FamilyExpenseItem {
-  id: string;
-  amount: number;
-  expense_date: string;
-  title?: string | null;
-  notes?: string | null;
-  account_id?: string | null;
-  tags?: string[];
-  created_at?: string;
-}
-
-// ==========================================
-// Constants & Options
-// ==========================================
-
-const RELATIONSHIPS = [
-  "Parent",
-  "Spouse",
-  "Child",
-  "Sibling",
-  "Grandparent",
-  "In-law",
-  "Relative",
-  "Other Dependent",
-];
-
-function doesExpenseMatchMember(
-  expense: FamilyExpenseItem,
-  member: FamilyMember,
-  allMembers: FamilyMember[]
-): boolean {
-  return doesExpenseMatchFamilyMember(expense, member, allMembers);
-}
-
-function getRelationshipBadgeVariant(rel: string): { variant: BadgeVariant; label: string } {
-  const r = (rel || "").toLowerCase();
-  if (r.includes("child") || r.includes("kid") || r.includes("son") || r.includes("daughter")) {
-    return { variant: "emerald", label: rel };
-  }
-  if (r.includes("spouse") || r.includes("wife") || r.includes("husband") || r.includes("partner")) {
-    return { variant: "rose", label: rel };
-  }
-  if (r.includes("parent") || r.includes("mother") || r.includes("father") || r.includes("dad") || r.includes("mom")) {
-    return { variant: "amber", label: rel };
-  }
-  if (r.includes("sibling") || r.includes("brother") || r.includes("sister")) {
-    return { variant: "neutral", label: rel };
-  }
-  return { variant: "sky", label: rel || "Family" };
-}
-
-const AVATAR_COLORS = DISTINCT_CHART_PALETTE.slice(0, 10);
+import {
+  RELATIONSHIPS,
+  AVATAR_COLORS,
+  doesExpenseMatchMember,
+  getRelationshipBadgeVariant,
+  type FamilyMember,
+  type AccountItem,
+  type FamilyExpenseItem,
+} from "@/components/family/familyTypes";
+export type { FamilyMember } from "@/components/family/familyTypes";
 
 export default function FamilySection() {
   const { user } = useAuth();
@@ -167,7 +92,7 @@ export default function FamilySection() {
   const [chartMode, setChartMode] = useState<"spending" | "allowance">("spending");
   const [activeTab, setActiveTab] = useState<"members" | "history">("members");
   const [familyScope, setFamilyScope] = useState<"household" | "individual">("household");
-  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [viewMode] = useState<"grid" | "table">("grid");
   const [loading, setLoading] = useState<boolean>(() => members.length === 0);
   const [submitting, setSubmitting] = useState(false);
   const [reconcilingUpi, setReconcilingUpi] = useState(false);
@@ -181,17 +106,9 @@ export default function FamilySection() {
   const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; name: string } | null>(null);
   const [deleteTransferTarget, setDeleteTransferTarget] = useState<FamilyExpenseItem | null>(null);
 
-  // Add / Edit Member Modal
+  // Edit Member Modal
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
-
-  // Send Money / Log Transfer Modal
-  const [transferModalOpen, setTransferModalOpen] = useState(false);
-  const [transferMember, setTransferMember] = useState<FamilyMember | null>(null);
-  const [transferAmountInput, setTransferAmountInput] = useState("");
-  const [transferDate, setTransferDate] = useState(() => getLocalDateString());
-  const [transferAccountId, setTransferAccountId] = useState("");
-  const [transferNotes, setTransferNotes] = useState("");
 
   // Reset Spending Cycle Modal
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -367,7 +284,6 @@ export default function FamilySection() {
       setAccounts([]);
       setFamilyExpenses([]);
       setMemberModalOpen(false);
-      setTransferModalOpen(false);
       setResetModalOpen(false);
       setDeleteMemberTarget(null);
       setDeleteTransferTarget(null);
@@ -700,7 +616,7 @@ export default function FamilySection() {
   // Member Operations
   const handleSaveMember = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!user || submitting) return;
+    if (!user || submitting || !editingMember) return;
     setSubmitting(true);
 
     const formData = new FormData(e.currentTarget);
@@ -796,31 +712,7 @@ export default function FamilySection() {
           throw new Error(extractApiErrorMessage(json, "Could not save family member details."));
         }
         showToast("Member Updated", `${name} (${relationship}) has been updated successfully.`, "success");
-      } else {
-        const res = await fetchWithNetworkRetry("/api/v1/family", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "create_member",
-            name,
-            relationship,
-            role,
-            monthly_allowance,
-            avatar_color,
-            phone,
-            email,
-            notes,
-            upi_vpa,
-            aliases,
-          }),
-        });
-        const json = await readJsonSafe<{ success?: boolean }>(res);
-        if (!res.ok || !json?.success) {
-          throw new Error(extractApiErrorMessage(json, "Could not save family member details."));
-        }
-        showToast("Family Member Added", `${name} (${relationship}) has been enrolled in family tracking.`, "success");
       }
-
       const wasEditing = Boolean(editingMember);
       setMemberModalOpen(false);
       setEditingMember(null);
@@ -867,70 +759,6 @@ export default function FamilySection() {
     } catch (err) {
       console.error(err);
       showToast("Removal Failed", `Could not remove ${name}. Please try again.`, "error");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  // Log Money Sent / Transfer Operation
-  const handleLogTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !transferMember || submitting) return;
-    setSubmitting(true);
-
-    const val = parseFloat(transferAmountInput);
-    if (!Number.isFinite(val) || val <= 0) {
-      showToast("Invalid Transfer Amount", "Please enter a transfer amount greater than ₹0.", "warning");
-      setSubmitting(false);
-      return;
-    }
-
-    try {
-      const effectiveDate = transferDate || getLocalDateString();
-      const currentMonthExpSum = familyExpenses
-        .filter(
-          (e) =>
-            e.expense_date &&
-            e.expense_date.startsWith(currentMonthYear) &&
-            doesExpenseMatchMember(e, transferMember, members)
-        )
-        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-      const newSpending = effectiveDate.startsWith(currentMonthYear)
-        ? Number((currentMonthExpSum + val).toFixed(2))
-        : Number(currentMonthExpSum.toFixed(2));
-
-      const res = await fetchWithNetworkRetry("/api/v1/family", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "log_transfer",
-          member_id: transferMember.id,
-          amount: val,
-          account_id: transferAccountId || null,
-          transfer_date: effectiveDate,
-          notes: transferNotes || `Family support transfer to ${transferMember.name} (${transferMember.relationship})`,
-          new_spending: newSpending,
-        }),
-      });
-      const json = await readJsonSafe<{ success?: boolean }>(res);
-      if (!res.ok || !json?.success) {
-        throw new Error(extractApiErrorMessage(json, "Could not record money transfer to family member."));
-      }
-
-      showToast("Transfer Logged", `Recorded ${formatINR(val)} sent to ${transferMember.name} and adjusted balances.`, "success");
-
-      setTransferModalOpen(false);
-      setTransferMember(null);
-      setTransferAmountInput("");
-      setTransferNotes("");
-      setTransferAccountId("");
-
-      await invalidateAllFinancialCache(user.id);
-      await invalidateCacheKeys([membersKey]);
-      await fetchAllData();
-    } catch (err) {
-      console.error(err);
-      showToast("Transfer Failed", "Could not record money transfer to family member.", "error");
     } finally {
       setSubmitting(false);
     }
@@ -1115,17 +943,6 @@ export default function FamilySection() {
               {familyScope === "household" ? "Household Mode" : "Individual Mode"}
             </Button>
 
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<UserPlus size={14} />}
-              onClick={() => {
-                setEditingMember(null);
-                setMemberModalOpen(true);
-              }}
-            >
-              Add Member
-            </Button>
           </div>
         }
       />
@@ -1306,18 +1123,6 @@ export default function FamilySection() {
           <div className="flex items-center gap-2.5 flex-wrap self-end sm:self-auto">
             {activeTab === "members" ? (
               <>
-                {/* View Mode Toggle */}
-                <SegmentedControl
-                  ariaLabel="Family members view mode"
-                  options={[
-                    { value: "grid", label: <LayoutGrid size={13} />, ariaLabel: "Grid view", title: "Grid view" },
-                    { value: "table", label: <List size={13} />, ariaLabel: "Table view", title: "Table view" },
-                  ]}
-                  value={viewMode}
-                  onChange={(val) => setViewMode(val as "grid" | "table")}
-                  size="sm"
-                />
-
                 <Badge variant="outline" className="font-mono">
                   {members.length} Members • {isAllTime ? "All Time" : monthDisplayTitle}
                 </Badge>
@@ -1360,20 +1165,7 @@ export default function FamilySection() {
               <EmptyState
                 icon={<Users size={28} className="text-emerald-400" />}
                 title="No Family Members Tracked Yet"
-                description="Add your parents, spouse, children, or relatives to track regular financial support, allowances, and money sent to them."
-                action={
-                  <Button
-                    variant="primary"
-                    size="md"
-                    icon={<UserPlus size={15} />}
-                    onClick={() => {
-                      setEditingMember(null);
-                      setMemberModalOpen(true);
-                    }}
-                  >
-                    Add First Member
-                  </Button>
-                }
+                description="Family members synced automatically will appear here for tracking regular financial support, allowances, and money sent to them."
               />
             ) : viewMode === "grid" ? (
               /* GRID / CARDS VIEW */
@@ -1603,28 +1395,6 @@ export default function FamilySection() {
                         )}
                       </div>
 
-                      {/* Card Footer: Send Money (Full width, No Refresh Button) */}
-                      <div
-                        className="relative z-10 pt-4 mt-4 border-t flex items-center"
-                        style={{ borderColor: "var(--app-border-subtle)" }}
-                      >
-                        <Button
-                          variant="primary"
-                          size="md"
-                          className="w-full font-bold justify-center"
-                          icon={<Send size={14} />}
-                          onClick={() => {
-                            setTransferMember(member);
-                            setTransferAmountInput("");
-                            setTransferDate(getLocalDateString());
-                            setTransferNotes("");
-                            setTransferAccountId(accounts[0]?.id || "");
-                            setTransferModalOpen(true);
-                          }}
-                        >
-                          Send Money
-                        </Button>
-                      </div>
                     </div>
                   );
                 })}
@@ -1774,21 +1544,6 @@ export default function FamilySection() {
                             <td className="py-3 px-4 text-center">
                               <div className="flex items-center justify-center gap-1.5">
                                 <Button
-                                  variant="primary"
-                                  size="xs"
-                                  icon={<Send size={11} className="text-emerald-400" />}
-                                  onClick={() => {
-                                    setTransferMember(member);
-                                    setTransferAmountInput("");
-                                    setTransferDate(getLocalDateString());
-                                    setTransferNotes("");
-                                    setTransferAccountId(accounts[0]?.id || "");
-                                    setTransferModalOpen(true);
-                                  }}
-                                >
-                                  Send
-                                </Button>
-                                <Button
                                   variant="ghost"
                                   size="icon-sm"
                                   title="Edit Member"
@@ -1865,25 +1620,6 @@ export default function FamilySection() {
                 icon={<History size={24} className="text-muted-foreground" />}
                 title="No Transfer History Found"
                 description={`No family support transfers recorded for ${isAllTime ? "all time" : monthDisplayTitle}.`}
-                action={
-                  members.length > 0 ? (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon={<Send size={13} className="text-emerald-400" />}
-                      onClick={() => {
-                        setTransferMember(members[0]);
-                        setTransferAmountInput("");
-                        setTransferDate(getLocalDateString());
-                        setTransferNotes("");
-                        setTransferAccountId(accounts[0]?.id || "");
-                        setTransferModalOpen(true);
-                      }}
-                    >
-                      Send Money Now
-                    </Button>
-                  ) : undefined
-                }
               />
             ) : (
               <div
@@ -2039,13 +1775,13 @@ export default function FamilySection() {
         )}
       </div>
 
-      {/* MODAL 1: ADD / EDIT FAMILY MEMBER */}
+      {/* MODAL 1: EDIT FAMILY MEMBER */}
       <Modal
         isOpen={memberModalOpen}
         onClose={() => {
           if (!submitting) setMemberModalOpen(false);
         }}
-        title={editingMember ? "Edit Family Member" : "Add Family Member"}
+        title="Edit Family Member"
         size="md"
       >
         <form onSubmit={handleSaveMember} className="space-y-2.5">
@@ -2202,84 +1938,7 @@ export default function FamilySection() {
         </form>
       </Modal>
 
-      {/* MODAL 2: SEND MONEY / LOG TRANSFER */}
-      <Modal
-        isOpen={transferModalOpen && !!transferMember}
-        onClose={() => {
-          if (!submitting) setTransferModalOpen(false);
-        }}
-        title={`Send Money to ${transferMember?.name || ""}`}
-        size="md"
-      >
-        <form onSubmit={handleLogTransfer} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Amount Sent (₹ INR) *"
-              type="number"
-              step="1"
-              min="1"
-              placeholder="0"
-              value={transferAmountInput}
-              onChange={(e) => setTransferAmountInput(e.target.value)}
-              required
-              autoFocus
-              leftIcon={<span className="font-mono text-xs">₹</span>}
-            />
-
-            <Input
-              label="Transfer Date"
-              type="date"
-              value={transferDate}
-              onChange={(e) => setTransferDate(e.target.value)}
-              leftIcon={<Calendar size={12} />}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Select
-              label="Payment Account"
-              value={transferAccountId}
-              onChange={(e) => setTransferAccountId(e.target.value)}
-              options={[
-                { value: "", label: "Unlinked / Direct Cash" },
-                ...accounts.map((acc) => ({
-                  value: acc.id,
-                  label: `${acc.name} (${formatINR(acc.balance)})`,
-                })),
-              ]}
-            />
-
-            <Input
-              label="Purpose / Notes"
-              type="text"
-              placeholder="e.g. Maintenance, Medical, Gift"
-              value={transferNotes}
-              onChange={(e) => setTransferNotes(e.target.value)}
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setTransferModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={submitting}
-            >
-              Record Transfer
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* MODAL 3: RESET SPENDING CYCLE */}
+      {/* MODAL 2: RESET SPENDING CYCLE */}
       <Modal
         isOpen={resetModalOpen && !!resetMember}
         onClose={() => {
@@ -2317,7 +1976,7 @@ export default function FamilySection() {
         </div>
       </Modal>
 
-      {/* MODAL 4: REMOVE MEMBER CONFIRMATION */}
+      {/* MODAL 3: REMOVE MEMBER CONFIRMATION */}
       <Modal
         isOpen={!!deleteMemberTarget}
         onClose={() => {
@@ -2349,7 +2008,7 @@ export default function FamilySection() {
         </div>
       </Modal>
 
-      {/* MODAL 5: REVERSE TRANSFER CONFIRMATION */}
+      {/* MODAL 4: REVERSE TRANSFER CONFIRMATION */}
       <Modal
         isOpen={!!deleteTransferTarget}
         onClose={() => {

@@ -15,7 +15,6 @@ const PublicLandingView = dynamic(() => import("@/components/PublicLandingView")
 const Sidebar = dynamic(() => import("@/components/Sidebar"));
 const TopNav = dynamic(() => import("@/components/TopNav"));
 const MobileBottomNav = dynamic(() => import("@/components/MobileBottomNav"));
-const CommandPalette = dynamic(() => import("@/components/CommandPalette"));
 const OfflineBanner = dynamic(() => import("@/components/OfflineBanner"));
 const DashboardSection = dynamic(() => import("@/components/DashboardSection"), {
   loading: () => <TabLoadingFallback />,
@@ -50,6 +49,10 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
     title: "F&O Derivatives",
     description: "Review futures and options positions, margin usage, and realized derivative P&L.",
   },
+  forex: {
+    title: "Forex & Currency Desk",
+    description: "Track live FX rates, spot and currency derivative positions, pip P&L, and multi-currency exposure.",
+  },
   crypto: {
     title: "Crypto Portfolio",
     description: "Monitor digital asset holdings, market prices, and spot balances.",
@@ -81,10 +84,6 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
   family: {
     title: "Family Vault",
     description: "Coordinate shared family wealth, member portfolios, and emergency contacts.",
-  },
-  wealth: {
-    title: "Wealth Vault",
-    description: "Manage real estate properties, insurance adequacy, and EPF/PPF/NPS retirement plans.",
   },
   tax: {
     title: "Tax Overview",
@@ -158,6 +157,9 @@ const GoldSilverSection = dynamic(() => import("@/components/GoldSilverSection")
 const FnoSection = dynamic(() => import("@/components/FnoSection"), {
   loading: TabLoadingFallback,
 });
+const ForexSection = dynamic(() => import("@/components/ForexSection"), {
+  loading: TabLoadingFallback,
+});
 const CryptoSection = dynamic(() => import("@/components/CryptoSection"), {
   loading: TabLoadingFallback,
 });
@@ -179,9 +181,6 @@ const LoansSection = dynamic(() => import("@/components/LoansSection"), {
 const FamilySection = dynamic(() => import("@/components/FamilySection"), {
   loading: TabLoadingFallback,
 });
-const WealthVaultSection = dynamic(() => import("@/components/WealthVaultSection"), {
-  loading: TabLoadingFallback,
-});
 const LedgerSection = dynamic(() => import("@/components/LedgerSection"), {
   loading: TabLoadingFallback,
 });
@@ -200,6 +199,7 @@ const VALID_TABS = new Set([
   "mutual-funds",
   "gold-silver",
   "fno",
+  "forex",
   "crypto",
   "income",
   "expenses",
@@ -207,7 +207,6 @@ const VALID_TABS = new Set([
   "goals",
   "loans",
   "family",
-  "wealth",
   "ledger",
   "tax",
   "tax-harvesting",
@@ -230,7 +229,6 @@ export default function HomeClient({
 }: HomeClientProps) {
   const { user, loading } = useAuth();
   const { showToast } = useToast();
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [tabNavigationSeq, setTabNavigationSeq] = useState(0);
   const subscribeNoop = useCallback(() => () => {}, []);
   const sidebarReady = useSyncExternalStore(subscribeNoop, () => true, () => false);
@@ -330,12 +328,6 @@ export default function HomeClient({
         return next;
       });
     };
-    const handleGlobalShortcut = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCommandPaletteOpen((prev) => !prev);
-      }
-    };
     const handleResize = () => {
       if (window.innerWidth < 768) {
         setCollapsed(true);
@@ -344,11 +336,9 @@ export default function HomeClient({
       }
     };
     window.addEventListener("popstate", handlePopState);
-    window.addEventListener("keydown", handleGlobalShortcut);
     window.addEventListener("resize", handleResize);
     return () => {
       window.removeEventListener("popstate", handlePopState);
-      window.removeEventListener("keydown", handleGlobalShortcut);
       window.removeEventListener("resize", handleResize);
     };
   }, []);
@@ -508,7 +498,6 @@ export default function HomeClient({
           setActiveTab={handleTabChange}
           collapsed={collapsed}
           setCollapsed={updateCollapsed}
-          onOpenSearch={() => setCommandPaletteOpen(true)}
         />
         <OfflineBanner />
 
@@ -565,6 +554,13 @@ export default function HomeClient({
               </SectionErrorBoundary>
             </div>
           )}
+          {visitedTabs.forex && (
+            <div className={`h-full w-full ${activeTab === "forex" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Forex">
+                <ForexSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
           {visitedTabs.crypto && (
             <div className={`h-full w-full ${activeTab === "crypto" ? "block tab-content-enter" : "hidden"}`}>
               <SectionErrorBoundary sectionName="Crypto">
@@ -614,13 +610,6 @@ export default function HomeClient({
               </SectionErrorBoundary>
             </div>
           )}
-          {visitedTabs.wealth && (
-            <div className={`h-full w-full ${activeTab === "wealth" ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Wealth Vault">
-                <WealthVaultSection />
-              </SectionErrorBoundary>
-            </div>
-          )}
           {visitedTabs.ledger && (
             <div className={`h-full w-full ${activeTab === "ledger" ? "block tab-content-enter" : "hidden"}`}>
               <SectionErrorBoundary sectionName="Ledger">
@@ -655,12 +644,6 @@ export default function HomeClient({
         {/* Ergonomic Mobile Bottom Navigation Dock */}
         <MobileBottomNav activeTab={activeTab} onSelectTab={handleTabChange} />
 
-        {/* Universal Quick-Jump Command Palette (Cmd+K / Ctrl+K) */}
-        <CommandPalette
-          isOpen={commandPaletteOpen}
-          onClose={() => setCommandPaletteOpen(false)}
-          onSelectTab={handleTabChange}
-        />
       </div>
     </div>
   );

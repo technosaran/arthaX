@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
@@ -7,7 +8,7 @@ import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/bac
 import { syncAllZerodhaSections } from "@/utils/zerodha";
 
 // POST: Trigger manual sync of all 3 portfolio sections from Zerodha
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
 
   if (!user || !userId) {
@@ -80,3 +81,9 @@ export async function POST(req: NextRequest) {
     await releaseIdempotency(lockKey).catch(() => {});
   }
 }
+
+export const POST = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handlePOST(req),
+});

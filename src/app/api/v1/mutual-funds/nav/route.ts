@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { getCachedData, setCachedData } from "@/utils/redis";
 import { coalesceInFlight } from "@/utils/coalesce";
@@ -122,7 +123,7 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
   });
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const requestId = extractRequestId(req);
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`mf_nav:${clientIp}`, 120, 60);
@@ -194,3 +195,9 @@ export async function GET(req: NextRequest) {
     { status: 400, headers: { "X-Request-Id": requestId } }
   );
 }
+
+export const GET = createApiRoute({
+  auth: "none",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

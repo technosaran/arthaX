@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useMemo } from "react";
-import { Filter, ChevronDown, Check, Search, X } from "lucide-react";
+import { Filter, ChevronDown, Check, X } from "lucide-react";
 import { getCategoryColor } from "@/utils/chartColors";
 
 export interface CategoryFilterDropdownProps {
@@ -148,30 +148,6 @@ export function CategoryFilterDropdown({
           }}
           role="listbox"
         >
-          {/* Header & Mini Search Bar */}
-          <div className="relative mb-2 px-1">
-            <Search
-              size={13}
-              className="absolute left-3.5 top-2.5 text-[var(--app-muted)] pointer-events-none"
-            />
-            <input
-              ref={searchInputRef}
-              type="text"
-              placeholder="Filter categories..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] placeholder:text-[var(--app-muted)] outline-none focus:border-[var(--app-accent)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-3 top-2 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-              >
-                <X size={12} />
-              </button>
-            )}
-          </div>
 
           {/* All Categories Option */}
           {!searchQuery && (

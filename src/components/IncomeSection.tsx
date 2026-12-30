@@ -4,9 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "
 import dynamic from "next/dynamic";
 import { addMoney, formatINRFlex as formatINR } from "@/utils/money";
 import {
-  Plus,
   Trash2,
-  X,
   TrendingUp,
   Calendar,
   Wallet,
@@ -15,7 +13,6 @@ import {
   PieChart as PieChartIcon,
   ChevronLeft,
   ChevronRight,
-  Search,
   AlertCircle,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -162,7 +159,6 @@ export default function IncomeSection() {
   const [frequency, setFrequency] = useState("Monthly");
   const [receivedDate, setReceivedDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [accountId, setAccountId] = useState<string>("");
-  const [creditToAccount, setCreditToAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [rememberRule, setRememberRule] = useState(false);
@@ -548,20 +544,6 @@ export default function IncomeSection() {
     };
   }, [fetchIncome, fetchAccounts]);
 
-  const openAddModal = () => {
-    setEditingIncome(null);
-    setTitle("");
-    setAmount("");
-    setCategory("Salary");
-    setFrequency("Monthly");
-    setReceivedDate(getLocalDateString(new Date(), "Asia/Kolkata"));
-    setAccountId("");
-    setCreditToAccount(true);
-    setNotes("");
-    setTagsInput("");
-    setRememberRule(false);
-    setIsModalOpen(true);
-  };
 
   const openEditModal = useCallback((item: IncomeItem) => {
     setEditingIncome(item);
@@ -571,7 +553,6 @@ export default function IncomeSection() {
     setFrequency(item.frequency);
     setReceivedDate(item.received_date);
     setAccountId(item.account_id || "");
-    setCreditToAccount(false);
     setNotes(item.notes || "");
     setTagsInput(Array.isArray(item.tags) ? item.tags.join(", ") : "");
     const suggestion = extractRuleSuggestionFromTransaction({
@@ -603,7 +584,7 @@ export default function IncomeSection() {
 
   const handleSubmitIncome = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || submitting) return;
+    if (!user || submitting || !editingIncome) return;
     const parsedAmount = parseFloat(amount);
     if (!title.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Income Input", "Please enter a valid title and an income amount greater than ₹0.", "warning");
@@ -616,96 +597,63 @@ export default function IncomeSection() {
     const affectedMonth = receivedDate.slice(0, 7);
 
     try {
-      if (editingIncome) {
-        const res = await fetch("/api/v1/transactions", {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": `inc-upd-${editingIncome.id}-${Date.now()}`,
-          },
-          body: JSON.stringify({
-            id: editingIncome.id,
-            type: "income",
-            title: title.trim(),
-            amount: parsedAmount,
-            category,
-            frequency,
-            account_id: accountId || null,
-            date: receivedDate,
-            notes: notes.trim() || null,
-            tags: parsedTags,
-          }),
-        });
-        const json = await readJsonSafe(res);
+      const res = await fetch("/api/v1/transactions", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `inc-upd-${editingIncome.id}-${Date.now()}`,
+        },
+        body: JSON.stringify({
+          id: editingIncome.id,
+          type: "income",
+          title: title.trim(),
+          amount: parsedAmount,
+          category,
+          frequency,
+          account_id: accountId || null,
+          date: receivedDate,
+          notes: notes.trim() || null,
+          tags: parsedTags,
+        }),
+      });
+      const json = await readJsonSafe(res);
 
-        if (!res.ok || !json?.success) {
-          showToast(
-            "Income Update Failed",
-            extractApiErrorMessage(json, "Failed to update record."),
-            "error"
-          );
-        } else {
-          let ruleLearned = false;
-          if (rememberRule && editingRuleSuggestion) {
-            try {
-              const ruleRes = await fetch("/api/v1/transactions/rules", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  match_field: editingRuleSuggestion.matchField,
-                  match_pattern: editingRuleSuggestion.matchPattern,
-                  assigned_category: category,
-                  assigned_type: "INCOME",
-                }),
-              });
-              ruleLearned = ruleRes.ok;
-            } catch {
-              // Non-fatal: transaction update already succeeded
-            }
-          }
-          showToast(
-            ruleLearned ? "Income Updated & Rule Learned" : "Income Updated",
-            ruleLearned && editingRuleSuggestion
-              ? `${title.trim()} updated and future "${editingRuleSuggestion.displayLabel}" inflows will auto-classify as ${category}.`
-              : `${title.trim()} (${formatINR(parsedAmount)}) atomically updated and balances reconciled.`,
-            "success"
-          );
-          setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
-          await fetchIncome(true);
-          await fetchAccounts(true);
-        }
+      if (!res.ok || !json?.success) {
+        showToast(
+          "Income Update Failed",
+          extractApiErrorMessage(json, "Failed to update record."),
+          "error"
+        );
       } else {
-        const targetAccountId = (accountId && creditToAccount) ? accountId : null;
-        const res = await fetch("/api/v1/transactions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": `inc-new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          },
-          body: JSON.stringify({
-            type: "income",
-            title: title.trim(),
-            amount: parsedAmount,
-            category,
-            frequency,
-            account_id: targetAccountId,
-            date: receivedDate,
-            notes: notes.trim() || null,
-            tags: parsedTags,
-          }),
-        });
-        const json = await readJsonSafe(res);
-
-        if (!res.ok || !json?.success) {
-          showToast("Income Record Failed", extractApiErrorMessage(json, "Please check inputs."), "error");
-        } else {
-          showToast("Income Recorded", `${title.trim()} (${formatINR(parsedAmount)}) credited to your portfolio.`, "success");
-          setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
-          await fetchIncome(true);
-          await fetchAccounts(true);
+        let ruleLearned = false;
+        if (rememberRule && editingRuleSuggestion) {
+          try {
+            const ruleRes = await fetch("/api/v1/transactions/rules", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                match_field: editingRuleSuggestion.matchField,
+                match_pattern: editingRuleSuggestion.matchPattern,
+                assigned_category: category,
+                assigned_type: "INCOME",
+              }),
+            });
+            ruleLearned = ruleRes.ok;
+          } catch {
+            // Non-fatal: transaction update already succeeded
+          }
         }
+        showToast(
+          ruleLearned ? "Income Updated & Rule Learned" : "Income Updated",
+          ruleLearned && editingRuleSuggestion
+            ? `${title.trim()} updated and future "${editingRuleSuggestion.displayLabel}" inflows will auto-classify as ${category}.`
+            : `${title.trim()} (${formatINR(parsedAmount)}) atomically updated and balances reconciled.`,
+          "success"
+        );
+        setIsModalOpen(false);
+        await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
+        await fetchIncome(true);
+        await fetchAccounts(true);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "An unexpected error occurred.";
@@ -933,14 +881,6 @@ export default function IncomeSection() {
               All Time
             </Button>
 
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<Plus size={15} />}
-              onClick={openAddModal}
-            >
-              Add Income
-            </Button>
           </div>
         }
       />
@@ -1079,27 +1019,6 @@ export default function IncomeSection() {
         className="p-3 sm:p-4 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] mb-4 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-xs"
       >
         <div className="flex items-center gap-2 w-full sm:w-auto flex-1 max-w-md">
-          <div className="relative w-full">
-            <Search size={14} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
-            <input
-              type="text"
-              aria-label="Search income by title or notes"
-              placeholder="Search income by title or notes..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                aria-label="Clear income search"
-                onClick={() => setSearchTerm("")}
-                className="absolute right-2.5 top-2.5 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -1140,16 +1059,7 @@ export default function IncomeSection() {
               >
                 Clear Filters
               </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<Plus size={14} />}
-                onClick={openAddModal}
-              >
-                Add Income
-              </Button>
-            )
+            ) : null
           }
         />
       ) : (
@@ -1209,11 +1119,11 @@ export default function IncomeSection() {
         </div>
       )}
 
-      {/* POPUP MODAL: Add / Edit Income */}
+      {/* POPUP MODAL: Edit Income */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => !submitting && setIsModalOpen(false)}
-        title={editingIncome ? "Edit Income" : "Record Income"}
+        title="Edit Income"
         size="md"
       >
         <form onSubmit={handleSubmitIncome} className="space-y-2.5">
@@ -1279,18 +1189,6 @@ export default function IncomeSection() {
             />
           </div>
 
-          {!editingIncome && accountId && (
-            <label className="flex items-center gap-2 py-1.5 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)] min-w-0">
-              <input
-                type="checkbox"
-                checked={creditToAccount}
-                onChange={(e) => setCreditToAccount(e.target.checked)}
-                className="rounded accent-emerald-500 cursor-pointer shrink-0"
-              />
-              <BankLogo name={accounts.find((a) => a.id === accountId)?.name || ""} size={15} />
-              <span className="truncate">Deposit into {accounts.find((a) => a.id === accountId)?.name} balance</span>
-            </label>
-          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
@@ -1341,7 +1239,7 @@ export default function IncomeSection() {
               size="sm"
               loading={submitting}
             >
-              {editingIncome ? "Update Inflow" : "Record Income"}
+              Update Inflow
             </Button>
           </div>
         </form>

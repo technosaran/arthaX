@@ -84,11 +84,12 @@ export const ReconciliationCentreTab = memo(function ReconciliationCentreTab({
   }, []);
 
   useEffect(() => {
+    if (initialIssues) return;
     const t = setTimeout(() => {
-      void loadIssues(true);
+      void loadIssues(false);
     }, 0);
     return () => clearTimeout(t);
-  }, [loadIssues]);
+  }, [initialIssues, loadIssues]);
 
   const handleAction = async (issueId: string, action: "APPROVE" | "RESOLVE" | "DISMISS") => {
     if (actingId) return;

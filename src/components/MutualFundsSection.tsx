@@ -12,13 +12,11 @@ import {
   History,
   ShieldCheck,
   List,
-  LayoutGrid,
   Calendar,
   Wallet,
   Pencil,
   Trash2,
   TrendingUp,
-  Plus,
 } from "lucide-react";
 import {
   analyzeMutualFundOverlap,
@@ -228,7 +226,7 @@ export default function MutualFundsSection() {
   }, [user]);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");
-  const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
+  const [displayMode] = useState<"table" | "grid">("table");
   const [showExited, setShowExited] = useState(false);
   const emailSync = useEmailStatementSync({
     scope: "investments",
@@ -865,15 +863,6 @@ export default function MutualFundsSection() {
             <Button
               variant="outline"
               size="sm"
-              icon={<Plus size={13} />}
-              onClick={() => setMfTradeModalOpen(true)}
-              title="Record manual MF Purchase, Redemption, Switch or Dividend"
-            >
-              Record Order
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
               icon={<RefreshCw size={13} />}
               disabled={holdings.filter((h) => Number(h.units) > 0).length === 0}
               onClick={() => void fetchNavsForHoldings(holdings, true)}
@@ -1045,39 +1034,6 @@ export default function MutualFundsSection() {
             <span>Order History ({transactions.length})</span>
           </button>
         </div>
-
-        {viewTab === "holdings" && (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setDisplayMode("table")}
-              aria-label="Table view"
-              aria-pressed={displayMode === "table"}
-              className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
-                displayMode === "table"
-                  ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border-[var(--app-border)] shadow-xs"
-                  : "text-[var(--app-muted)] border-transparent hover:bg-[var(--app-card-hover)]"
-              }`}
-              title="Table view"
-            >
-              <List size={15} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setDisplayMode("grid")}
-              aria-label="Card view"
-              aria-pressed={displayMode === "grid"}
-              className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
-                displayMode === "grid"
-                  ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border-[var(--app-border)] shadow-xs"
-                  : "text-[var(--app-muted)] border-transparent hover:bg-[var(--app-card-hover)]"
-              }`}
-              title="Card view"
-            >
-              <LayoutGrid size={15} />
-            </button>
-          </div>
-        )}
       </div>
 
       {/* 4. VIEW CONTENT */}
@@ -2148,7 +2104,6 @@ export default function MutualFundsSection() {
           </div>
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border)]">
             <Button variant="ghost" size="sm" type="button" onClick={() => setMfTradeModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" size="sm" type="submit" loading={savingMfTrade}>Record Order</Button>
           </div>
         </form>
       </Modal>

@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
@@ -18,7 +19,7 @@ import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/bac
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
 
   if (!user || !userId) {
@@ -287,3 +288,9 @@ export async function POST(req: NextRequest) {
     await releaseIdempotency(lockKey).catch(() => {});
   }
 }
+
+export const POST = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handlePOST(req),
+});

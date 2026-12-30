@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import {
   getCryptoFallbackColor,
@@ -98,7 +99,7 @@ function buildIconHeaders(contentType: string): Record<string, string> {
   };
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`crypto_icon:${clientIp}`, 120, 60);
   if (!rl.success) {
@@ -125,3 +126,9 @@ export async function GET(req: NextRequest) {
     headers: buildIconHeaders(entry.contentType),
   });
 }
+
+export const GET = createApiRoute({
+  auth: "none",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

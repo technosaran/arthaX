@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
@@ -8,11 +9,11 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   return handleDisconnect(req);
 }
 
-export async function DELETE(req: NextRequest) {
+async function handleDELETE(req: NextRequest) {
   return handleDisconnect(req);
 }
 
@@ -63,3 +64,15 @@ async function handleDisconnect(req: NextRequest) {
     );
   }
 }
+
+export const POST = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handlePOST(req),
+});
+
+export const DELETE = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleDELETE(req),
+});

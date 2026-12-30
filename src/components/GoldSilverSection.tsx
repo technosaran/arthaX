@@ -8,7 +8,6 @@ import {
   Gem,
   Plus,
   RefreshCw,
-  Search,
   TrendingUp,
   TrendingDown,
   ShieldCheck,
@@ -1080,20 +1079,6 @@ export default function GoldSilverSection() {
 
           <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
             {/* Search Input */}
-            <div className="relative w-full sm:w-64">
-              <Search
-                size={14}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--app-muted)] pointer-events-none"
-              />
-              <input
-                type="text"
-                aria-label="Search bullion assets or HUID"
-                placeholder="Search asset, HUID..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs text-[var(--app-fg)] focus:outline-hidden focus:border-[var(--app-accent)]"
-              />
-            </div>
           </div>
         </div>
 
@@ -1116,23 +1101,6 @@ export default function GoldSilverSection() {
             action={
               holdings.length === 0 ? (
                 <div className="flex items-center gap-2 mt-4">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<Plus size={14} />}
-                    onClick={() => openAddModal("GOLD")}
-                    className="bg-amber-500 hover:bg-amber-600 text-white"
-                  >
-                    Add Gold Asset
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    icon={<Plus size={14} />}
-                    onClick={() => openAddModal("SILVER")}
-                  >
-                    Add Silver Asset
-                  </Button>
                 </div>
               ) : (
                 <Button

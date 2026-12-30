@@ -32,6 +32,7 @@ async function handleRecurringCron(req: NextRequest): Promise<NextResponse> {
   }
 
   let finalized = false;
+  const startedAt = Date.now();
   try {
     const result = await runRecurringJobs();
     let notificationsRefreshedFor = 0;
@@ -40,10 +41,19 @@ async function handleRecurringCron(req: NextRequest): Promise<NextResponse> {
         .from("user_settings")
         .select("id")
         .limit(50);
-      for (const u of notifUsers || []) {
-        if (u?.id) {
-          await syncInAppNotificationsForUser(String(u.id)).catch(() => null);
-          notificationsRefreshedFor += 1;
+      const userIds = (notifUsers || [])
+        .map((u) => (u?.id ? String(u.id) : ""))
+        .filter(Boolean);
+      const NOTIF_SYNC_CONCURRENCY = 5;
+      const CRON_NOTIF_BUDGET_MS = 45_000;
+      for (let i = 0; i < userIds.length; i += NOTIF_SYNC_CONCURRENCY) {
+        if (Date.now() - startedAt > CRON_NOTIF_BUDGET_MS) break;
+        const batch = userIds.slice(i, i + NOTIF_SYNC_CONCURRENCY);
+        const settled = await Promise.allSettled(
+          batch.map((uid) => syncInAppNotificationsForUser(uid))
+        );
+        for (const item of settled) {
+          if (item.status === "fulfilled") notificationsRefreshedFor += 1;
         }
       }
     } catch {

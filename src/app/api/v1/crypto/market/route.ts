@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
@@ -15,7 +16,7 @@ import {
   getCoinName,
 } from "@/utils/binance";
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
 
   if (!user || !userId) {
@@ -203,3 +204,9 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+
+export const GET = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

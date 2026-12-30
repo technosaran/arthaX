@@ -11,7 +11,7 @@ import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, readJsonSafe } from "@/utils/apiClient";
 import { MASTER_EXPENSE_CATEGORIES } from "@/utils/categoryTaxonomy";
 import { formatINRFlex as formatINR } from "@/utils/money";
-import { CheckSquare, GitMerge, Loader2, Search, Store, Square, RefreshCw } from "lucide-react";
+import { CheckSquare, GitMerge, Loader2, Store, Square, RefreshCw } from "lucide-react";
 
 interface MerchantSummary {
   key: string;
@@ -39,7 +39,7 @@ export default function MerchantsManagerModal({
   const [merchants, setMerchants] = useState<MerchantSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [merging, setMerging] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   // Merge form
@@ -187,12 +187,6 @@ export default function MerchantsManagerModal({
           </Button>
         </div>
 
-        <Input
-          placeholder="Search merchant, payee variant, or category..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          leftIcon={<Search size={14} />}
-        />
 
         {selectedMerchants.length > 0 && (
           <form

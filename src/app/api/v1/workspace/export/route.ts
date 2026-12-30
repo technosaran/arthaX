@@ -114,6 +114,8 @@ export const GET = createApiRoute({
         notifPrefsRes,
         aiThreadsRes,
         aiMessagesRes,
+        forexPositionsRes,
+        forexTradesRes,
       ] = await Promise.all([
         supabaseAdmin.from("accounts").select("*").eq("user_id", userId!),
         supabaseAdmin.from("expenses").select("*").eq("user_id", userId!).order("expense_date", { ascending: false }).limit(EXPORT_ROW_CAP),
@@ -165,6 +167,8 @@ export const GET = createApiRoute({
         safeExportTable(() => supabaseAdmin.from("notification_preferences").select("*").eq("user_id", userId!).limit(10)),
         safeExportTable(() => supabaseAdmin.from("ai_copilot_threads").select("*").eq("user_id", userId!).limit(200)),
         safeExportTable(() => supabaseAdmin.from("ai_copilot_messages").select("*").eq("user_id", userId!).limit(2000)),
+        safeExportTable(() => supabaseAdmin.from("forex_positions").select("*").eq("user_id", userId!).limit(5000)),
+        safeExportTable(() => supabaseAdmin.from("forex_trades").select("*").eq("user_id", userId!).limit(10000)),
       ]);
 
       const requiredError =
@@ -281,6 +285,8 @@ export const GET = createApiRoute({
           fno_positions: fnoRes.data || [],
           fno_trades: fnoTradesRes.data,
           fno_executions: fnoExecutionsRes.data,
+          forex_positions: forexPositionsRes.data,
+          forex_trades: forexTradesRes.data,
         },
         wealth_vault: {
           real_estate_properties: realEstateRes.data || [],

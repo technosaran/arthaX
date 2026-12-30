@@ -89,13 +89,10 @@ import { GET as getFds, POST as postFd } from "@/app/api/v1/fixed-deposits/route
 import { GET as getVehicles, POST as postVehicle } from "@/app/api/v1/vehicles/route";
 import { GET as getPassiveIncome } from "@/app/api/v1/wealth/passive-income/route";
 import { GET as getNotifications, PUT as putNotifPrefs, PATCH as patchNotifications } from "@/app/api/v1/notifications/route";
-import { GET as getSearch } from "@/app/api/v1/search/route";
-import { GET as getNominees } from "@/app/api/v1/wealth/nominees/route";
 import { POST as postInvestmentTx } from "@/app/api/v1/investments/transactions/route";
 import { GET as getInvestmentLedger } from "@/app/api/v1/investments/ledger/route";
 import { GET as getAiHistory, DELETE as deleteAiHistory } from "@/app/api/v1/ai/history/route";
 import { GET as getTimeline } from "@/app/api/v1/analytics/timeline/route";
-import { POST as postVaultDocs } from "@/app/api/v1/wealth/documents/route";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -564,14 +561,7 @@ print(json.dumps({"fi": fi, "hs": hs}))
       );
       expect(markRes.status).toBe(200);
 
-      const sRes = await getSearch(new NextRequest("http://localhost:3000/api/v1/search?q=HDFC"));
-      expect(sRes.status).toBe(200);
-      expect((await sRes.json()).data.results.some((r: { title: string }) => r.title.includes("HDFC"))).toBe(true);
 
-      const nomRes = await getNominees(new NextRequest("http://localhost:3000/api/v1/wealth/nominees"));
-      expect(nomRes.status).toBe(200);
-      const nomJson = (await nomRes.json()).data;
-      expect(nomJson.summary.coveredCount).toBeGreaterThanOrEqual(1);
 
       const tlRes = await getTimeline(new NextRequest("http://localhost:3000/api/v1/analytics/timeline"));
       expect(tlRes.status).toBe(200);
@@ -608,72 +598,10 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(delHistRes.status).toBe(200);
     });
 
-    it("rejects duplicate document SHA-256 uploads unless allow_duplicate=true", async () => {
-      mocks.from.mockImplementation((table: string) => {
-        if (table === "financial_document_vault") {
-          return makeChain({
-            data: { id: "99999999-9999-4999-8999-999999999999", title: "Existing Policy" },
-            error: null,
-          });
-        }
-        return makeChain({ data: [], error: null });
-      });
-
-      const form = new FormData();
-      form.append("document_type", "INSURANCE_POLICY");
-      form.append("title", "Duplicate Policy");
-      form.append("file", new File([Buffer.from("%PDF-1.4\ntest")], "policy.pdf", { type: "application/pdf" }));
-
-      const dupRes = await postVaultDocs(
-        new NextRequest("http://localhost:3000/api/v1/wealth/documents", {
-          method: "POST",
-          headers: { Origin: "http://localhost:3000" },
-          body: form,
-        })
-      );
-      expect(dupRes.status).toBe(409);
-    });
   });
 
   describe("5. Stabilization & Independent Reference Verification Suite", () => {
-    it("search fails closed (503) on core DB outages and flags PARTIAL_RESULTS when secondary sources fail or lack schema", async () => {
-      // Case A: Total / core failure -> 503 DATABASE_UNAVAILABLE
-      mocks.from.mockImplementation(() =>
-        makeChain({ data: null, error: { code: "08006", message: "connection refused" } })
-      );
-      const outRes = await getSearch(new NextRequest("http://localhost:3000/api/v1/search?q=HDFC"));
-      expect(outRes.status).toBe(503);
-      const outJson = await outRes.json();
-      expect(outJson.error.code).toBe("DATABASE_UNAVAILABLE");
-
-      // Case B: Core accounts succeed, loans throws, fixed_deposits has missing relation 42P01 -> 200 PARTIAL_RESULTS
-      mocks.from.mockImplementation((table: string) => {
-        if (table === "accounts") {
-          return makeChain({
-            data: [{ id: "a1", name: "HDFC Salary", type: "BANK", balance: 150000, updated_at: "2026-12-21" }],
-            error: null,
-          });
-        }
-        if (table === "loans") {
-          throw new Error("socket hang up");
-        }
-        if (table === "fixed_deposits") {
-          return makeChain({ data: null, error: { code: "42P01", message: 'relation "public.fixed_deposits" does not exist' } });
-        }
-        return makeChain({ data: [], error: null });
-      });
-
-      const partRes = await getSearch(new NextRequest("http://localhost:3000/api/v1/search?q=HDFC"));
-      expect(partRes.status).toBe(200);
-      const partJson = await partRes.json();
-      expect(partJson.data.status).toBe("PARTIAL_RESULTS");
-      expect(partJson.data.degraded).toBe(true);
-      expect(partJson.data.failedSources).toContain("loans");
-      expect(partJson.data.missingSchemaSources).toContain("fixed_deposits");
-      expect(partJson.data.results.some((r: { title: string }) => r.title.includes("HDFC"))).toBe(true);
-    });
-
-    it("returns 503 SCHEMA_MIGRATION_PENDING on missing loans/FD/vehicles tables and flags degraded passive income/nominees/ledger", async () => {
+    it("returns 503 SCHEMA_MIGRATION_PENDING on missing loans/FD/vehicles tables and flags degraded passive income/ledger", async () => {
       mocks.from.mockImplementation(() =>
         makeChain({ data: null, error: { code: "42P01", message: "relation does not exist" } })
       );
@@ -707,11 +635,6 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(passiveData.degraded).toBe(true);
       expect(passiveData.missingSchemaSources).toContain("fixed_deposits");
 
-      const nomRes = await getNominees(new NextRequest("http://localhost:3000/api/v1/wealth/nominees"));
-      expect(nomRes.status).toBe(200);
-      const nomData = (await nomRes.json()).data;
-      expect(nomData.degraded).toBe(true);
-      expect(nomData.missingSchemaSources).toContain("fixed_deposits");
 
       const ledgerRes = await getInvestmentLedger(new NextRequest("http://localhost:3000/api/v1/investments/ledger"));
       expect(ledgerRes.status).toBe(200);

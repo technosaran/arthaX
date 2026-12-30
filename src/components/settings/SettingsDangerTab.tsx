@@ -93,7 +93,7 @@ export function SettingsDangerTab({
               Close &amp; Delete ArthaX Account Permanently
             </div>
             <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
-              Wipes all ledger, portfolio, wealth vault, and integration token records, revokes MCP keys, and deletes your ArthaX authentication profile.
+              Wipes all ledger, portfolio, and integration token records, revokes MCP keys, and deletes your ArthaX authentication profile.
             </p>
           </div>
 

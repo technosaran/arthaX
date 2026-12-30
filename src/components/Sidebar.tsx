@@ -22,8 +22,8 @@ import {
   Trophy,
   ReceiptIndianRupee,
   Scissors,
-  Building2,
   Percent,
+  ArrowLeftRight,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
@@ -63,12 +63,12 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: "gold-silver", label: "Gold & Silver", icon: Gem, group: "finance", section: "Investments" },
   { id: "crypto", label: "Crypto", icon: Bitcoin, group: "finance", section: "Investments" },
   { id: "fno", label: "Futures & Options", icon: Zap, group: "finance", section: "Investments" },
+  { id: "forex", label: "Forex", icon: ArrowLeftRight, group: "finance", section: "Investments" },
 
   // Planning
   { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning" },
   { id: "loans", label: "Loans", icon: Percent, group: "finance", section: "Planning" },
   { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning" },
-  { id: "wealth", label: "Wealth Vault", icon: Building2, group: "finance", section: "Planning" },
 
   // Tax & Harvesting
   { id: "tax", label: "Tax Overview", icon: ReceiptIndianRupee, group: "tax", section: "Tax & Harvesting" },
@@ -113,9 +113,9 @@ export default function Sidebar({
     ["income", "expenses", "budgets", "ledger"].includes(item.id)
   );
   const investmentItems = NAV_ITEMS.filter((item) =>
-    ["stocks", "mutual-funds", "bonds", "gold-silver", "crypto", "fno"].includes(item.id)
+    ["stocks", "mutual-funds", "bonds", "gold-silver", "crypto", "fno", "forex"].includes(item.id)
   );
-  const planningItems = NAV_ITEMS.filter((item) => ["goals", "loans", "family", "wealth"].includes(item.id));
+  const planningItems = NAV_ITEMS.filter((item) => ["goals", "loans", "family"].includes(item.id));
   const taxItems = NAV_ITEMS.filter((item) => item.group === "tax");
   const systemItems = NAV_ITEMS.filter((item) => item.group === "system");
 

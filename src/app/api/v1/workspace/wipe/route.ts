@@ -49,6 +49,8 @@ export const VERIFICATION_TABLES = [
   "fno_executions",
   "fno_trades",
   "fno_positions",
+  "forex_trades",
+  "forex_positions",
   "mutual_fund_transactions",
   "mutual_fund_holdings",
   "bond_transactions",

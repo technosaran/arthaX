@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { getCachedData, setCachedData, invalidateCachedData } from "@/utils/redis";
 import { getAuthenticatedUser } from "@/utils/auth";
@@ -29,7 +30,7 @@ const PostCacheSchema = z.object({
   ttl: z.number().int().positive().max(86400 * 7).default(3600),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const { user, userId } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return NextResponse.json(
@@ -249,3 +250,9 @@ export async function DELETE(req: NextRequest) {
     );
   }
 }
+
+export const GET = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

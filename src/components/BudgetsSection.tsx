@@ -7,8 +7,6 @@ import {
   Target,
   Plus,
   Trash2,
-  X,
-  Search,
   Pencil,
   AlertTriangle,
   ChevronLeft,
@@ -1125,26 +1123,6 @@ export default function BudgetsSection() {
         className="p-3 sm:p-4 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] mb-6 flex flex-col md:flex-row items-center justify-between gap-3 shadow-xs"
       >
         <div className="flex items-center gap-2 w-full md:w-auto flex-1 max-w-md">
-          <div className="relative w-full">
-            <Search size={14} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
-            <input
-              type="text"
-              aria-label="Search category limits or notes"
-              placeholder="Search category limits or notes..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none focus:border-[var(--app-accent)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-2.5 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
         </div>
 
         <div className="flex items-center gap-2 w-full md:w-auto justify-between md:justify-end overflow-x-auto">
@@ -2169,17 +2147,6 @@ export default function BudgetsSection() {
             </div>
 
             {/* Transaction Search */}
-            <div className="relative">
-              <Search size={13} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
-              <input
-                type="text"
-                placeholder="Search transaction titles or tags..."
-                value={drillDownSearch}
-                onChange={(e) => setDrillDownSearch(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none"
-              />
-            </div>
-
             {/* Transaction Rows List */}
             <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
               {drillDownFilteredExpenses.length === 0 ? (

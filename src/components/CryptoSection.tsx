@@ -6,7 +6,6 @@ import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Bitcoin,
   RefreshCw,
-  Search,
   ShieldCheck,
   CheckCircle2,
   AlertCircle,
@@ -66,7 +65,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   // Search & live FX reference rate state
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery] = useState("");
   const [usdInrRate, setUsdInrRate] = useState<number | null>(null);
   const [marketPulseTab, setMarketPulseTab] = useState<"gainers" | "losers" | "volume">("volume");
 
@@ -635,20 +634,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                 </div>
 
                 {/* Search Input */}
-                <div className="relative w-full sm:w-56">
-                  <Search
-                    size={14}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)]"
-                  />
-                  <input
-                    type="text"
-                    aria-label="Search crypto assets"
-                    placeholder="Search asset..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 rounded-xl text-xs bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-[var(--app-fg)] focus:outline-hidden focus:border-[var(--app-accent)]"
-                  />
-                </div>
               </div>
 
               {/* Table Container */}

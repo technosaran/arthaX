@@ -54,6 +54,7 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "gold-silver":
     case "crypto":
     case "fno":
+    case "forex":
     case "accounts":
       return "portfolio";
     case "income":
@@ -65,7 +66,6 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "tax-harvesting":
     case "goals":
     case "loans":
-    case "wealth":
     case "family":
     case "settings":
     case "profile":
@@ -255,6 +255,12 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     active={activeTab === "fno"}
                     onClick={() => handleSelectModule("fno")}
                   />
+                  <ModuleItem
+                    icon={ArrowLeftRight}
+                    label="Forex"
+                    active={activeTab === "forex"}
+                    onClick={() => handleSelectModule("forex")}
+                  />
                 </div>
               </div>
 
@@ -326,12 +332,6 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     label="Loans"
                     active={activeTab === "loans"}
                     onClick={() => handleSelectModule("loans")}
-                  />
-                  <ModuleItem
-                    icon={ShieldCheck}
-                    label="Wealth Vault"
-                    active={activeTab === "wealth"}
-                    onClick={() => handleSelectModule("wealth")}
                   />
                   <ModuleItem
                     icon={Users}

@@ -47,6 +47,11 @@ import {
 } from "@/utils/bullionCalculations";
 import { mulMoney, roundMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
+import {
+  DEFAULT_FOREX_PAIRS,
+  normalizeForexPair,
+  type ForexQuote,
+} from "@/utils/forexCalculations";
 
 export interface StockQuote {
   symbol: string;
@@ -940,4 +945,144 @@ export async function fetchLiveUsdInrRate(options?: {
       timestamp: null,
     };
   });
+}
+
+const FOREX_CACHE_TTL_MS = 60_000;
+const forexMemoryCache = new Map<string, { data: ForexQuote; expiry: number }>();
+
+/**
+ * Batch-resolve live currency pair quotes (memory -> Redis MGET -> Yahoo Finance `BASEQUOTE=X`).
+ */
+export async function fetchBatchForexRates(
+  pairs: readonly string[] = DEFAULT_FOREX_PAIRS,
+  options?: { forceRefresh?: boolean; allowNetworkInTest?: boolean }
+): Promise<{
+  quotes: Record<string, ForexQuote>;
+  cachedCount: number;
+  fetchedCount: number;
+  anyFallback: boolean;
+}> {
+  const deduped = new Map<string, { pair: string; baseCurrency: string; quoteCurrency: string; ticker: string }>();
+  for (const raw of pairs.slice(0, 30)) {
+    try {
+      const norm = normalizeForexPair(raw);
+      if (!deduped.has(norm.pair)) {
+        const ticker =
+          norm.pair === "USD/INR"
+            ? "INR=X"
+            : `${norm.baseCurrency}${norm.quoteCurrency}=X`;
+        deduped.set(norm.pair, { ...norm, ticker });
+      }
+    } catch {
+      // Skip malformed pair strings safely
+    }
+  }
+
+  const parsedItems = Array.from(deduped.values());
+  const quotes: Record<string, ForexQuote> = {};
+  const toFetch: typeof parsedItems = [];
+  const now = Date.now();
+
+  if (options?.forceRefresh) {
+    toFetch.push(...parsedItems);
+  } else {
+    const memMisses: typeof parsedItems = [];
+    for (const item of parsedItems) {
+      const memCached = forexMemoryCache.get(`arthax:forex_quote:${item.pair}`);
+      if (memCached && memCached.expiry > now) {
+        quotes[item.pair] = memCached.data;
+      } else {
+        memMisses.push(item);
+      }
+    }
+
+    const redis = getConfiguredRedis();
+    if (memMisses.length > 0 && redis) {
+      try {
+        const cacheKeys = memMisses.map((m) => `arthax:forex_quote:${m.pair}`);
+        const redisResults = await withTimeout(
+          redis.mget<(ForexQuote | null)[]>(...cacheKeys),
+          1000,
+          null as (ForexQuote | null)[] | null
+        );
+        if (redisResults) {
+          memMisses.forEach((item, idx) => {
+            const cached = redisResults[idx];
+            if (cached && Number(cached.rate) > 0) {
+              quotes[item.pair] = cached;
+              forexMemoryCache.set(cacheKeys[idx], { data: cached, expiry: now + FOREX_CACHE_TTL_MS });
+            } else {
+              toFetch.push(item);
+            }
+          });
+        } else {
+          toFetch.push(...memMisses);
+        }
+      } catch {
+        toFetch.push(...memMisses);
+      }
+    } else {
+      toFetch.push(...memMisses);
+    }
+  }
+
+  let anyFallback = false;
+  if (toFetch.length > 0) {
+    await Promise.all(
+      toFetch.map(async (item) => {
+        const meta = await coalesceInFlight(`forex_meta:${item.ticker}`, () =>
+          fetchYahooChartMeta(item.ticker, {
+            allowNetworkInTest: options?.allowNetworkInTest,
+            skipDurableTelemetry: true,
+          })
+        );
+        if (meta && typeof meta.regularMarketPrice === "number" && meta.regularMarketPrice > 0) {
+          const decimals = item.quoteCurrency === "JPY" || item.quoteCurrency === "INR" ? 4 : 5;
+          const rate = Number(meta.regularMarketPrice.toFixed(decimals));
+          const prevCloseRaw =
+            typeof meta.chartPreviousClose === "number"
+              ? meta.chartPreviousClose
+              : typeof meta.previousClose === "number"
+              ? meta.previousClose
+              : rate;
+          const prevClose = Number(prevCloseRaw.toFixed(decimals));
+          const change = Number((rate - prevClose).toFixed(decimals));
+          const changePercent =
+            prevClose !== 0 ? Number((((rate - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+          const quote: ForexQuote = {
+            pair: item.pair,
+            baseCurrency: item.baseCurrency,
+            quoteCurrency: item.quoteCurrency,
+            rate,
+            previousClose: prevClose,
+            change,
+            changePercent,
+            dayHigh: meta.regularMarketDayHigh,
+            dayLow: meta.regularMarketDayLow,
+            lastUpdated: new Date().toISOString(),
+            isStale: false,
+          };
+          quotes[item.pair] = quote;
+          const cacheKey = `arthax:forex_quote:${item.pair}`;
+          forexMemoryCache.set(cacheKey, { data: quote, expiry: Date.now() + FOREX_CACHE_TTL_MS });
+          if (item.pair === "USD/INR") {
+            fxMemoryCache = { rate: +rate.toFixed(2), timestamp: quote.lastUpdated, expiry: Date.now() + FX_CACHE_TTL_MS };
+          }
+          const redis = getConfiguredRedis();
+          if (redis) {
+            redis.set(cacheKey, quote, { ex: 60 }).catch(() => {});
+          }
+        } else {
+          anyFallback = true;
+        }
+      })
+    );
+  }
+
+  return {
+    quotes,
+    cachedCount: parsedItems.length - toFetch.length,
+    fetchedCount: toFetch.length,
+    anyFallback,
+  };
 }

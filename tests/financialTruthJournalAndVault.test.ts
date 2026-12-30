@@ -126,9 +126,7 @@ vi.mock("@/utils/supabase/admin", () => ({
 import { DELETE as deleteAccountRoute } from "@/app/api/v1/user/account/route";
 import { GET as getAnalyticsRoute, POST as postAnalyticsRoute } from "@/app/api/v1/analytics/route";
 import { GET as getJournalRoute, POST as postJournalRoute } from "@/app/api/v1/investments/journal/route";
-import { GET as getLifeEventsRoute } from "@/app/api/v1/wealth/life-events/route";
 import { GET as getPassiveIncomeRoute } from "@/app/api/v1/wealth/passive-income/route";
-import { GET as getVaultDocsRoute, POST as postVaultDocsRoute } from "@/app/api/v1/wealth/documents/route";
 import { POST as postAiAskRoute } from "@/app/api/v1/ai/ask/route";
 
 const TEST_USER_ID = "11111111-2222-4333-8444-555555555555";
@@ -526,29 +524,10 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       );
       expect(jPost.status).toBe(201);
 
-      const evRes = await getLifeEventsRoute(new NextRequest("http://localhost:3000/api/v1/wealth/life-events"));
-      expect((await evRes.json()).data.summary.projectedLoanAddition).toBe(4800000);
 
       const piRes = await getPassiveIncomeRoute(new NextRequest("http://localhost:3000/api/v1/wealth/passive-income"));
       expect((await piRes.json()).data.confirmedReceived.total).toBe(4500);
 
-      const form = new FormData();
-      form.append("document_type", "INSURANCE_POLICY");
-      form.append("title", "Spoofed");
-      form.append("file", new File([Buffer.from("MZ-bad")], "evil.pdf", { type: "application/pdf" }));
-      const badDoc = await postVaultDocsRoute(
-        new NextRequest("http://localhost:3000/api/v1/wealth/documents", {
-          method: "POST",
-          headers: { Origin: "http://localhost:3000" },
-          body: form,
-        })
-      );
-      expect(badDoc.status).toBe(400);
-
-      const signRes = await getVaultDocsRoute(
-        new NextRequest("http://localhost:3000/api/v1/wealth/documents?signed_id=22222222-3333-4444-8555-666666666666")
-      );
-      expect((await signRes.json()).data.signedUrl).toBe("https://signed.example/doc");
     });
 
     it("enforces private storage.objects folder RLS & table isolation in live PGlite replay", async () => {
@@ -671,36 +650,6 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       });
       expect(raiseSim.simulated.effective_monthly_sip).toBe(40000);
       expect(raiseSim.delta.horizon_net_worth_delta).toBeGreaterThan(0);
-    });
-
-    it("rejects mismatched extension & validates metadata BEFORE touching Vault storage", async () => {
-      mocks.storageUpload.mockResolvedValue({ error: null });
-      mocks.from.mockImplementation(() => makeChain({ data: null, error: null }));
-
-      const { POST: postVaultDoc } = await import("@/app/api/v1/wealth/documents/route");
-      const fd = new FormData();
-      fd.append("title", "Tax Receipt");
-      fd.append("document_type", "RECEIPT");
-      // Mismatched extension (.exe declared as application/pdf)
-      fd.append("file", new File([Buffer.from("%PDF-1.7\n")], "malware.exe", { type: "application/pdf" }));
-
-      const resBadExt = await postVaultDoc(
-        new NextRequest("http://localhost:3000/api/v1/wealth/documents", { method: "POST", body: fd })
-      );
-      expect(resBadExt.status).toBe(400);
-      expect(mocks.storageUpload).not.toHaveBeenCalled();
-
-      // Invalid metadata (empty title) with valid PDF must fail 422 before uploading
-      const fd2 = new FormData();
-      fd2.append("title", "");
-      fd2.append("document_type", "RECEIPT");
-      fd2.append("file", new File([Buffer.from("%PDF-1.7\n")], "receipt.pdf", { type: "application/pdf" }));
-
-      const resBadMeta = await postVaultDoc(
-        new NextRequest("http://localhost:3000/api/v1/wealth/documents", { method: "POST", body: fd2 })
-      );
-      expect(resBadMeta.status).toBe(422);
-      expect(mocks.storageUpload).not.toHaveBeenCalled();
     });
 
     it("redacts Aadhaar, email, OAuth codes, and narration fields in structured logger", async () => {

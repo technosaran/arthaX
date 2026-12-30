@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import crypto from "crypto";
@@ -16,7 +17,7 @@ function generateCode(): string {
   return `AX-${random}`;
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const requestId = extractRequestId(req);
   const { user, userId, error: authErr } = await getAuthenticatedUser(req);
   if (!user || !userId) {
@@ -282,3 +283,9 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const GET = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

@@ -20,6 +20,7 @@ import { readJsonSafe } from "@/utils/apiClient";
 import { getCurrentMonthYear } from "@/utils/monthUtils";
 import {
   useAnalyticsQuery,
+  usePassiveIncomeQuery,
   type CalculationProvenancePayload,
 } from "@/hooks/usePortfolioQueries";
 import StatementUploadModal from "@/components/StatementUploadModal";
@@ -160,6 +161,7 @@ export default memo(function WealthIntelligencePanel({
   }>({ open: false, title: "", provenance: null });
   const currentMonthYear = useMemo(() => getCurrentMonthYear(), []);
   const { data: analyticsData } = useAnalyticsQuery(currentMonthYear);
+  const { data: passiveIncomeData } = usePassiveIncomeQuery();
   const [aiQuestion, setAiQuestion] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -292,58 +294,74 @@ export default memo(function WealthIntelligencePanel({
   const [recurringData, setRecurringData] = useState<RecurringPredictData | null>(null);
   const [recurringLoading, setRecurringLoading] = useState(false);
 
+  // 1. 30/60/90 Cashflow forecast does not depend on analyticsData or passive-income; run independently
   useEffect(() => {
     let active = true;
-    const run = async () => {
+    const runCashflow = async () => {
       try {
-        const passiveRes = await fetch("/api/v1/wealth/passive-income")
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null);
+        const cfRes = await fetch("/api/v1/calculations/forecast/cashflow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            liquid_cash: liquidCash,
+            expected_monthly_income: monthlyIncome,
+            predicted_variable_monthly_spend: monthlyExpense,
+          }),
+        });
+        const cfJson = (await readJsonSafe(cfRes)) as Record<string, unknown> | null;
+        if (!active) return;
+        if (cfRes.ok && cfJson) {
+          setCashflow(((cfJson.data as CashflowData) || (cfJson as unknown as CashflowData)) ?? null);
+          setCashflowProvenance((cfJson.provenance as CalculationProvenancePayload) || null);
+        }
+      } catch {
+        // Non-fatal
+      }
+    };
+    void runCashflow();
+    return () => {
+      active = false;
+    };
+  }, [liquidCash, monthlyExpense, monthlyIncome]);
+
+  // 2. Health score uses cached TanStack Query analytics + passive-income without sequential waterfall
+  useEffect(() => {
+    let active = true;
+    const runHealth = async () => {
+      try {
         const debtSummary = analyticsData?.debtAndCreditSummary;
         const expenseHistory = Array.isArray(analyticsData?.monthlyCashFlowHistory)
           ? analyticsData.monthlyCashFlowHistory.map((m) => Number(m.expenses || 0)).filter((v) => v > 0)
           : [];
-        const passiveMonthly = Number(passiveRes?.data?.monthlyEquivalent || 0);
+        const passiveMonthly = Number(
+          passiveIncomeData?.monthlyEquivalent ??
+            passiveIncomeData?.expectedAnnualRunRate?.estimatedMonthlyAverage ??
+            0
+        );
 
-        const [hRes, cfRes] = await Promise.all([
-          fetch("/api/v1/calculations/health-score", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              monthly_income: monthlyIncome > 0 ? monthlyIncome : null,
-              monthly_expense: monthlyExpense > 0 ? monthlyExpense : null,
-              liquid_cash: liquidCash,
-              total_assets: totalAssets > 0 ? totalAssets : null,
-              total_liabilities: totalLiabilities,
-              ...(debtSummary ? {
-                monthly_emi_obligations: Number(debtSummary.monthlyEmiObligations || 0),
-                credit_limit: Number(debtSummary.creditLimit || 0),
-                credit_used: Number(debtSummary.creditUsed || 0),
-              } : {}),
-              ...(expenseHistory.length >= 2 ? { monthly_expense_history: expenseHistory } : {}),
-              ...(passiveMonthly > 0 ? { passive_income_monthly: passiveMonthly } : {}),
-            }),
+        const hRes = await fetch("/api/v1/calculations/health-score", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            monthly_income: monthlyIncome > 0 ? monthlyIncome : null,
+            monthly_expense: monthlyExpense > 0 ? monthlyExpense : null,
+            liquid_cash: liquidCash,
+            total_assets: totalAssets > 0 ? totalAssets : null,
+            total_liabilities: totalLiabilities,
+            ...(debtSummary ? {
+              monthly_emi_obligations: Number(debtSummary.monthlyEmiObligations || 0),
+              credit_limit: Number(debtSummary.creditLimit || 0),
+              credit_used: Number(debtSummary.creditUsed || 0),
+            } : {}),
+            ...(expenseHistory.length >= 2 ? { monthly_expense_history: expenseHistory } : {}),
+            ...(passiveMonthly > 0 ? { passive_income_monthly: passiveMonthly } : {}),
           }),
-          fetch("/api/v1/calculations/forecast/cashflow", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              liquid_cash: liquidCash,
-              expected_monthly_income: monthlyIncome,
-              predicted_variable_monthly_spend: monthlyExpense,
-            }),
-          }),
-        ]);
+        });
         const hJson = (await readJsonSafe(hRes)) as Record<string, unknown> | null;
-        const cfJson = (await readJsonSafe(cfRes)) as Record<string, unknown> | null;
         if (!active) return;
         if (hRes.ok && hJson) {
           setHealth(((hJson.data as HealthData) || (hJson as unknown as HealthData)) ?? null);
           setHealthProvenance((hJson.provenance as CalculationProvenancePayload) || null);
-        }
-        if (cfRes.ok && cfJson) {
-          setCashflow(((cfJson.data as CashflowData) || (cfJson as unknown as CashflowData)) ?? null);
-          setCashflowProvenance((cfJson.provenance as CalculationProvenancePayload) || null);
         }
       } catch {
         // Non-fatal
@@ -351,11 +369,11 @@ export default memo(function WealthIntelligencePanel({
         if (active) setLoadingPanel(false);
       }
     };
-    void run();
+    void runHealth();
     return () => {
       active = false;
     };
-  }, [analyticsData, liquidCash, monthlyExpense, monthlyIncome, totalAssets, totalLiabilities]);
+  }, [analyticsData, passiveIncomeData, liquidCash, monthlyExpense, monthlyIncome, totalAssets, totalLiabilities]);
 
   useEffect(() => {
     if (activeTab === "simulator") {

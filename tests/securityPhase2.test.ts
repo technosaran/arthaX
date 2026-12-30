@@ -574,77 +574,9 @@ describe("Phase 2-3 Database, Auth & Security Remediation", () => {
       },
     }));
 
-    const { POST: docsPost } = await import("@/app/api/v1/wealth/documents/route");
     const { GET: revisionsGet } = await import("@/app/api/v1/transactions/revisions/route");
     const { POST: autoLoginPost } = await import("@/app/api/v1/integrations/zerodha/auto-login/route");
 
-    // Non-OOXML zip disguised as .xlsx
-    const fakeXlsx = buildZipBuffer([{ name: "evil.txt", content: Buffer.from("not-ooxml") }]);
-    const fdFake = new FormData();
-    fdFake.set("title", "Fake Sheet");
-    fdFake.set("document_type", "TAX_DOCUMENT");
-    fdFake.set(
-      "file",
-      new File([new Uint8Array(fakeXlsx)], "fake.xlsx", {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      })
-    );
-    const fakeRes = await docsPost(
-      new NextRequest("https://arthax.vercel.app/api/v1/wealth/documents", {
-        method: "POST",
-        headers: { origin: "https://arthax.vercel.app" },
-        body: fdFake,
-      })
-    );
-    expect(fakeRes.status).toBe(400);
-
-    // Zip bomb (excessive compression ratio)
-    const zipBomb = buildZipBuffer([
-      { name: "[Content_Types].xml", content: Buffer.from("<Types/>"), declaredUncompressedSize: 20 * 1024 * 1024 },
-      { name: "xl/workbook.xml", content: Buffer.from("<workbook/>") },
-    ]);
-    const fdBomb = new FormData();
-    fdBomb.set("title", "Bomb Sheet");
-    fdBomb.set("document_type", "TAX_DOCUMENT");
-    fdBomb.set(
-      "file",
-      new File([new Uint8Array(zipBomb)], "bomb.xlsx", {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      })
-    );
-    const bombRes = await docsPost(
-      new NextRequest("https://arthax.vercel.app/api/v1/wealth/documents", {
-        method: "POST",
-        headers: { origin: "https://arthax.vercel.app" },
-        body: fdBomb,
-      })
-    );
-    expect(bombRes.status).toBe(400);
-
-    // Valid OOXML XLSX + unowned linked_entity_id -> fails 404 ownership check (proving XLSX passed & IDOR blocked)
-    const validXlsx = buildZipBuffer([
-      { name: "[Content_Types].xml", content: Buffer.from("<Types/>") },
-      { name: "xl/workbook.xml", content: Buffer.from("<workbook/>") },
-    ]);
-    const fdValid = new FormData();
-    fdValid.set("title", "Valid Sheet");
-    fdValid.set("document_type", "TAX_DOCUMENT");
-    fdValid.set("linked_entity_type", "ACCOUNT");
-    fdValid.set("linked_entity_id", missingAccountId);
-    fdValid.set(
-      "file",
-      new File([new Uint8Array(validXlsx)], "valid.xlsx", {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      })
-    );
-    const idorRes = await docsPost(
-      new NextRequest("https://arthax.vercel.app/api/v1/wealth/documents", {
-        method: "POST",
-        headers: { origin: "https://arthax.vercel.app" },
-        body: fdValid,
-      })
-    );
-    expect(idorRes.status).toBe(404);
 
     // Invalid UUID on revisions endpoint
     const revRes = await revisionsGet(

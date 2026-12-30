@@ -16,8 +16,6 @@ import {
   ArrowRightLeft,
   Scale,
   ShieldAlert,
-  Search,
-  X,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -151,7 +149,7 @@ export default function LedgerSection() {
     expense: string | null;
     transfer: string | null;
   }>({ income: null, expense: null, transfer: null });
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchTerm] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Double-entry journals state
@@ -1033,27 +1031,6 @@ export default function LedgerSection() {
 
         {ledgerView === "passbook" && (
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="relative">
-              <Search size={13} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
-              <input
-                type="text"
-                aria-label="Search ledger entries"
-                placeholder="Filter description, category, account..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 pr-7 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none w-56 sm:w-64"
-              />
-              {searchTerm && (
-                <button
-                  type="button"
-                  aria-label="Clear ledger search"
-                  onClick={() => setSearchTerm("")}
-                  className="absolute right-2 top-2 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
             <Badge variant="outline" className="font-mono">
               {ledgerEntries.length} Entries • {isAllTime ? "All Time" : monthDisplayTitle}
             </Badge>

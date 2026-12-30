@@ -1905,6 +1905,148 @@ export type Database = {
           },
         ]
       }
+      forex_positions: {
+        Row: {
+          base_currency: string
+          broker: string | null
+          created_at: string
+          current_rate: number | null
+          direction: string
+          entry_rate: number
+          exit_date: string | null
+          exit_rate: number | null
+          id: string
+          margin_currency: string
+          margin_used: number
+          market_type: string
+          notes: string | null
+          opened_at: string
+          pair: string
+          quote_currency: string
+          realized_pnl: number | null
+          realized_pnl_currency: string | null
+          status: string
+          units: number
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          base_currency: string
+          broker?: string | null
+          created_at?: string
+          current_rate?: number | null
+          direction: string
+          entry_rate: number
+          exit_date?: string | null
+          exit_rate?: number | null
+          id?: string
+          margin_currency?: string
+          margin_used?: number
+          market_type?: string
+          notes?: string | null
+          opened_at: string
+          pair: string
+          quote_currency: string
+          realized_pnl?: number | null
+          realized_pnl_currency?: string | null
+          status?: string
+          units: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          base_currency?: string
+          broker?: string | null
+          created_at?: string
+          current_rate?: number | null
+          direction?: string
+          entry_rate?: number
+          exit_date?: string | null
+          exit_rate?: number | null
+          id?: string
+          margin_currency?: string
+          margin_used?: number
+          market_type?: string
+          notes?: string | null
+          opened_at?: string
+          pair?: string
+          quote_currency?: string
+          realized_pnl?: number | null
+          realized_pnl_currency?: string | null
+          status?: string
+          units?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      forex_trades: {
+        Row: {
+          action: string
+          broker: string | null
+          created_at: string
+          fee_currency: string
+          fees: number
+          id: string
+          notes: string | null
+          pair: string
+          pnl: number
+          pnl_currency: string
+          position_id: string | null
+          rate: number
+          side: string
+          trade_date: string
+          units: number
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          action?: string
+          broker?: string | null
+          created_at?: string
+          fee_currency?: string
+          fees?: number
+          id?: string
+          notes?: string | null
+          pair: string
+          pnl?: number
+          pnl_currency?: string
+          position_id?: string | null
+          rate: number
+          side: string
+          trade_date: string
+          units: number
+          user_id: string
+        }
+        Update: {
+          action?: string
+          broker?: string | null
+          created_at?: string
+          fee_currency?: string
+          fees?: number
+          id?: string
+          notes?: string | null
+          pair?: string
+          pnl?: number
+          pnl_currency?: string
+          position_id?: string | null
+          rate?: number
+          side?: string
+          trade_date?: string
+          units?: number
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "forex_trades_position_id_fkey"
+            columns: ["position_id"]
+            isOneToOne: false
+            referencedRelation: "forex_positions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       gmail_integrations: {
         Row: {
           access_token_encrypted: string | null

@@ -326,6 +326,29 @@ export function useAnalyticsQuery(month?: string, enabled = true) {
   });
 }
 
+export interface PassiveIncomeSummaryData {
+  monthlyEquivalent?: number;
+  expectedAnnualRunRate?: {
+    estimatedMonthlyAverage?: number;
+  };
+  [key: string]: unknown;
+}
+
+export function usePassiveIncomeQuery(enabled = true) {
+  const { user } = useAuth();
+  return useQuery<PassiveIncomeSummaryData | null>({
+    queryKey: ["passive_income", user?.id],
+    queryFn: async () => {
+      const res = await fetch("/api/v1/wealth/passive-income");
+      if (!res.ok) return null;
+      const json = await readJsonSafe<{ data?: PassiveIncomeSummaryData }>(res);
+      return json?.data ?? null;
+    },
+    enabled: !!user && enabled,
+    staleTime: 60 * 1000,
+  });
+}
+
 export interface RunwayForecastInput {
   liquid_cash: number;
   monthly_expenses: number[];

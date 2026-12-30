@@ -9,7 +9,6 @@ import {
   TrendingDown,
   ShieldCheck,
   RefreshCw,
-  Search,
   CheckCircle2,
   Layers,
   Check,
@@ -210,7 +209,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   };
 
   // Harvesting Filters & Multi-select
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery] = useState("");
   const [assetFilter, setAssetFilter] = useState<"all" | "equity" | "mutual_fund" | "bullion" | "crypto">("all");
   const [termFilter, setTermFilter] = useState<"all" | "STCG" | "LTCG">("all");
   const [sortBy, setSortBy] = useState<"savings" | "loss" | "holding">("savings");
@@ -1217,18 +1216,6 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
 
           {/* Filter Toolbar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-xs">
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)]" />
-              <input
-                type="text"
-                aria-label="Search symbol or fund for tax harvesting"
-                placeholder="Search symbol or fund..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs text-[var(--app-fg)] placeholder:text-[var(--app-muted)] focus:outline-hidden focus:border-emerald-500"
-              />
-            </div>
-
             <div className="flex items-center gap-2 flex-wrap">
               <div className="flex items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] p-0.5 flex-wrap">
                 {([

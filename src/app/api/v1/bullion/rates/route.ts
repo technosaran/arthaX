@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
 import { getAuthenticatedUser } from "@/utils/auth";
@@ -5,7 +6,7 @@ import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchLiveBullionRates } from "@/lib/backend/marketValuation";
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const requestId = extractRequestId(req);
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`bullion_rates:${clientIp}`, 120, 60);
@@ -49,3 +50,9 @@ export async function GET(req: NextRequest) {
     { headers }
   );
 }
+
+export const GET = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

@@ -7,7 +7,6 @@ import {
   Plus,
   Trash2,
   Pencil,
-  Search,
   CheckCircle2,
   ShieldCheck,
   Plane,
@@ -23,7 +22,6 @@ import {
   AlertTriangle,
   Play,
   Pause,
-  X,
   Target,
   Users,
 } from "lucide-react";
@@ -239,9 +237,9 @@ export default function GoalsSection() {
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   // Filters & Search
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "active" | "completed" | "paused">("ALL");
-  const [sortBy, setSortBy] = useState<"date" | "progress" | "amount" | "newest">("date");
+  const [sortBy] = useState<"date" | "progress" | "amount" | "newest">("date");
 
   // Modals state
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -1074,48 +1072,8 @@ export default function GoalsSection() {
             onChange={(val) => setStatusFilter(val)}
             size="sm"
           />
-
-          {/* Search Box */}
-          <div className="relative flex-1 min-w-[160px]">
-            <Search
-              size={14}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)] pointer-events-none"
-            />
-            <input
-              type="text"
-              aria-label="Search goals by title, category, or note"
-              placeholder="Search goals by title, category, or note..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-8 py-1.5 text-xs sm:text-sm rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] placeholder-[var(--app-muted)] focus:outline-hidden focus:border-[var(--app-accent)] transition-colors h-9"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
         </div>
 
-        {/* Right side: Sort Dropdown */}
-        <div className="flex items-center gap-1.5 self-end md:self-center flex-shrink-0 text-xs text-[var(--app-muted)]">
-          <span className="hidden sm:inline">Sort:</span>
-          <select
-            aria-label="Sort financial goals"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as "date" | "progress" | "amount" | "newest")}
-            className="px-2.5 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] cursor-pointer focus:outline-hidden focus:border-[var(--app-accent)] h-9"
-          >
-            <option value="date">Target Date (Soonest)</option>
-            <option value="progress">Highest Progress (%)</option>
-            <option value="amount">Largest Target (₹)</option>
-            <option value="newest">Recently Created</option>
-          </select>
-        </div>
       </div>
 
       {/* 4. Goals Cards Grid */}

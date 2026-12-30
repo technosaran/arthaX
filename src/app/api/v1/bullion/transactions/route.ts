@@ -1,3 +1,4 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
@@ -28,7 +29,7 @@ const TransactionSchema = z.object({
 });
 
 // GET: Fetch bullion transaction history
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const requestId = extractRequestId(req);
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
 
@@ -324,3 +325,9 @@ export async function POST(req: NextRequest) {
     return apiError("Failed to record transaction.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
   }
 }
+
+export const GET = createApiRoute({
+  auth: "optional",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

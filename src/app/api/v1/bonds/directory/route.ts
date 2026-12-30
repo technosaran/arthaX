@@ -1,9 +1,10 @@
+import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimit } from "@/utils/rateLimit";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { POPULAR_BONDS } from "@/utils/bondDirectory";
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   if (req) {
     const clientIp = getClientIp(req);
     const rl = await rateLimit(`bonds_dir:${clientIp}`, 120, 60);
@@ -27,3 +28,9 @@ export async function GET(req: NextRequest) {
     }
   );
 }
+
+export const GET = createApiRoute({
+  auth: "none",
+  rateLimit: false,
+  handler: async ({ req }) => handleGET(req),
+});

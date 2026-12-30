@@ -84,6 +84,10 @@ DECLARE
     'reconciliation_issue_events',
     'security_events'
   ];
+  v_batch_20261230 text[] := ARRAY[
+    'forex_positions',
+    'forex_trades'
+  ];
   v_strict_all boolean := COALESCE(NULLIF(current_setting('arthax.verify_strict_all', true), ''), '1') = '1';
   v_batch_present integer;
   v_batch_missing text[];
@@ -144,7 +148,7 @@ BEGIN
   --     - Strict mode (default '1'): ALL expansion batch tables must be present.
   --     - Live pre-migration backup mode ('0'): partial batch presence fails loudly;
   --       entire un-deployed future batches emit a warning instead of aborting backup upload.
-  FOREACH v_tbl IN ARRAY ARRAY['20261220_wealth', '20261221_truth_vault', '20261223_expansion', '20261227_wipe_audit', '20261229_ledger_security'] LOOP
+  FOREACH v_tbl IN ARRAY ARRAY['20261220_wealth', '20261221_truth_vault', '20261223_expansion', '20261227_wipe_audit', '20261229_ledger_security', '20261230_forex'] LOOP
     DECLARE
       v_batch_tables text[];
     BEGIN
@@ -156,8 +160,10 @@ BEGIN
         v_batch_tables := v_batch_20261223;
       ELSIF v_tbl = '20261227_wipe_audit' THEN
         v_batch_tables := v_batch_20261227;
-      ELSE
+      ELSIF v_tbl = '20261229_ledger_security' THEN
         v_batch_tables := v_batch_20261229;
+      ELSE
+        v_batch_tables := v_batch_20261230;
       END IF;
 
       SELECT

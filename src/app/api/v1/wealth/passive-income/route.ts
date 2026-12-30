@@ -27,18 +27,21 @@ export const GET = createApiRoute({
         .limit(1000),
       supabaseAdmin
         .from("stock_transactions")
-        .select("*")
+        .select("id, symbol, type, amount, quantity, price, transaction_date, notes")
         .eq("user_id", userId!)
         .limit(1000),
       supabaseAdmin
         .from("mutual_fund_transactions")
-        .select("*")
+        .select("id, scheme_name, type, amount, transaction_date, notes")
         .eq("user_id", userId!)
         .limit(1000),
-      supabaseAdmin.from("bond_holdings").select("*").eq("user_id", userId!),
+      supabaseAdmin
+        .from("bond_holdings")
+        .select("id, quantity, face_value, avg_buy_price, current_price, coupon_rate")
+        .eq("user_id", userId!),
       supabaseAdmin
         .from("bond_transactions")
-        .select("*")
+        .select("id, bond_name, isin, type, amount, transaction_date")
         .eq("user_id", userId!)
         .limit(1000),
       supabaseAdmin
@@ -51,7 +54,7 @@ export const GET = createApiRoute({
         .eq("user_id", userId!),
       supabaseAdmin
         .from("stock_holdings")
-        .select("*")
+        .select("id, quantity, avg_buy_price")
         .eq("user_id", userId!),
     ]);
 
@@ -208,7 +211,8 @@ export const GET = createApiRoute({
     // Expected annualized coupon / interest from bonds + SGBs + Active FDs
     let expectedAnnualBondCoupons = 0;
     for (const b of bondsRes.data || []) {
-      const qty = Number(b.quantity ?? b.units ?? 1) || 1;
+      const row = b as Record<string, unknown>;
+      const qty = Number(row.quantity ?? row.units ?? 1) || 1;
       const faceVal = Number(b.face_value ?? b.avg_buy_price ?? b.current_price ?? 0) || 0;
       const couponPct = Number(b.coupon_rate ?? 0) || 0;
       if (qty > 0 && faceVal > 0 && couponPct > 0) {
