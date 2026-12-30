@@ -1,14 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { forecastWealthScenariosTS } from "@/lib/engine/wealthForecastEngine";
-import { executeRiskAllocationTS } from "@/lib/engine/riskAllocationEngine";
 import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
+import { resolvePythonExecutable } from "@/utils/pythonService";
 import { detectAndParseWhatIfQuery } from "@/lib/backend/nlWhatIfEngine";
 import { postBalancedLedgerJournal, postExpenseJournal, postTransferJournal } from "@/lib/backend/ledgerJournal";
 import { handleRecordExpense } from "@/mcp/tools/recordAction";
 
 describe("Phase 2 Financial Engine & Accounting Upgrades", () => {
-  it("computes 1/3/5/10y wealth milestones and ordered Monte Carlo bands in TS parity", () => {
-    const res = forecastWealthScenariosTS({
+  it("computes 1/3/5/10y wealth milestones and ordered Monte Carlo bands in Python WealthForecastEngine", () => {
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
+    const payload = {
       currency: "INR",
       current_net_worth: 1_500_000,
       current_investments: 1_200_000,
@@ -17,7 +19,18 @@ describe("Phase 2 Financial Engine & Accounting Upgrades", () => {
       annual_volatility_pct: 14,
       random_seed: 123,
       num_simulations: 250,
-    });
+    };
+    const res = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from calculation_engine.modules.wealth_forecast_engine import forecast_wealth_scenarios; print(json.dumps(forecast_wealth_scenarios(json.loads(sys.stdin.read()))))"],
+        { input: JSON.stringify(payload), encoding: "utf8" }
+      )
+    ) as {
+      milestone_horizons: Record<string, { base_nominal: number }>;
+      monte_carlo_bands: Array<{ year: number; p10_nominal: number; p25_nominal: number; p50_median_nominal: number; p75_nominal: number; p90_nominal: number }>;
+      assumptions_vs_historical: { is_assumption_driven: boolean; historical_backtest_used: boolean };
+    };
 
     expect(Object.keys(res.milestone_horizons)).toEqual(["1y", "3y", "5y", "10y"]);
     expect(res.milestone_horizons["10y"].base_nominal).toBeGreaterThan(res.milestone_horizons["5y"].base_nominal);
@@ -34,17 +47,26 @@ describe("Phase 2 Financial Engine & Accounting Upgrades", () => {
     expect(res.assumptions_vs_historical.historical_backtest_used).toBe(false);
   });
 
-  it("computes sector concentration, MF overlap, and benchmark disclosure in TS RiskAllocationEngine", () => {
-    const res = executeRiskAllocationTS({
+  it("computes sector concentration, MF overlap, and benchmark disclosure in Python RiskAllocationEngine", () => {
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
+    const payload = {
       currency: "INR",
       holdings: [
-        { symbol: "TCS", asset_class: "equity", sector: "IT", current_value: 400_000 } as never,
-        { symbol: "INFY", asset_class: "equity", sector: "IT", current_value: 200_000 } as never,
-        { scheme_name: "HDFC Nifty 50 Index Direct Growth", asset_class: "mutual_fund", category: "Index", amc_name: "HDFC", current_value: 200_000 } as never,
-        { scheme_name: "UTI Nifty 50 Index Direct Growth", asset_class: "mutual_fund", category: "Index", amc_name: "UTI", current_value: 200_000 } as never,
+        { symbol: "TCS", asset_class: "equity", sector: "IT", current_value: 400_000 },
+        { symbol: "INFY", asset_class: "equity", sector: "IT", current_value: 200_000 },
+        { scheme_name: "HDFC Nifty 50 Index Direct Growth", asset_class: "mutual_fund", category: "Index", amc_name: "HDFC", current_value: 200_000 },
+        { scheme_name: "UTI Nifty 50 Index Direct Growth", asset_class: "mutual_fund", category: "Index", amc_name: "UTI", current_value: 200_000 },
       ],
       return_series: [0.02, -0.01, 0.03, 0.015, -0.005, 0.025],
-    });
+    };
+    const res = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from calculation_engine.modules.risk_allocation_engine import RiskAllocationEngine; print(json.dumps(RiskAllocationEngine().calculate(json.loads(sys.stdin.read()))))"],
+        { input: JSON.stringify(payload), encoding: "utf8" }
+      )
+    );
 
     expect(res.concentration_risk.sector_concentration?.sectors[0]).toEqual({
       sector: "IT",

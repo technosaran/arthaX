@@ -16,8 +16,8 @@ Every financial domain binds to a canonical schema, deterministic rounding rule,
 | **Net Worth** | `calculation_engine/modules/networth_engine.py` | `src/lib/engine/embeddedEngine.ts`, `src/mcp/tools/netWorth.ts`, `src/app/api/v1/analytics/route.ts` | `NETWORTH_FX-2.0.0` |
 | **Indian Tax & Harvesting** | `calculation_engine/modules/tax_engine.py`, `tax_rules_policy.py` | `src/utils/taxRules.ts`, `src/app/api/v1/analytics/tax/route.ts` | `IN_TAX-FA2025-2.1.0` |
 | **Fixed Income & FD** | `calculation_engine/modules/fixed_income_engine.py` | `src/lib/engine/fixedIncomeEngine.ts` | `FI_COMP-1.2.0` |
-| **F&O Greeks & Charges** | `calculation_engine/modules/fno_engine.py` | `src/utils/fnoCalculations.ts` | `FNO_QUANT-FA2026-2.1.0` |
-| **Portfolio & XIRR/TWR** | `calculation_engine/modules/portfolio_engine.py` | `src/lib/engine/portfolioEngine.ts` | `PORTFOLIO_FIFO_XIRR-2.1.0` |
+| **F&O Greeks & Charges** | `calculation_engine/modules/fno_engine.py` | Python-canonical (`/api/py/calculations/fno`, UI/positions via `src/utils/fnoCalculations.ts`) | `FNO_QUANT-FA2026-2.1.0` |
+| **Portfolio & XIRR/TWR** | `calculation_engine/modules/portfolio_engine.py` | Python-canonical (`/api/py/calculations/portfolio`, UI insights via `src/lib/engine/portfolioInsights.ts`) | `PORTFOLIO_FIFO_XIRR-2.1.0` |
 
 ---
 

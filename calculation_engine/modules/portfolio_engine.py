@@ -789,9 +789,9 @@ class PortfolioEngine(BaseCalculator):
         backed_holding_keys: set = set()
         anonymous_buy_total = Decimal("0.00")
 
-        buy_types = ("BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN", "DIVIDEND_REINVEST", "DRIP")
+        buy_types = ("BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN", "DEMERGER_IN", "DIVIDEND_REINVEST", "DRIP")
         contribution_types = ("CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN")
-        sell_types = ("SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT")
+        sell_types = ("SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION")
         withdrawal_types = ("WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT")
         income_types = ("DIVIDEND", "COUPON_PAYOUT", "INTEREST")
         charge_types = ("CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE")
@@ -866,6 +866,11 @@ class PortfolioEngine(BaseCalculator):
                 if charges > Decimal("0"):
                     cash_flows.append((d_val, -charges))
                 continue
+            if t_type in ("DEMERGER", "MERGER_OUT"):
+                dated_tx_rows.append((d_val, 1 if t_type == "DEMERGER" else 3, idx, t_type, tx, max(Decimal("0"), amt), qty, charges))
+                if charges > Decimal("0"):
+                    cash_flows.append((d_val, -charges))
+                continue
             if amt <= Decimal("0"):
                 if t_type in sell_types and qty > Decimal("0"):
                     zero_amt_sell_incomplete = True
@@ -875,6 +880,25 @@ class PortfolioEngine(BaseCalculator):
             if earliest_buy_date is None or d_val < earliest_buy_date:
                 earliest_buy_date = d_val
 
+            if t_type == "DEMERGER":
+                ratio = to_decimal(tx.get("cost_split_ratio") or tx.get("split_ratio") or tx.get("ratio") or 0)
+                if Decimal("0") < ratio < Decimal("1") and fifo_lots[instr_key]:
+                    retain_factor = Decimal("1") - ratio
+                    for lot in fifo_lots[instr_key]:
+                        lot[1] = lot[1] * retain_factor
+                        lot[2] = lot[2] * retain_factor
+                continue
+            if t_type == "MERGER_OUT":
+                remaining = qty
+                lots = fifo_lots[instr_key]
+                while remaining > Decimal("0.000001") and lots:
+                    lot = lots[0]
+                    take = min(remaining, lot[0])
+                    lot[0] -= take
+                    remaining -= take
+                    if lot[0] <= Decimal("0.000001"):
+                        lots.pop(0)
+                continue
             if t_type in buy_types:
                 cash_flows.append((d_val, -(amt + charges)))
                 total_contributions += amt
@@ -959,6 +983,25 @@ class PortfolioEngine(BaseCalculator):
                         lot[0] = lot[0] * ratio
                         lot[1] = lot[1] / ratio
                         lot[2] = lot[2] / ratio
+                continue
+            if t_type == "DEMERGER":
+                ratio = to_decimal(tx.get("cost_split_ratio") or tx.get("split_ratio") or tx.get("ratio") or 0)
+                if Decimal("0") < ratio < Decimal("1") and fifo_lots[instr_key]:
+                    retain_factor = Decimal("1") - ratio
+                    for lot in fifo_lots[instr_key]:
+                        lot[1] = lot[1] * retain_factor
+                        lot[2] = lot[2] * retain_factor
+                continue
+            if t_type == "MERGER_OUT":
+                remaining = qty
+                lots = fifo_lots[instr_key]
+                while remaining > Decimal("0.000001") and lots:
+                    lot = lots[0]
+                    take = min(remaining, lot[0])
+                    lot[0] -= take
+                    remaining -= take
+                    if lot[0] <= Decimal("0.000001"):
+                        lots.pop(0)
                 continue
             if t_type in buy_types:
                 if qty > Decimal("0"):

@@ -9,7 +9,9 @@ import {
   checkPythonServiceReadiness,
   DEFAULT_PYTHON_HEALTH_TIMEOUT_MS,
   DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+  getPythonProtectionBypassHeaders,
   getPythonServiceUrl,
+  getVercelPythonFallbackUrl,
 } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
@@ -19,19 +21,11 @@ import { emitDurableCalculationTelemetry } from "@/lib/backend/durableTelemetry"
 import { syncCashflowShortageNotifications } from "@/lib/backend/ledgerJournal";
 import {
   executeAnomalyDetectionTS,
-  executeBudgetAnalysisTS,
   executeCashRunwayTS,
-  executeDebtOptimizationTS,
-  executeFnoQuantTS,
-  executeGoalPlanningTS,
   executeHealthScoreFallbackTS,
   executeCashflow306090TS,
-  executeWealthForecastTS,
   executeScenarioSimulateTS,
   executeNetWorthTS,
-  executePortfolioMetricsTS,
-  executeRecurringPredictionTS,
-  executeRiskAllocationTS,
   executeTaxRegimesTS,
 } from "@/lib/engine/embeddedEngine";
 import { executeFixedIncomeTS } from "@/lib/engine/fixedIncomeEngine";
@@ -51,26 +45,27 @@ const DIRECT_PYTHON_ROUTES = new Set([
 const PYTHON_ONLY_POST_ROUTES = new Set([
   "expenses",
   "income",
+  "budget",
   "reconciliation",
   "investments",
+  "portfolio",
+  "portfolio-risk",
+  "debt",
+  "goals",
+  "fno",
   "tax",
+  "wealth-forecast",
   "wealth-modules",
+  "analytics/recurring-predict",
 ]);
 
 const EMBEDDED_FALLBACK_MODULES = [
-  "BudgetEngine",
   "NetWorthEngine",
-  "PortfolioEngine",
   "TaxRegimeEngine",
   "CashRunwayEngine",
   "AnomalyDetectionEngine",
-  "RecurringPredictionEngine",
-  "RiskAllocationEngine",
-  "DebtOptimizationEngine",
-  "GoalPlanningEngine",
-  "FnoQuantEngine",
   "HealthScoreEngine",
-  "WealthForecastEngine",
+  "ScenarioSimulationEngine",
   "FixedIncomeEngine",
 ];
 
@@ -150,36 +145,12 @@ function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>)
     case "analytics/anomalies":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeAnomalyDetectionTS(body as any);
-    case "analytics/recurring-predict":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeRecurringPredictionTS(body as any);
-    case "budget":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeBudgetAnalysisTS(body as any);
-    case "portfolio":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executePortfolioMetricsTS(body as any);
-    case "portfolio-risk":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeRiskAllocationTS(body as any);
-    case "debt":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeDebtOptimizationTS(body as any);
-    case "goals":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeGoalPlanningTS(body as any);
-    case "fno":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeFnoQuantTS(body as any);
     case "health-score":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeHealthScoreFallbackTS(body as any);
     case "forecast/cashflow":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeCashflow306090TS(body as any);
-    case "wealth-forecast":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeWealthForecastTS(body as any);
     case "scenario-simulate":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeScenarioSimulateTS(body as any);
@@ -589,7 +560,7 @@ export async function POST(
 
   const isFallbackCapable = !PYTHON_ONLY_POST_ROUTES.has(subPath);
   const calcStart = Date.now();
-  const pyResult = await callPythonCalculationService({
+  let pyResult = await callPythonCalculationService({
     baseUrl,
     path: targetPath,
     method: "POST",
@@ -603,6 +574,31 @@ export async function POST(
       ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
     },
   });
+
+  const vercelFallbackUrl =
+    typeof getVercelPythonFallbackUrl === "function"
+      ? getVercelPythonFallbackUrl(baseUrl)
+      : null;
+  if (!pyResult.ok && (pyResult.status >= 500 || pyResult.retryableFailure) && vercelFallbackUrl) {
+    const fallbackPyResult = await callPythonCalculationService({
+      baseUrl: vercelFallbackUrl,
+      path: targetPath,
+      method: "POST",
+      body,
+      timeoutMs: isFallbackCapable ? DEFAULT_PYTHON_REQUEST_TIMEOUT_MS : 5000,
+      maxRetries: 0,
+      headers: {
+        ...getPythonProtectionBypassHeaders(),
+        "X-Request-Id": requestId,
+        "X-User-Id": userId,
+        ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+      },
+    });
+    if (fallbackPyResult.ok || fallbackPyResult.status < 500) {
+      pyResult = fallbackPyResult;
+    }
+  }
 
   if (pyResult.ok && pyResult.data) {
     recordCalculationTelemetry({

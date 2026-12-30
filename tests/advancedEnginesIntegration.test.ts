@@ -3,11 +3,8 @@ import { NextRequest } from "next/server";
 import {
   executeAnomalyDetectionTS,
   executeCashRunwayTS,
-  executeDebtOptimizationTS,
-  executeFnoQuantTS,
-  executeGoalPlanningTS,
-  executeRiskAllocationTS,
 } from "@/lib/engine/embeddedEngine";
+import { analyzeFnoStrategy, calculateOptionGreeks, calculateIcaiFnoTurnover } from "@/utils/fnoCalculations";
 
 const mockAuthUser = vi.fn();
 const mockFetch = vi.fn();
@@ -32,75 +29,24 @@ vi.mock("@/utils/pythonService", async (importOriginal) => {
 vi.stubGlobal("fetch", mockFetch);
 
 describe("Embedded Engine Phase-2 Re-exports, FnoQuant Wrapper & Parity Fields", () => {
-  it("exports executeRiskAllocationTS, executeDebtOptimizationTS, executeGoalPlanningTS, and executeFnoQuantTS", () => {
-    const risk = executeRiskAllocationTS({
-      holdings: [
-        { symbol: "NIFTY", asset_class: "equity", current_value: 75000 },
-        { symbol: "GILT", asset_class: "debt_bonds", current_value: 25000 },
-      ],
-      monthly_investment_surplus: 10000,
-    });
-    expect(risk.portfolio_value).toBe("100000.00");
-    expect(risk.asset_allocation.inflow_only_rebalance.applicable).toBe(true);
+  it("supports F&O Greeks, strategy analysis, and ICAI turnover directly via fnoCalculations", () => {
+    const greeks = calculateOptionGreeks(24000, 24200, 30 / 365, 0.065, 0.16, "CE", 0);
+    expect(greeks.moneyness).toBe("OTM");
 
-    const debt = executeDebtOptimizationTS({
-      loan: { principal: 500000, apr_pct: 10.5, tenure_months: 36 },
-      monthly_net_income: 80000,
-    });
-    expect(debt.amortization?.monthly_emi).toBe("16251.22");
-    expect(debt.foir_metrics?.risk_band).toBe("HEALTHY");
-
-    const goal = executeGoalPlanningTS({
-      category: "Education",
-      target_amount: 1000000,
-      current_amount: 100000,
-      months_remaining: 60,
-      expected_return_pct: 12,
-      random_seed: 42,
-    });
-    expect(goal.inflation_rate_pct).toBe(9);
-    expect(goal.required_monthly_sip).toBeGreaterThan(0);
-
-    const fno = executeFnoQuantTS({
-      option: {
-        spot: 24000,
-        strike: 24200,
-        time_to_expiry_years: 30 / 365,
-        volatility: 0.16,
-        option_type: "CE",
-      },
-      iv_solve: {
-        market_price: 250,
-        spot: 24000,
-        strike: 24000,
-        time_to_expiry_years: 30 / 365,
-        option_type: "CE",
-      },
-      legs: [
+    const strategy = analyzeFnoStrategy(
+      [
         { instrument_type: "CE", side: "BUY", strike: 24000, quantity: 50, entry_price: 200 },
         { instrument_type: "CE", side: "SELL", strike: 24200, quantity: 50, entry_price: 110 },
       ],
-      spot: 24000,
-      trades: [
-        { instrument_type: "FUT", side: "BUY", quantity: 50, entry_price: 24000, exit_price: 24200 },
-      ],
-      charges: { instrument_type: "CE", side: "BUY", quantity: 25, price: 150 },
-    });
+      24000
+    );
+    expect(strategy.strategyName).toBe("Bull Call Spread");
+    expect(strategy.netEntryCashflow.toFixed(2)).toBe("-4500.00");
 
-    expect(fno.success).toBe(true);
-    expect(fno._engine).toBe("ts_embedded_engine");
-    expect(fno.data.option_greeks?.moneyness).toBe("OTM");
-    expect(fno.data.implied_volatility?.converged).toBe(true);
-    expect(fno.data.strategy_analysis?.strategy_name).toBe("Bull Call Spread");
-    expect(fno.data.strategy_analysis?.net_entry_cashflow).toBe("-4500.00");
-    expect(fno.data.icai_turnover_audit?.total_turnover).toBe("10000.00");
-    expect(fno.data.zerodha_charges?.brokerage).toBe("1.13");
-
-    expect(() =>
-      executeFnoQuantTS({
-        legs: [{ instrument_type: "CE", side: "BUY", strike: 24000, quantity: 50, entry_price: 150 }],
-      })
-    ).toThrow(/spot/i);
+    const icai = calculateIcaiFnoTurnover([
+      { instrument_type: "FUT", side: "BUY", quantity: 50, entry_price: 24000, exit_price: 24200 },
+    ]);
+    expect(icai.totalTurnover.toFixed(2)).toBe("10000.00");
   });
 
   it("exposes cashflow_at_risk_95_monthly and safe_daily_discretionary_spend in executeCashRunwayTS", () => {
@@ -148,7 +94,7 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
     mockFetch.mockRejectedValue(new Error("Python service unreachable"));
   });
 
-  it("serves embedded TS fallback for portfolio-risk, debt, goals, fno, and GET health", async () => {
+  it("fails cleanly with 503 for Python-only routes (portfolio-risk, debt, goals, fno) when Python is unreachable", async () => {
     const { GET, POST } = await import("@/app/api/v1/calculations/[...path]/route");
 
     const healthRes = await GET(new NextRequest("https://arthax.vercel.app/api/v1/calculations/health"), {
@@ -156,10 +102,11 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
     });
     expect(healthRes.status).toBe(200);
     const healthJson = await healthRes.json();
-    expect(healthJson.active_modules).toContain("RiskAllocationEngine");
-    expect(healthJson.active_modules).toContain("DebtOptimizationEngine");
-    expect(healthJson.active_modules).toContain("GoalPlanningEngine");
-    expect(healthJson.active_modules).toContain("FnoQuantEngine");
+    expect(healthJson.python_only_routes).toContain("portfolio-risk");
+    expect(healthJson.python_only_routes).toContain("debt");
+    expect(healthJson.python_only_routes).toContain("goals");
+    expect(healthJson.python_only_routes).toContain("fno");
+    expect(healthJson.python_only_routes).toContain("portfolio");
 
     const postFallback = async (subPath: string, payload: Record<string, unknown>) => {
       const req = new NextRequest(`https://arthax.vercel.app/api/v1/calculations/${subPath}`, {
@@ -173,18 +120,12 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
     const riskRes = await postFallback("portfolio-risk", {
       holdings: [{ symbol: "TCS", asset_class: "equity", current_value: 100000 }],
     });
-    expect(riskRes.status).toBe(200);
-    const riskJson = await riskRes.json();
-    expect(riskJson._engine).toBe("ts_embedded_fallback");
-    expect(riskJson.portfolio_value).toBe("100000.00");
+    expect(riskRes.status).toBe(503);
 
     const debtRes = await postFallback("debt", {
       loan: { principal: 500000, apr_pct: 10.5, tenure_months: 36 },
     });
-    expect(debtRes.status).toBe(200);
-    const debtJson = await debtRes.json();
-    expect(debtJson._engine).toBe("ts_embedded_fallback");
-    expect(debtJson.amortization.monthly_emi).toBe("16251.22");
+    expect(debtRes.status).toBe(503);
 
     const goalsRes = await postFallback("goals", {
       category: "Emergency Fund",
@@ -194,10 +135,7 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
       expected_return_pct: 7,
       random_seed: 42,
     });
-    expect(goalsRes.status).toBe(200);
-    const goalsJson = await goalsRes.json();
-    expect(goalsJson._engine).toBe("ts_embedded_fallback");
-    expect(goalsJson.inflation_rate_pct).toBe(6);
+    expect(goalsRes.status).toBe(503);
 
     const fnoRes = await postFallback("fno", {
       legs: [
@@ -206,9 +144,6 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
       ],
       spot: 24000,
     });
-    expect(fnoRes.status).toBe(200);
-    const fnoJson = await fnoRes.json();
-    expect(fnoJson._engine).toBe("ts_embedded_fallback");
-    expect(fnoJson.strategy_analysis.strategy_name).toBe("Bull Call Spread");
+    expect(fnoRes.status).toBe(503);
   });
 });

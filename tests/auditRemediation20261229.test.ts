@@ -6,9 +6,10 @@ import { hashTelegramLinkToken } from "@/utils/telegram";
 import { validateMobileApiUrl, validateMobileSupabaseConfig } from "../mobile/src/api/envGuard";
 import { normalizeApiBaseUrl } from "../mobile/src/api/webApiClientCore";
 import { calculateGenuineCashFlow, calculateTaxHarvesting } from "../mobile/src/engine/afceCore";
+import { execFileSync } from "node:child_process";
 import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
-import { executeRiskAllocationTS } from "@/lib/engine/riskAllocationEngine";
 import { analyzeTaxGainHarvesting } from "@/utils/taxRules";
+import { resolvePythonExecutable } from "@/utils/pythonService";
 
 describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
   beforeEach(() => {
@@ -130,12 +131,21 @@ describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
   });
 
   it("matches Risk Allocation liquid/overnight funds to cash and crypto wrappers to crypto, and Old Regime 87A relief", () => {
-    const risk = executeRiskAllocationTS({
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
+    const riskPayload = {
       holdings: [
         { symbol: "LIQUIDBEES", type: "mutual_fund", scheme_name: "HDFC Liquid Fund", current_value: 100000 },
         { symbol: "BTCETF", type: "etf", scheme_name: "Bitcoin ETF", current_value: 50000 },
       ],
-    });
+    };
+    const risk = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from calculation_engine.modules.risk_allocation_engine import RiskAllocationEngine; print(json.dumps(RiskAllocationEngine().calculate(json.loads(sys.stdin.read()))))"],
+        { input: JSON.stringify(riskPayload), encoding: "utf8" }
+      )
+    ) as { concentration_risk: { holding_weights: Array<{ symbol: string; asset_class: string }> } };
     expect(risk.concentration_risk.holding_weights.find((w) => w.symbol === "LIQUIDBEES")?.asset_class).toBe("cash");
     expect(risk.concentration_risk.holding_weights.find((w) => w.symbol === "BTCETF")?.asset_class).toBe("crypto");
 

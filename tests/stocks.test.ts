@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { addMoney, subMoney, mulMoney, divMoney, roundMoney, percentMoney } from "@/utils/money";
-import { executePortfolioMetricsTS } from "@/lib/engine/embeddedEngine";
+import { addMoney, subMoney, mulMoney, divMoney, roundMoney, percentMoney, sumMoney } from "@/utils/money";
 
 describe("Indian Stock Market & Zerodha Kite Portfolio Logic", () => {
   it("calculates weighted average price when buying additional shares via money engine", () => {
@@ -33,18 +32,19 @@ describe("Indian Stock Market & Zerodha Kite Portfolio Logic", () => {
     expect(realizedPnL).toBe(1980);
   });
 
-  it("calculates overall portfolio value, P&L, and returns percentage via real executePortfolioMetricsTS", () => {
-    const res = executePortfolioMetricsTS({
-      holdings: [
-        { symbol: "RELIANCE", quantity: 10, avg_buy_price: 1200, current_price: 1350 },
-        { symbol: "TCS", quantity: 25, avg_buy_price: 400, current_price: 380 },
-      ],
-    });
+  it("calculates overall portfolio value, P&L, and returns percentage via money engine", () => {
+    const holdings = [
+      { symbol: "RELIANCE", quantity: 10, avg_buy_price: 1200, current_price: 1350 },
+      { symbol: "TCS", quantity: 25, avg_buy_price: 400, current_price: 380 },
+    ];
+    const totalInvested = sumMoney(holdings.map((h) => mulMoney(h.quantity, h.avg_buy_price)));
+    const currentValuation = sumMoney(holdings.map((h) => mulMoney(h.quantity, h.current_price)));
+    const unrealizedPnl = subMoney(currentValuation, totalInvested);
 
-    expect(Number(res.total_invested)).toBe(22000);
-    expect(Number(res.current_valuation)).toBe(23000);
-    expect(Number(res.unrealized_pnl)).toBe(1000);
-    expect(percentMoney(Number(res.unrealized_pnl), Number(res.total_invested), { clamp: false })).toBe(4.55);
+    expect(totalInvested).toBe(22000);
+    expect(currentValuation).toBe(23000);
+    expect(unrealizedPnl).toBe(1000);
+    expect(percentMoney(unrealizedPnl, totalInvested, { clamp: false })).toBe(4.55);
   });
 
   it("calculates day's P&L and change percentage", () => {

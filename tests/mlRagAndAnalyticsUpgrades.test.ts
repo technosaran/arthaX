@@ -1,11 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import {
   executeAnomalyDetectionTS,
   executeCashRunwayTS,
-  executePortfolioMetricsTS,
-  executeRecurringPredictionTS,
 } from "@/lib/engine/embeddedEngine";
+import { resolvePythonExecutable } from "@/utils/pythonService";
 import { retrieveFinancialRagContext } from "@/utils/financialRag";
 import * as authHelper from "@/utils/auth";
 import * as aiAskRoute from "@/app/api/v1/ai/ask/route";
@@ -77,8 +77,10 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
     expect(res.forecast_insight).toContain("Cashflow-positive");
   });
 
-  it("predicts cadence-based recurring bills and upcoming 30-day commitments in TS fallback", () => {
-    const res = executeRecurringPredictionTS({
+  it("predicts cadence-based recurring bills and upcoming 30-day commitments via Python RecurringBillPredictor", () => {
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
+    const payload = {
       reference_date: "2026-12-01",
       horizon_days: 30,
       transactions: [
@@ -88,14 +90,23 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
         { id: "j1", title: "JIOFIBER", amount: 1178, date: "2026-10-05", category: "Utilities", is_recurring: true },
         { id: "j2", title: "JIOFIBER", amount: 1178, date: "2026-11-05", category: "Utilities", is_recurring: true },
       ],
-    });
+    };
+    const res = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from datetime import date; from calculation_engine.intelligence.recurring_predictor import predict_recurring_subscriptions; p=json.loads(sys.stdin.read()); print(json.dumps(predict_recurring_subscriptions(p['transactions'], horizon_days=p['horizon_days'], reference_date=date.fromisoformat(p['reference_date']))))"],
+        { input: JSON.stringify(payload), encoding: "utf8" }
+      )
+    );
     expect(res.subscriptions_detected).toBe(2);
     expect(res.untracked_count).toBe(1);
     expect(res.upcoming_horizon_total).toBe(1827);
   });
 
-  it("computes portfolio asset allocation, single-position risk alerts, and tax harvesting signals in TS", () => {
-    const res = executePortfolioMetricsTS({
+  it("computes portfolio asset allocation, single-position risk alerts, and tax harvesting signals in Python", () => {
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
+    const payload = {
       valuation_date: "2026-12-11",
       holdings: [
         {
@@ -115,7 +126,14 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
           purchase_date: "2026-06-01",
         },
       ],
-    });
+    };
+    const res = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from calculation_engine.modules.portfolio_engine import PortfolioEngine; print(json.dumps(PortfolioEngine().calculate(json.loads(sys.stdin.read()))))"],
+        { input: JSON.stringify(payload), encoding: "utf8" }
+      )
+    );
 
     expect(res.asset_class_allocation[0].asset_class).toBe("equity");
     expect(res.concentration_analytics.single_position_risk_alerts.length).toBe(1);
@@ -248,7 +266,9 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
     });
 
     it("unifies cross-key isin/symbol FIFO buckets and infers SPLIT ratio when split_ratio is omitted", () => {
-      const res = executePortfolioMetricsTS({
+      const pyExe = resolvePythonExecutable();
+      expect(pyExe).toBeTruthy();
+      const payload = {
         valuation_date: "2026-01-01",
         holdings: [],
         transactions: [
@@ -276,7 +296,14 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
             transaction_date: "2025-06-01",
           },
         ],
-      });
+      };
+      const res = JSON.parse(
+        execFileSync(
+          pyExe!,
+          ["-c", "import json,sys; from calculation_engine.modules.portfolio_engine import PortfolioEngine; print(json.dumps(PortfolioEngine().calculate(json.loads(sys.stdin.read()))))"],
+          { input: JSON.stringify(payload), encoding: "utf8" }
+        )
+      );
 
       expect(res.realized_pnl_incomplete).toBe(false);
       expect(res.realized_pnl).toBe("4000.00");

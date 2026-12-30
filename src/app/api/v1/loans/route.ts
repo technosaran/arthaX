@@ -5,7 +5,6 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { roundMoney, sumMoney } from "@/utils/money";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { calculateAmortizationTS } from "@/lib/engine/debtEngine";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
@@ -34,6 +33,49 @@ const UpdateLoanSchema = CreateLoanSchema.partial().extend({
   id: z.string().uuid(),
 });
 
+function computeBasicLoanAmortization(
+  principal: number,
+  aprPct: number,
+  tenureMonths: number,
+  explicitEmi?: number
+) {
+  const n = Math.max(1, Math.trunc(tenureMonths));
+  const monthlyRate = Math.max(0, aprPct) / 100 / 12;
+  let emi = explicitEmi && explicitEmi > 0 ? explicitEmi : 0;
+  if (emi <= 0) {
+    if (monthlyRate === 0) {
+      emi = roundMoney(principal / n);
+    } else {
+      const factor = Math.pow(1 + monthlyRate, n);
+      emi = roundMoney((principal * monthlyRate * factor) / (factor - 1));
+    }
+  }
+  let balance = principal;
+  let totalInterest = 0;
+  let months = 0;
+  while (balance > 0.005 && months < 600) {
+    months += 1;
+    const interest = roundMoney(balance * monthlyRate);
+    let payment = emi;
+    if (payment <= interest && monthlyRate > 0) {
+      payment = roundMoney(interest + Math.min(balance, 1));
+    }
+    if (payment >= balance + interest) {
+      totalInterest = roundMoney(totalInterest + interest);
+      balance = 0;
+      break;
+    }
+    totalInterest = roundMoney(totalInterest + interest);
+    balance = roundMoney(balance + interest - payment);
+  }
+  return {
+    monthly_emi: emi,
+    total_interest: totalInterest,
+    total_payment: roundMoney(principal + totalInterest),
+    tenure_months_actual: months,
+  };
+}
+
 function computeLoanSummaryFields(loan: Record<string, unknown>) {
   const outstanding = Number(loan.outstanding_principal ?? 0) || 0;
   const apr = Number(loan.annual_interest_rate ?? 0) || 0;
@@ -48,17 +90,17 @@ function computeLoanSummaryFields(loan: Record<string, unknown>) {
     };
   }
 
-  const amort = calculateAmortizationTS({
-    principal: outstanding,
-    apr_pct: apr,
-    tenure_months: Math.max(1, remainingMonths),
-    emi: storedEmi > 0 ? storedEmi : undefined,
-  });
+  const amort = computeBasicLoanAmortization(
+    outstanding,
+    apr,
+    Math.max(1, remainingMonths),
+    storedEmi > 0 ? storedEmi : undefined
+  );
 
   return {
-    computed_emi: Number(amort.monthly_emi) || storedEmi,
-    remaining_interest_estimate: Number(amort.total_interest) || 0,
-    remaining_total_payable: Number(amort.total_payment) || outstanding,
+    computed_emi: amort.monthly_emi || storedEmi,
+    remaining_interest_estimate: amort.total_interest || 0,
+    remaining_total_payable: amort.total_payment || outstanding,
     amortization_months_remaining: amort.tenure_months_actual ?? remainingMonths,
   };
 }
@@ -176,12 +218,12 @@ export const POST = createApiRoute({
 
     let resolvedEmi = body.emi_amount;
     if (!resolvedEmi || resolvedEmi <= 0) {
-      const amort = calculateAmortizationTS({
-        principal: body.outstanding_principal > 0 ? body.outstanding_principal : body.original_principal,
-        apr_pct: body.annual_interest_rate,
-        tenure_months: body.remaining_months && body.remaining_months > 0 ? body.remaining_months : body.tenure_months,
-      });
-      resolvedEmi = Number(amort.monthly_emi) || 0;
+      const amort = computeBasicLoanAmortization(
+        body.outstanding_principal > 0 ? body.outstanding_principal : body.original_principal,
+        body.annual_interest_rate,
+        body.remaining_months && body.remaining_months > 0 ? body.remaining_months : body.tenure_months
+      );
+      resolvedEmi = amort.monthly_emi || 0;
     }
 
     const { data, error } = await supabaseAdmin

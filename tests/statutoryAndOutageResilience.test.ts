@@ -33,9 +33,10 @@ vi.mock("@/utils/redis", () => ({
   getUserCacheKey: (uid: string, key: string) => `arthax:cache:${uid}:${key}`,
 }));
 
+import { execFileSync } from "node:child_process";
 import { calculateZerodhaCharges, resolveFnoSttSchedule } from "@/utils/fnoCalculations";
 import { calculateFdMaturityTS, calculateFdPrematureWithdrawalTS } from "@/lib/engine/fixedIncomeEngine";
-import { executePortfolioMetricsTS } from "@/lib/engine/portfolioEngine";
+import { resolvePythonExecutable } from "@/utils/pythonService";
 import { rateLimit, checkAndSetIdempotencyStrict, resetRateLimitRedisCooldownForTest } from "@/utils/rateLimit";
 import { invalidateUserL1Cache, getTenantVersionedCache } from "@/utils/tenantCache";
 import { POST as postFamilyReconcile } from "@/app/api/v1/family/reconcile/route";
@@ -123,19 +124,28 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(prem.premature_value).toBe(1063980.16);
   });
 
-  it("computes DEMERGER + DEMERGER_IN & MERGER_OUT/MERGER_IN corporate action cost carryover parity in TS", () => {
+  it("computes DEMERGER + DEMERGER_IN & MERGER_OUT/MERGER_IN corporate action cost carryover in Python", () => {
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
     const txs = [
       { symbol: "OLD_CO", type: "BUY", quantity: 100, price: 500, amount: 50000, transaction_date: "2022-05-01" },
       { symbol: "OLD_CO", type: "MERGER_OUT", quantity: 100, transaction_date: "2025-01-15" },
       { symbol: "NEW_CO", type: "MERGER_IN", quantity: 50, price: 1000, amount: 50000, transaction_date: "2025-01-15" },
       { symbol: "NEW_CO", type: "SELL", quantity: 50, price: 1400, amount: 70000, transaction_date: "2025-07-01" },
     ];
-    const out = executePortfolioMetricsTS({
+    const payload = {
       holdings: [],
       transactions: txs,
       current_valuation: 0,
       valuation_date: "2026-12-21",
-    });
+    };
+    const out = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from calculation_engine.modules.portfolio_engine import PortfolioEngine; print(json.dumps(PortfolioEngine().calculate(json.loads(sys.stdin.read()))))"],
+        { input: JSON.stringify(payload), encoding: "utf8" }
+      )
+    ) as { realized_pnl: string; realized_pnl_incomplete: boolean };
     expect(Number(out.realized_pnl)).toBe(20000);
     expect(out.realized_pnl_incomplete).toBe(false);
   });

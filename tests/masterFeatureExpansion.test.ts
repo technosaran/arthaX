@@ -14,7 +14,6 @@ import {
   executeFixedIncomeTS,
 } from "@/lib/engine/fixedIncomeEngine";
 import { executeHealthScoreTS } from "@/lib/engine/healthScoreEngine";
-import { executePortfolioMetricsTS } from "@/lib/engine/portfolioEngine";
 import { simulateWhatIfScenarioTS } from "@/lib/engine/wealthForecastEngine";
 import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 import { calculateSurchargeWithMarginalRelief } from "@/utils/taxRules";
@@ -781,7 +780,9 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(sim.delta.horizon_net_worth_delta).toBe(60001.20);
     });
 
-    it("reconciles SPLIT, BONUS, DEMERGER (Sec 49(2C)), and tax-neutral MERGER_OUT (Sec 47(vii)) in TS portfolio engine", () => {
+    it("reconciles SPLIT, BONUS, DEMERGER (Sec 49(2C)), and tax-neutral MERGER_OUT (Sec 47(vii)) in Python portfolio engine", () => {
+      const pyExe = resolvePythonExecutable();
+      expect(pyExe).toBeTruthy();
       const txs = [
         { symbol: "XYZ", type: "BUY", quantity: 100, price: 200, amount: 20000, transaction_date: "2023-01-10" },
         { symbol: "XYZ", type: "SPLIT", split_ratio: 2, transaction_date: "2023-06-01" },
@@ -790,12 +791,19 @@ print(json.dumps({"fi": fi, "hs": hs}))
         { symbol: "XYZ", type: "SELL", quantity: 120, price: 150, amount: 18000, transaction_date: "2025-02-10" },
         { symbol: "XYZ", type: "MERGER_OUT", quantity: 30, transaction_date: "2026-06-01" },
       ];
-      const out = executePortfolioMetricsTS({
+      const payload = {
         holdings: [{ symbol: "XYZ", quantity: 100, avg_buy_price: 37.5, current_price: 150, invested_amount: 3750 }],
         transactions: txs,
         current_valuation: 15000,
         valuation_date: "2026-12-21",
-      });
+      };
+      const out = JSON.parse(
+        execFileSync(
+          pyExe!,
+          ["-c", "import json,sys; from calculation_engine.modules.portfolio_engine import PortfolioEngine; print(json.dumps(PortfolioEngine().calculate(json.loads(sys.stdin.read()))))"],
+          { input: JSON.stringify(payload), encoding: "utf8" }
+        )
+      ) as { realized_pnl: string; realized_pnl_incomplete: boolean };
 
       expect(Number(out.realized_pnl)).toBe(9000);
       expect(out.realized_pnl_incomplete).toBe(false);

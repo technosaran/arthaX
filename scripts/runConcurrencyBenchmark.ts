@@ -18,7 +18,6 @@ import { performance } from "node:perf_hooks";
 import { PGlite } from "@electric-sql/pglite";
 import {
   executeNetWorthTS,
-  executePortfolioMetricsTS,
   executeTaxRegimesTS,
 } from "../src/lib/engine/embeddedEngine";
 import { calculateZerodhaCharges } from "../src/utils/fnoCalculations";
@@ -82,31 +81,9 @@ async function benchTypeScriptEngines(tier: number): Promise<LatencySummary> {
     Array.from({ length: tier }, async (_, idx) => {
       const s = performance.now();
       try {
-        const portfolio = executePortfolioMetricsTS({
-          valuation_date: "2026-12-18",
-          holdings: [
-            {
-              symbol: "INFY",
-              quantity: 50,
-              avg_price: 1400,
-              current_price: 1650 + (idx % 20),
-              purchase_date: "2025-01-10",
-            },
-          ],
-          transactions: [
-            {
-              symbol: "INFY",
-              type: "BUY",
-              quantity: 50,
-              price: 1400,
-              amount: 70000,
-              transaction_date: "2025-01-10",
-            },
-          ],
-        });
         const netWorth = executeNetWorthTS({
           accounts: [{ id: "a1", name: "HDFC", type: "Bank", classification: "asset", balance: 250000 }],
-          stocks: [{ quantity: 50, current_price: 1650, avg_buy_price: 1400 }],
+          stocks: [{ quantity: 50, current_price: 1650 + (idx % 20), avg_buy_price: 1400 }],
         });
         const tax = executeTaxRegimesTS({
           gross_income: 1275000 + (idx % 5) * 10000,
@@ -118,7 +95,6 @@ async function benchTypeScriptEngines(tier: number): Promise<LatencySummary> {
         });
 
         if (
-          portfolio.absolute_return_percent_defined === null ||
           Number(netWorth.net_worth) <= 0 ||
           tax.newRegime.totalTax < 0 ||
           charges.totalCharges <= 0

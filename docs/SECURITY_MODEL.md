@@ -1,6 +1,6 @@
 # ArthaX Security Model
 
-> **Authoritative Security Reference** — Synchronized with [docs/architecture/SECURITY_MODEL.md](./architecture/SECURITY_MODEL.md) and [docs/PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md).
+> **Authoritative Security Reference** — Synchronized with [docs/PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md).
 
 ## 1. Identity, Authentication & Tenant Isolation
 

@@ -3,8 +3,6 @@ import { NextRequest } from "next/server";
 import {
   executeCashRunwayTS,
   executeAnomalyDetectionTS,
-  executeBudgetAnalysisTS,
-  executePortfolioMetricsTS,
   executeNetWorthTS,
 } from "@/lib/engine/embeddedEngine";
 import { getSupabaseAdmin } from "@/utils/supabase/admin";
@@ -60,26 +58,11 @@ describe("TS fallback engines parity & solvency metrics", () => {
     expect(res.items[0].id).toBe("7");
   });
 
-  it("matches normalized budget categories and calculates portfolio XIRR/HHI", () => {
-    const budgetRes = executeBudgetAnalysisTS({
-      budgets: [{ id: "b1", category: "Groceries & Essentials", amount: 10000 }],
-      expenses: [{ id: "e1", category: "groceries", amount: 4000, expense_date: "2026-11-12" }],
-      target_month: "2026-11",
+  it("validates NetWorth classification === 'asset' and solvency metrics", () => {
+    const nw = executeNetWorthTS({
+      accounts: [{ id: "a1", name: "HDFC", type: "Bank", classification: "asset", balance: 10000 }],
     });
-    expect(Number(budgetRes.category_budgets[0].spent_amount)).toBe(4000);
-    expect(Number(budgetRes.category_budgets[0].remaining_amount)).toBe(6000);
-
-    const portfolioRes = executePortfolioMetricsTS({
-      holdings: [
-        { symbol: "INFY", quantity: 10, avg_buy_price: 1000, current_price: 1200, created_at: "2025-01-01" },
-      ],
-      transactions: [
-        { type: "BUY", amount: 10000, transaction_date: "2025-01-01" },
-      ],
-    });
-    expect(Number(portfolioRes.total_invested)).toBe(10000);
-    expect(Number(portfolioRes.current_valuation)).toBe(12000);
-    expect(portfolioRes.concentration_analytics.herfindahl_index_hhi).toBe(10000);
+    expect(Number(nw.net_worth)).toBe(10000);
   });
 
   it("honors explicit classification === 'asset' and returns solvency metrics in executeNetWorthTS", () => {

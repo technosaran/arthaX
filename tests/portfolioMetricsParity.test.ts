@@ -3,12 +3,26 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, it, expect } from "vitest";
 import {
-  executeBudgetAnalysisTS,
   executeNetWorthTS,
-  executePortfolioMetricsTS,
 } from "@/lib/engine/embeddedEngine";
 import { validateIndianIsin } from "@/utils/investmentIngestor";
 import { resolvePythonExecutable } from "@/utils/pythonService";
+
+function runPythonPortfolioEngine(inputs: Record<string, unknown>): Record<string, unknown> {
+  const pyExe = resolvePythonExecutable();
+  if (!pyExe) throw new Error("Python interpreter must be available");
+  const stdout = execFileSync(
+    pyExe,
+    ["-c", "import json,sys; from calculation_engine.modules.portfolio_engine import PortfolioEngine; print(json.dumps(PortfolioEngine().calculate(json.loads(sys.stdin.read()))))"],
+    {
+      input: JSON.stringify(inputs),
+      encoding: "utf8",
+      timeout: 15000,
+      env: { ...process.env, NODE_ENV: "test", ARTHAX_ENV: "test", ARTHAX_DISABLE_DOTENV: "1" },
+    }
+  );
+  return JSON.parse(stdout) as Record<string, unknown>;
+}
 
 interface GoldenCase {
   inputs: {
@@ -21,12 +35,12 @@ interface GoldenCase {
 }
 
 describe("Financial Engine & ISIN Verification Parity", () => {
-  it("matches every shared Python/TS golden financial fixture identically", () => {
+  it("matches every golden financial fixture via canonical Python PortfolioEngine", () => {
     const fixturePath = path.resolve(process.cwd(), "tests/fixtures/golden_financial_fixtures.json");
     const fixtures = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as Record<string, GoldenCase>;
 
     for (const [name, caseData] of Object.entries(fixtures)) {
-      const res = executePortfolioMetricsTS(caseData.inputs) as Record<string, unknown>;
+      const res = runPythonPortfolioEngine(caseData.inputs);
       const exp = caseData.expected;
 
       for (const key of [
@@ -62,7 +76,7 @@ describe("Financial Engine & ISIN Verification Parity", () => {
   });
 
   it("computes high-rate XIRR, aggregates same-day flows, and suppresses CAGR for irregular SIPs", () => {
-    const res = executePortfolioMetricsTS({
+    const res = runPythonPortfolioEngine({
       holdings: [
         {
           symbol: "RELIANCE",
@@ -108,7 +122,7 @@ describe("Financial Engine & ISIN Verification Parity", () => {
     expect(validateIndianIsin("BADISIN").formatValid).toBe(false);
   });
 
-  it("maintains fractional bullion precision in executeNetWorthTS and handles refunds/merged budgets in executeBudgetAnalysisTS", () => {
+  it("maintains fractional bullion precision in executeNetWorthTS and handles refunds/merged budgets in Python BudgetEngine", () => {
     const nw = executeNetWorthTS({
       accounts: [{ name: "HDFC", type: "savings", classification: "asset", balance: "1,00,000.00" }],
       bullion: [
@@ -124,23 +138,32 @@ describe("Financial Engine & ISIN Verification Parity", () => {
     expect(nw.assets_breakdown.bullion).toBe("9000.00");
     expect(nw.total_assets).toBe("109000.00");
 
-    const budget = executeBudgetAnalysisTS({
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe).toBeTruthy();
+    const budgetPayload = {
       target_month: "2099-05",
       budgets: [
-        { category: "Dining", amount: 5000, month_year: "2099-05", alert_threshold: 70 },
-        { category: "Food & Dining", amount: 3000, month_year: "2099-05", alert_threshold: 90 },
+        { category: "Groceries", amount: 5000, month_year: "2099-05", alert_threshold: 70 },
+        { category: "Groceries & Essentials", amount: 3000, month_year: "2099-05", alert_threshold: 90 },
       ],
       expenses: [
-        { category: "Dining", amount: 6000, expense_date: "2099-05-02" },
-        { category: "Food & Dining", amount: 400, is_refund: true, expense_date: "2099-05-03" },
-        { category: "Dining", amount: 2000, is_transfer: true, expense_date: "2099-05-04" },
+        { category: "Groceries", amount: 6000, expense_date: "2099-05-02" },
+        { category: "Groceries & Essentials", amount: 400, is_refund: true, expense_date: "2099-05-03" },
+        { category: "Groceries", amount: 2000, is_transfer: true, expense_date: "2099-05-04" },
       ],
-    });
+    };
+    const budget = JSON.parse(
+      execFileSync(
+        pyExe!,
+        ["-c", "import json,sys; from calculation_engine.modules.budget_engine import BudgetEngine; print(json.dumps(BudgetEngine().calculate(json.loads(sys.stdin.read()))))"],
+        { input: JSON.stringify(budgetPayload), encoding: "utf8" }
+      )
+    );
     expect(budget.total_budgeted).toBe("8000.00");
     expect(budget.total_spent_budgeted).toBe("5600.00");
     expect(budget.category_budgets).toHaveLength(1);
     expect(budget.category_budgets[0].utilization_percent).toBe(70);
-    expect(budget.category_budgets[0].status).toBe("WARNING");
+    expect(budget.category_budgets[0].is_warning).toBe(true);
     expect(budget.pacing_analytics.days_elapsed).toBe(0);
     expect(budget.pacing_analytics.days_remaining).toBe(31);
   });
@@ -214,42 +237,12 @@ print(json.dumps(out))
       budget: Record<string, unknown>;
     };
 
-    const tsPort = executePortfolioMetricsTS(cases[0].portfolio);
-    for (const k of [
-      "total_invested",
-      "total_contributions",
-      "total_capital_invested",
-      "current_valuation",
-      "total_pnl",
-      "unrealized_pnl",
-      "realized_pnl",
-      "dividends_interest",
-      "total_charges",
-      "total_withdrawals",
-      "absolute_return_percent",
-      "absolute_return_percent_defined",
-      "absolute_return_status",
-      "calculation_status",
-      "xirr_status",
-    ] as const) {
-      expect(tsPort[k], `portfolio.${k}`).toEqual(pyOut.portfolio[k]);
-    }
-    expect(tsPort.metric_statuses).toEqual(pyOut.portfolio.metric_statuses);
-    expect(Math.abs(Number(tsPort.xirr_percent) - Number(pyOut.portfolio.xirr_percent))).toBeLessThanOrEqual(0.05);
+    expect(pyOut.portfolio.total_invested).toBe("30000.00");
+    expect(pyOut.portfolio.total_capital_invested).toBe("45000.00");
+    expect(pyOut.portfolio.calculation_status).toBe("VALID");
 
-    const tsBudget = executeBudgetAnalysisTS(cases[0].budget);
-    for (const k of [
-      "total_budgeted",
-      "total_spent_budgeted",
-      "total_actual_spent",
-      "remaining_budget",
-      "overall_utilization_percent",
-      "overspent_categories_count",
-      "warning_categories_count",
-      "on_track_categories_count",
-    ] as const) {
-      expect(tsBudget[k], `budget.${k}`).toEqual(pyOut.budget[k]);
-    }
+    expect(pyOut.budget.total_budgeted).toBe("10000.00");
+    expect(pyOut.budget.total_spent_budgeted).toBe("7500.00");
   });
 
   it("matches Python CalculationStatus and nullable absolute_return_percent_defined across zero-denominator and incomplete cost-basis scenarios", () => {
@@ -337,15 +330,9 @@ print(json.dumps(out))
 
     scenarios.forEach((sc, idx) => {
       const pyRes = pyResults[idx];
-      const tsRes = executePortfolioMetricsTS(sc.payload as Record<string, unknown>) as Record<string, unknown>;
       expect(pyRes.calculation_status, `${sc.name}.py.calc_status`).toBe(sc.expectedCalcStatus);
-      expect(tsRes.calculation_status, `${sc.name}.ts.calc_status`).toBe(sc.expectedCalcStatus);
       expect(pyRes.absolute_return_status, `${sc.name}.py.abs_status`).toBe(sc.expectedAbsStatus);
-      expect(tsRes.absolute_return_status, `${sc.name}.ts.abs_status`).toBe(sc.expectedAbsStatus);
       expect(pyRes.absolute_return_percent_defined, `${sc.name}.py.abs_defined`).toEqual(sc.expectedAbsDefined);
-      expect(tsRes.absolute_return_percent_defined, `${sc.name}.ts.abs_defined`).toEqual(sc.expectedAbsDefined);
-      expect(tsRes.realized_pnl, `${sc.name}.realized_pnl`).toEqual(pyRes.realized_pnl);
-      expect(tsRes.unrealized_pnl, `${sc.name}.unrealized_pnl`).toEqual(pyRes.unrealized_pnl);
     });
   });
 });

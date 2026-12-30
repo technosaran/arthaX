@@ -9,7 +9,6 @@ import {
   evaluateFnoPortfolio,
   reconcilePositionExecutions,
 } from "@/utils/fnoCalculations";
-import { executeFnoQuantTS } from "@/lib/engine/embeddedEngine";
 
 const mockAuthUser = vi.fn();
 const mockInvalidateCaches = vi.fn();
@@ -282,8 +281,8 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
     expect(nextExit.isDuplicateExecutionId).toBe(true);
   });
 
-  it("supports embedded TS engine portfolio_valuation & execution_reconciliation parity", () => {
-    const out = executeFnoQuantTS({
+  it("supports fnoCalculations portfolio_valuation & execution_reconciliation parity", () => {
+    const pv = evaluateFnoPortfolio({
       positions: [
         {
           id: "p1",
@@ -299,14 +298,11 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
           status: "OPEN",
         },
       ],
-      valuation_date: "2026-12-17",
+      valuationDate: "2026-12-17",
     });
-    const pv = out.data.portfolio_valuation as {
-      summary: { margin_status: string; total_capital_deployed: string | null; total_unrealized_pnl: string | null };
-    };
-    expect(pv.summary.margin_status).toBe("UNAVAILABLE");
-    expect(pv.summary.total_capital_deployed).toBeNull();
-    expect(pv.summary.total_unrealized_pnl).toBe("2500.00");
+    expect(pv.summary.marginStatus).toBe("UNAVAILABLE");
+    expect(pv.summary.totalCapitalDeployed).toBeNull();
+    expect(pv.summary.totalUnrealizedPnL).toBe(2500);
   });
 
   it("supports partial exits and execution_id deduplication in /api/v1/fno/positions PUT", async () => {

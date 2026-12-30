@@ -200,9 +200,9 @@ describe("Full-Project Audit Remediation Regression Suite (2026-12-20)", () => {
     expect(seenKeys).toEqual(["mobile-key-123"]);
   });
 
-  it("goalEngine resolves reference_date in Asia/Kolkata rather than UTC", () => {
-    const src = fs.readFileSync(path.join(rootDir, "src/lib/engine/goalEngine.ts"), "utf8");
-    expect(src).toContain('timeZone: "Asia/Kolkata"');
+  it("Python goal_engine resolves reference_date in Asia/Kolkata rather than UTC", () => {
+    const src = fs.readFileSync(path.join(rootDir, "calculation_engine/modules/goal_engine.py"), "utf8");
+    expect(src).toContain("today_ist");
   });
 
   it("workspace wipe verification covers fno_executions", () => {
