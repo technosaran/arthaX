@@ -244,7 +244,7 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
         headers: {
           "Content-Type": "application/json",
           Origin: "https://arthax.vercel.app",
-          "X-Idempotency-Key": "fx-sq-fail-rollback-1",
+          "X-Idempotency-Key": "test-idem-1",
         },
         body: JSON.stringify({
           action: "SQUARE_OFF",
@@ -269,7 +269,7 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
       headers: {
         "Content-Type": "application/json",
         Origin: "https://arthax.vercel.app",
-        "X-Idempotency-Key": "fx-sq-partial-idem-1",
+        "X-Idempotency-Key": "test-idem-2",
       },
       body: JSON.stringify({
         action: "SQUARE_OFF",
