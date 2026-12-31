@@ -50,6 +50,8 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "dompurify": "^3.5.2"
+    "dompurify": "^3.5.2",
+    "glob": "^15.0.14",
+    "minimatch": "^11.0.26"
   }
 }

@@ -121,6 +121,7 @@ export default function ForexSection() {
   const [exitRateInput, setExitRateInput] = useState("");
   const [exitUnitsInput, setExitUnitsInput] = useState("");
   const [exitFeesInput, setExitFeesInput] = useState("0");
+  const [exitFeeCurrency, setExitFeeCurrency] = useState("INR");
   const [exitNotesInput, setExitNotesInput] = useState("");
 
   // Edit / Rate update modal state
@@ -260,6 +261,7 @@ export default function ForexSection() {
           exit_rate: exitRate,
           units: exitUnits,
           fees: Number.isFinite(fees) && fees >= 0 ? fees : 0,
+          fee_currency: exitFeeCurrency,
           notes: exitNotesInput.trim() || null,
         }),
       });
@@ -770,6 +772,7 @@ export default function ForexSection() {
                           setExitRateInput(String(pos.effectiveRate));
                           setExitUnitsInput(String(pos.units));
                           setExitFeesInput("0");
+                          setExitFeeCurrency("INR");
                           setExitNotesInput("");
                         }}
                       >
@@ -950,14 +953,33 @@ export default function ForexSection() {
               required
             />
           </div>
-          <Input
-            label="Exit Brokerage / Spread Fee (INR)"
-            type="number"
-            min="0"
-            step="any"
-            value={exitFeesInput}
-            onChange={(e) => setExitFeesInput(e.target.value)}
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <Input
+                label="Exit Brokerage / Spread Fee"
+                type="number"
+                min="0"
+                step="any"
+                value={exitFeesInput}
+                onChange={(e) => setExitFeesInput(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--app-muted)] mb-1" htmlFor="fx-exit-fee-ccy">
+                Fee Currency
+              </label>
+              <select
+                id="fx-exit-fee-ccy"
+                value={exitFeeCurrency}
+                onChange={(e) => setExitFeeCurrency(e.target.value)}
+                className="w-full h-10 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-xs font-mono font-bold text-[var(--app-fg)] fintech-focus"
+              >
+                {Array.from(new Set(["INR", "USD", squareOffPos?.quote_currency || "INR"])).map((ccy) => (
+                  <option key={ccy} value={ccy}>{ccy}</option>
+                ))}
+              </select>
+            </div>
+          </div>
           <Input
             label="Exit Notes (Optional)"
             type="text"

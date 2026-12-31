@@ -4473,6 +4473,27 @@ export type Database = {
         Args: { p_key: string; p_user_id: string }
         Returns: undefined
       }
+      fn_create_forex_position_atomic: {
+        Args: {
+          p_broker: string | null
+          p_base_currency: string
+          p_current_rate: number | null
+          p_direction: string
+          p_entry_rate: number
+          p_fee_currency: string
+          p_fees: number
+          p_margin_currency: string
+          p_margin_used: number
+          p_market_type: string
+          p_notes?: string | null
+          p_opened_at: string
+          p_pair: string
+          p_quote_currency: string
+          p_units: number
+          p_user_id: string
+        }
+        Returns: Json
+      }
       fn_square_off_fno_position_atomic: {
         Args: {
           p_brokerage: number
@@ -4484,6 +4505,23 @@ export type Database = {
           p_notes?: string
           p_position_id: string
           p_stt: number
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      fn_square_off_forex_position_atomic: {
+        Args: {
+          p_exit_date: string
+          p_exit_rate: number
+          p_exit_units: number
+          p_expected_open_units?: number | null
+          p_fee_currency: string
+          p_fees: number
+          p_leg_pnl: number
+          p_notes?: string | null
+          p_pnl_currency: string
+          p_position_id: string
+          p_updated_realized_pnl: number
           p_user_id: string
         }
         Returns: Json

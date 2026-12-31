@@ -188,26 +188,152 @@ export function calculateForexRealizedPnl(params: {
   entryRate: number;
   exitRate: number;
   quoteCurrency: string;
+  fees?: number;
+  feeCurrency?: string;
   feesQuoteOrInr?: number;
   quotes?: Record<string, ForexQuote>;
 }): {
   pnlQuote: number;
+  grossPnlQuote: number;
   pnlInr: number | null;
   pipsDelta: number;
+  feeInQuote: number | null;
+  feeInInr: number | null;
+  feeConversionMissing: boolean;
 } {
   const units = Math.max(0, Number(params.units) || 0);
   const entryRate = Number(params.entryRate) || 0;
   const exitRate = Number(params.exitRate) || 0;
+  const quoteCurrency = params.quoteCurrency.trim().toUpperCase();
   const rawDiff =
     params.direction === "SHORT" ? entryRate - exitRate : exitRate - entryRate;
-  const pipSize = getForexPipSize(params.quoteCurrency);
+  const pipSize = getForexPipSize(quoteCurrency);
   const pipsDelta = Math.round((rawDiff / pipSize) * 10) / 10;
-  const pnlQuote = roundMoney(rawDiff * units);
-  const toInr = params.quotes ? resolveRateToInr(params.quoteCurrency, params.quotes) : params.quoteCurrency.toUpperCase() === "INR" ? 1 : null;
-  const fees = Math.max(0, Number(params.feesQuoteOrInr || 0));
-  const pnlInr = toInr !== null ? roundMoney(subMoney(mulMoney(pnlQuote, toInr), fees)) : null;
+  const grossPnlQuote = roundMoney(rawDiff * units);
 
-  return { pnlQuote, pnlInr, pipsDelta };
+  const quotes = params.quotes || {};
+  const toInr =
+    Object.keys(quotes).length > 0
+      ? resolveRateToInr(quoteCurrency, quotes)
+      : quoteCurrency === "INR"
+      ? 1
+      : null;
+
+  const rawFees = Math.max(0, Number(params.fees ?? params.feesQuoteOrInr ?? 0));
+  const feeCurrency = (params.feeCurrency || "INR").trim().toUpperCase();
+
+  let feeInQuote: number | null = 0;
+  let feeInInr: number | null = 0;
+  let feeConversionMissing = false;
+
+  if (rawFees > 0) {
+    if (feeCurrency === quoteCurrency) {
+      feeInQuote = roundMoney(rawFees);
+    } else {
+      const convQuote = convertForexAmount(rawFees, feeCurrency, quoteCurrency, quotes);
+      feeInQuote = convQuote ? convQuote.converted : null;
+    }
+
+    if (feeCurrency === "INR") {
+      feeInInr = roundMoney(rawFees);
+    } else {
+      const feeToInr = resolveRateToInr(feeCurrency, quotes);
+      feeInInr = feeToInr !== null ? roundMoney(mulMoney(rawFees, feeToInr)) : null;
+    }
+
+    if (feeInQuote === null && feeInInr === null) {
+      feeConversionMissing = true;
+    } else if (feeCurrency !== "INR" && feeInInr === null) {
+      feeConversionMissing = true;
+    } else if (feeCurrency !== quoteCurrency && feeInQuote === null && toInr === null) {
+      feeConversionMissing = true;
+    }
+  }
+
+  const pnlQuote = feeInQuote !== null ? roundMoney(subMoney(grossPnlQuote, feeInQuote)) : grossPnlQuote;
+  const pnlInr =
+    toInr !== null && feeInInr !== null
+      ? roundMoney(subMoney(mulMoney(grossPnlQuote, toInr), feeInInr))
+      : null;
+
+  return {
+    pnlQuote,
+    grossPnlQuote,
+    pnlInr,
+    pipsDelta,
+    feeInQuote,
+    feeInInr,
+    feeConversionMissing,
+  };
+}
+
+export function resolveCombinedForexRealizedPnl(params: {
+  priorRealizedPnl: number | null | undefined;
+  priorRealizedCurrency: string | null | undefined;
+  newLegPnlQuote: number;
+  newLegPnlInr: number | null;
+  quoteCurrency: string;
+  quotes: Record<string, ForexQuote>;
+}):
+  | {
+      ok: true;
+      legPnl: number;
+      totalRealizedPnl: number;
+      currency: string;
+    }
+  | {
+      ok: false;
+      code: "FX_CONVERSION_UNAVAILABLE";
+      error: string;
+    } {
+  const quoteCcy = params.quoteCurrency.trim().toUpperCase();
+  const priorVal = Number(params.priorRealizedPnl || 0);
+  const priorCcy = (params.priorRealizedCurrency || "").trim().toUpperCase();
+
+  // Preferred target currency is INR when live/direct INR conversion exists; otherwise quoteCurrency.
+  const newPreferredCcy = params.newLegPnlInr !== null ? "INR" : quoteCcy;
+  const newPreferredVal = params.newLegPnlInr !== null ? params.newLegPnlInr : params.newLegPnlQuote;
+
+  if (Math.abs(priorVal) < 1e-9 || !priorCcy || priorCcy === newPreferredCcy) {
+    return {
+      ok: true,
+      legPnl: roundMoney(newPreferredVal),
+      totalRealizedPnl: roundMoney(addMoney(priorVal, newPreferredVal)),
+      currency: newPreferredCcy,
+    };
+  }
+
+  // Try converting prior realized P&L into the new preferred currency (e.g. USD -> INR)
+  const priorConverted = convertForexAmount(priorVal, priorCcy, newPreferredCcy, params.quotes);
+  if (priorConverted !== null) {
+    return {
+      ok: true,
+      legPnl: roundMoney(newPreferredVal),
+      totalRealizedPnl: roundMoney(addMoney(priorConverted.converted, newPreferredVal)),
+      currency: newPreferredCcy,
+    };
+  }
+
+  // Otherwise try expressing the new leg in the prior realized currency (e.g. INR -> USD or quoteCcy)
+  const newInPriorCcy =
+    priorCcy === quoteCcy
+      ? { converted: roundMoney(params.newLegPnlQuote), effectiveRate: 1 }
+      : convertForexAmount(newPreferredVal, newPreferredCcy, priorCcy, params.quotes);
+
+  if (newInPriorCcy !== null) {
+    return {
+      ok: true,
+      legPnl: roundMoney(newInPriorCcy.converted),
+      totalRealizedPnl: roundMoney(addMoney(priorVal, newInPriorCcy.converted)),
+      currency: priorCcy,
+    };
+  }
+
+  return {
+    ok: false,
+    code: "FX_CONVERSION_UNAVAILABLE",
+    error: `Cannot aggregate prior realized P&L (${priorCcy}) with current exit (${newPreferredCcy}) without live FX conversion rates.`,
+  };
 }
 
 export function evaluateForexPortfolio(

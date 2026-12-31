@@ -70,7 +70,8 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
       feesQuoteOrInr: 25,
       quotes: SAMPLE_QUOTES,
     });
-    expect(longInr.pnlQuote).toBe(1000);
+    expect(longInr.grossPnlQuote).toBe(1000);
+    expect(longInr.pnlQuote).toBe(975);
     expect(longInr.pnlInr).toBe(975);
     expect(longInr.pipsDelta).toBe(100);
 
@@ -83,7 +84,8 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
       feesQuoteOrInr: 100,
       quotes: SAMPLE_QUOTES,
     });
-    expect(shortEurUsd.pnlQuote).toBe(100);
+    expect(shortEurUsd.grossPnlQuote).toBe(100);
+    expect(shortEurUsd.pnlQuote).toBe(98.82);
     expect(shortEurUsd.pnlInr).toBe(8400);
     expect(shortEurUsd.pipsDelta).toBe(100);
   });
