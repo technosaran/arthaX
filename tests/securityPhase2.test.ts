@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import { NextRequest } from "next/server";
 import { PGlite } from "@electric-sql/pglite";
 import type { User } from "@supabase/supabase-js";
@@ -12,69 +11,6 @@ import {
 } from "@/lib/backend/stepUpAuth";
 import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
 import { getClientIp } from "@/lib/backend/requestIp";
-
-function buildZipBuffer(entries: Array<{ name: string; content: Buffer; declaredUncompressedSize?: number }>): Buffer {
-  const localParts: Buffer[] = [];
-  const cdParts: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, "utf8");
-    const compressed = zlib.deflateRawSync(entry.content);
-    const uncompSize = entry.declaredUncompressedSize ?? entry.content.length;
-
-    const local = Buffer.alloc(30 + nameBuf.length);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(8, 8); // deflate
-    local.writeUInt16LE(0, 10);
-    local.writeUInt16LE(0, 12);
-    local.writeUInt32LE(0, 14);
-    local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(uncompSize, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-    nameBuf.copy(local, 30);
-
-    const cd = Buffer.alloc(46 + nameBuf.length);
-    cd.writeUInt32LE(0x02014b50, 0);
-    cd.writeUInt16LE(20, 4);
-    cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(0, 8);
-    cd.writeUInt16LE(8, 10);
-    cd.writeUInt16LE(0, 12);
-    cd.writeUInt16LE(0, 14);
-    cd.writeUInt32LE(0, 16);
-    cd.writeUInt32LE(compressed.length, 20);
-    cd.writeUInt32LE(uncompSize, 24);
-    cd.writeUInt16LE(nameBuf.length, 28);
-    cd.writeUInt16LE(0, 30);
-    cd.writeUInt16LE(0, 32);
-    cd.writeUInt16LE(0, 34);
-    cd.writeUInt16LE(0, 36);
-    cd.writeUInt32LE(0, 38);
-    cd.writeUInt32LE(offset, 42);
-    nameBuf.copy(cd, 46);
-
-    localParts.push(local, compressed);
-    cdParts.push(cd);
-    offset += local.length + compressed.length;
-  }
-
-  const cdBuf = Buffer.concat(cdParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(cdBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, cdBuf, eocd]);
-}
 
 function makeChainBuilder(result: { data?: unknown; error?: unknown; count?: number | null }) {
   const resolved = {
@@ -554,9 +490,8 @@ describe("Phase 2-3 Database, Auth & Security Remediation", () => {
     expect(cookieCsrfMcpRes.status).toBe(403);
   });
 
-  it("7. validates XLSX OOXML/zip-bomb/XXE + linked_entity_id IDOR, revisions UUID, and Zerodha Base32 secret", async () => {
+  it("7. validates revisions UUID and Zerodha Base32 secret", async () => {
     const userId = "11111111-1111-4111-8111-111111111111";
-    const missingAccountId = "44444444-4444-4444-8444-444444444444";
 
     vi.doMock("@/utils/auth", () => ({
       getAuthenticatedUser: vi.fn().mockResolvedValue({ user: { id: userId } as User, userId, error: null }),

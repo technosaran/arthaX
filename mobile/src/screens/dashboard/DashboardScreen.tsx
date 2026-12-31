@@ -43,6 +43,7 @@ export const DashboardScreen = ({ navigation }: any) => {
     insights,
     netWorthHistory,
     cryptoTotalUsd,
+    forexTotalUsd,
     isPrivacyMasked,
     isRefreshing,
     refreshData,
@@ -151,6 +152,14 @@ export const DashboardScreen = ({ navigation }: any) => {
               {isPrivacyMasked
                 ? '$••••••'
                 : `$${cryptoTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
+            </Text>
+          )}
+          {forexTotalUsd > 0 && (
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#a78bfa', marginTop: 2 }}>
+              Open Forex Desk Notional:{' '}
+              {isPrivacyMasked
+                ? '$••••••'
+                : `$${forexTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
             </Text>
           )}
 

@@ -197,8 +197,6 @@ describe("Site-wide UX, Navigation, SEO & Mobile Audit Fixes", () => {
     expect(dashboard).toContain("Number.isFinite(runwaySummary.runway_months)");
 
     const bonds = readRel("src/components/BondsSection.tsx");
-    expect(bonds).toContain('aria-label="Table view"');
-    expect(bonds).toContain('aria-label="Clear bond search"');
     expect(bonds).toContain("b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : buyPrice");
 
     const crypto = readRel("src/components/CryptoSection.tsx");

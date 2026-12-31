@@ -133,8 +133,10 @@ try {
     await client.fetchSecurityStatus();
     await client.revokeOtherSessions();
     await client.fetchWealthForecast({ current_net_worth: 500000, monthly_surplus: 25000, horizon_years: 10 });
+    await client.fetchForexPositions(true);
+    await client.fetchForexRates(['USD/INR', 'EUR/USD']);
 
-    assert.equal(calls.length, 9);
+    assert.equal(calls.length, 11);
     assert.match(calls[0].url, /\/api\/v1\/analytics\?month=2026-12$/);
     assert.match(calls[1].url, /\/api\/v1\/transactions\?type=all&limit=100&cursor=c1$/);
     assert.equal(calls[3].method, 'POST');
@@ -142,6 +144,8 @@ try {
     assert.equal(calls[5].method, 'PATCH');
     assert.match(calls[7].url, /\/api\/v1\/security\/sessions\/revoke$/);
     assert.match(calls[8].url, /\/api\/v1\/calculations\/wealth-forecast$/);
+    assert.match(calls[9].url, /\/api\/v1\/forex\/positions\?refresh=true$/);
+    assert.match(calls[10].url, /\/api\/v1\/forex\/rates\?pairs=USD%2FINR%2CEUR%2FUSD$/);
   });
 
   await runCase('money & afceCore enforce integer-paise precision and net worth liability/overdraft math', () => {

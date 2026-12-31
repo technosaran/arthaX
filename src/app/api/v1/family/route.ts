@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { fetchAllPagedRows, isValidUuid } from "@/lib/backend/queryParams";
 import { syncFamilyMemberCurrentSpending } from "@/lib/backend/familySpending";
+import { postExpenseJournal } from "@/lib/backend/ledgerJournal";
 import { isMissingColumnError } from "@/utils/supabaseErrors";
 import { roundMoney } from "@/utils/money";
 import { getLocalDateString } from "@/utils/monthUtils";
@@ -214,6 +215,19 @@ export const POST = createApiRoute({
       if (expError) {
         logger.error("Failed to record family transfer expense RPC", "FamilyAPI", expError, { userId });
         return apiError("Could not record money transfer to family member.", "DATABASE_ERROR", 500, undefined, req);
+      }
+
+      const createdExpenseId = (rpcResult as { expense_id?: string } | null)?.expense_id;
+      if (createdExpenseId) {
+        await postExpenseJournal({
+          userId: userId!,
+          expenseId: createdExpenseId,
+          accountId: body.account_id || null,
+          amount,
+          date: effectiveDate,
+          title: `Money sent to ${member.name}`,
+          category: "Family & Child Care",
+        });
       }
 
       const syncResult = await syncFamilyMemberCurrentSpending(userId!, [String(member.id)]);

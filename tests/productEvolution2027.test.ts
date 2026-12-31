@@ -112,8 +112,50 @@ print(json.dumps(out))
     expect(tsSim.loan_prepayment_impact).toEqual(py.sim.loan_prepayment_impact);
   });
 
-  it("validates .xlsx ZIP headers and rejects spoofed CSV/XLSX uploads", async () => {
-    const validZip = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])], "bank_export.xlsx", {
+  it("validates .xlsx OOXML ZIP headers and rejects spoofed CSV/XLSX uploads", async () => {
+    const zlib = await import("node:zlib");
+    const entries = [
+      { name: "[Content_Types].xml", content: Buffer.from("<Types/>", "utf8") },
+      { name: "xl/workbook.xml", content: Buffer.from("<workbook/>", "utf8") },
+    ];
+    const localParts: Buffer[] = [];
+    const cdParts: Buffer[] = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nameBuf = Buffer.from(e.name, "utf8");
+      const comp = zlib.deflateRawSync(e.content);
+      const local = Buffer.alloc(30 + nameBuf.length);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(8, 8);
+      local.writeUInt32LE(comp.length, 18);
+      local.writeUInt32LE(e.content.length, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(local, 30);
+      const cd = Buffer.alloc(46 + nameBuf.length);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(8, 10);
+      cd.writeUInt32LE(comp.length, 20);
+      cd.writeUInt32LE(e.content.length, 24);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      nameBuf.copy(cd, 46);
+      localParts.push(local, comp);
+      cdParts.push(cd);
+      offset += local.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    const zipBytes = Buffer.concat([...localParts, cdBuf, eocd]);
+
+    const validZip = new File([new Uint8Array(zipBytes)], "bank_export.xlsx", {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     });
     const ok = await validateUploadedStatementFile(validZip, { allowXlsx: true });
@@ -255,10 +297,11 @@ print(json.dumps(out))
     expect(cf.internalTransfersTotal).toBe(20000);
   });
 
-  it("registers Wealth Vault tab in Sidebar NAV_ITEMS", async () => {
+  it("registers Forex tab in Sidebar NAV_ITEMS and omits removed Wealth Vault", async () => {
     const { NAV_ITEMS } = await import("@/components/Sidebar");
-    const wealthTab = NAV_ITEMS.find((item) => item.id === "wealth");
-    expect(wealthTab).toBeDefined();
-    expect(wealthTab?.label).toBe("Wealth Vault");
+    const forexTab = NAV_ITEMS.find((item) => item.id === "forex");
+    expect(forexTab).toBeDefined();
+    expect(forexTab?.label).toBe("Forex");
+    expect(NAV_ITEMS.find((item) => item.id === "wealth")).toBeUndefined();
   });
 });

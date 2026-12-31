@@ -149,6 +149,10 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
     expect(bullionJson.fxAvailable).toBe(false);
     expect(bullionJson.rates.usdinr).toBeNull();
 
+    vi.resetModules();
+    vi.doMock("@/utils/rateLimit", () => ({
+      rateLimit: vi.fn(async () => ({ success: true, limit: 120, remaining: 119, reset: 60 })),
+    }));
     vi.doMock("@/utils/auth", () => ({
       getAuthenticatedUser: vi.fn(async () => ({
         user: { id: "u-fx" },

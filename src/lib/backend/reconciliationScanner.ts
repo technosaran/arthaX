@@ -49,6 +49,7 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
     transfersRes,
     accountsRes,
     canonRes,
+    forexRes,
   ] = await Promise.all([
     supabaseAdmin
       .from("bank_statements")
@@ -124,6 +125,11 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
       .eq("user_id", userId)
       .order("transaction_date", { ascending: false })
       .limit(1000),
+    supabaseAdmin
+      .from("forex_positions")
+      .select("id, pair, status, units, entry_rate, realized_pnl, quote_currency")
+      .eq("user_id", userId)
+      .limit(500),
   ]);
 
   // 1. Bank statement discrepancies or failures
@@ -556,6 +562,50 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
         suggested_correction: { duplicateIds: group.map((g) => g.id) },
         source_document: "expenses",
       });
+    }
+  }
+
+  // 7. Forex positions integrity (missing entry rate/units or closed trade without realized P&L)
+  if (!forexRes.error && Array.isArray(forexRes.data)) {
+    for (const fx of forexRes.data as Array<{
+      id: string;
+      pair?: string;
+      status?: string;
+      units?: number | null;
+      entry_rate?: number | null;
+      realized_pnl?: number | null;
+    }>) {
+      const units = Number(fx.units ?? 0);
+      const entryRate = Number(fx.entry_rate ?? 0);
+      if (fx.status === "OPEN" && (units <= 0 || entryRate <= 0)) {
+        issues.push({
+          issue_fingerprint: makeFingerprint(["forex_invalid_open", fx.id]),
+          issue_type: "QUANTITY_DISCREPANCY",
+          severity: "HIGH",
+          source_module: "forex",
+          title: `Open Forex position ${fx.pair || ""} has incomplete units or entry rate`,
+          description: `Position ${fx.id} is OPEN with units=${units} and entry_rate=${entryRate}.`,
+          affected_records: [{ table: "forex_positions", id: fx.id, pair: fx.pair }],
+          suggested_resolution: "Update the Forex position entry rate/units or delete the malformed record.",
+          confidence_score: 0.96,
+          suggested_correction: { positionId: fx.id },
+          source_document: "forex_positions",
+        });
+      } else if (fx.status === "CLOSED" && fx.realized_pnl === null) {
+        issues.push({
+          issue_fingerprint: makeFingerprint(["forex_closed_no_pnl", fx.id]),
+          issue_type: "COST_BASIS_INCOMPLETE",
+          severity: "MEDIUM",
+          source_module: "forex",
+          title: `Closed Forex position ${fx.pair || ""} missing realized P&L`,
+          description: `Closed position ${fx.id} has no recorded realized_pnl.`,
+          affected_records: [{ table: "forex_positions", id: fx.id, pair: fx.pair }],
+          suggested_resolution: "Verify the trade exit rate and realized P&L in the Forex Trade Ledger.",
+          confidence_score: 0.9,
+          suggested_correction: { positionId: fx.id },
+          source_document: "forex_positions",
+        });
+      }
     }
   }
 

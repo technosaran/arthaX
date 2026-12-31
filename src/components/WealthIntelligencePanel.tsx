@@ -221,9 +221,10 @@ export default memo(function WealthIntelligencePanel({
     }
   }, [aiThreadId, loadAiThreads]);
 
-  const askFinancialAssistant = async () => {
-    const trimmed = aiQuestion.trim();
+  const askFinancialAssistant = async (questionOverride?: string) => {
+    const trimmed = (questionOverride ?? aiQuestion).trim();
     if (!trimmed) return;
+    if (questionOverride) setAiQuestion(questionOverride);
     setAiLoading(true);
     setAiError(null);
     try {
@@ -522,7 +523,7 @@ export default memo(function WealthIntelligencePanel({
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex flex-wrap gap-2">
+      <div role="tablist" aria-label="Wealth intelligence modules" className="flex flex-wrap gap-2">
         {(
           [
             { id: "health", label: "Health Score", icon: Activity },
@@ -542,8 +543,10 @@ export default memo(function WealthIntelligencePanel({
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer fintech-focus ${
                 active
                   ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                   : "border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
@@ -1039,6 +1042,27 @@ export default memo(function WealthIntelligencePanel({
               ))}
             </div>
           )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] mr-1">
+              Quick Prompts:
+            </span>
+            {[
+              "Analyze my savings rate and top spending categories",
+              "What happens if I invest ₹25,000 monthly for 10 years?",
+              "How many months is my emergency liquidity runway?",
+              "Summarize my tax-loss harvesting opportunities",
+            ].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                disabled={aiLoading}
+                onClick={() => void askFinancialAssistant(preset)}
+                className="px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-card-subtle)] hover:border-[var(--app-accent-border)] hover:text-[var(--app-fg)] text-[11px] text-[var(--app-muted)] transition-colors cursor-pointer fintech-focus disabled:opacity-50"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
@@ -1057,6 +1081,7 @@ export default memo(function WealthIntelligencePanel({
               size="sm"
               variant="primary"
               icon={<Sparkles size={13} />}
+              loading={aiLoading}
               disabled={aiLoading || !aiQuestion.trim()}
               onClick={() => void askFinancialAssistant()}
             >

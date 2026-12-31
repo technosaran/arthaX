@@ -171,6 +171,58 @@ export interface MobileWealthForecastResponse {
   _engine?: string;
 }
 
+export interface MobileForexPositionsResponse {
+  positions?: Array<{
+    id: string;
+    pair: string;
+    base_currency: string;
+    quote_currency: string;
+    direction: 'LONG' | 'SHORT';
+    market_type: 'SPOT' | 'CURRENCY_FUTURES' | 'CURRENCY_OPTIONS' | 'FORWARD';
+    units: number;
+    entry_rate: number;
+    effectiveRate: number;
+    rateSource: 'live' | 'manual' | 'entry';
+    pipsDelta: number;
+    unrealizedPnlQuote: number;
+    unrealizedPnlInr: number | null;
+    notionalQuote: number;
+    notionalInr: number | null;
+    status: 'OPEN' | 'CLOSED';
+    realized_pnl?: number | null;
+    realized_pnl_currency?: string | null;
+    broker?: string | null;
+  }>;
+  quotes?: Record<string, {
+    pair: string;
+    baseCurrency: string;
+    quoteCurrency: string;
+    rate: number;
+    previousClose: number;
+    change: number;
+    changePercent: number;
+    lastUpdated: string;
+    isStale?: boolean;
+  }>;
+  summary?: {
+    openCount: number;
+    closedCount: number;
+    totalMarginUsedInr: number;
+    totalNotionalInr: number;
+    totalUnrealizedPnlInr: number;
+    totalRealizedPnlInr: number;
+    totalNetPnlInr: number;
+    hasUnconvertedQuotes: boolean;
+  };
+  migrationPending?: boolean;
+}
+
+export interface MobileForexRatesResponse {
+  quotes?: MobileForexPositionsResponse['quotes'];
+  pairs?: string[];
+  anyFallback?: boolean;
+}
+
 export interface AuthoritativeTaxAnalysisResponse {
   assessmentYear?: string;
   financialYear?: string;
@@ -474,6 +526,22 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         method: 'POST',
         body: payload as unknown as Record<string, unknown>,
       });
+    },
+    fetchForexPositions(refresh = false) {
+      return request<MobileForexPositionsResponse>(
+        `/api/v1/forex/positions${refresh ? '?refresh=true' : ''}`,
+        { method: 'GET' }
+      );
+    },
+    fetchForexRates(pairs?: string[], refresh = false) {
+      const qs = new URLSearchParams();
+      if (pairs && pairs.length > 0) qs.set('pairs', pairs.join(','));
+      if (refresh) qs.set('refresh', 'true');
+      const suffix = qs.toString();
+      return request<MobileForexRatesResponse>(
+        `/api/v1/forex/rates${suffix ? `?${suffix}` : ''}`,
+        { method: 'GET' }
+      );
     },
   };
 }

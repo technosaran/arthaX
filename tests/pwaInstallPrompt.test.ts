@@ -116,6 +116,10 @@ describe("PWA Install Prompt & Settings Integration", () => {
       path.resolve(process.cwd(), "src/components/SettingsSection.tsx"),
       "utf8"
     );
+    const settingsPwaCardSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/settings/SettingsPwaCard.tsx"),
+      "utf8"
+    );
     const topNavSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/TopNav.tsx"),
       "utf8"
@@ -124,7 +128,8 @@ describe("PWA Install Prompt & Settings Integration", () => {
     expect(pwaPromptSrc).toContain("if (!isPwaBannerDismissed())");
     expect(pwaPromptSrc).toContain("persistPwaBannerDismissed()");
     expect(pwaPromptSrc).toContain("arthax:open-pwa-install");
-    expect(settingsSrc).toContain("ArthaX Web App");
+    expect(settingsPwaCardSrc).toContain("ArthaX Web App");
+    expect(settingsSrc).toContain("SettingsPwaCard");
     expect(settingsSrc).toContain("handleInstallPwaFromSettings");
     expect(topNavSrc).not.toContain("canInstallPwa");
     expect(topNavSrc).not.toContain("triggerPwaInstall");

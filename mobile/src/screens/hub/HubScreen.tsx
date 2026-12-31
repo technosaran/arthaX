@@ -625,6 +625,32 @@ export const HubScreen = () => {
             Ask about your cashflow, tax harvesting, credit card spend, or investments.
           </Text>
 
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {[
+                { label: 'Savings Rate', prompt: 'Analyze my current monthly savings rate and top expenses' },
+                { label: '10Y SIP What-If', prompt: 'What happens if I invest ₹25,000 monthly for 10 years?' },
+                { label: 'Runway', prompt: 'How many months is my emergency liquidity runway?' },
+                { label: 'Tax Harvest', prompt: 'How much can I harvest under Section 112A?' },
+              ].map((preset) => (
+                <TouchableOpacity
+                  key={preset.label}
+                  onPress={() => setAiQuestion(preset.prompt)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.background,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textSecondary }}>{preset.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </ScrollView>
+
           <TextInput
             placeholder="e.g. How much can I harvest under Section 112A?"
             placeholderTextColor={colors.textMuted}

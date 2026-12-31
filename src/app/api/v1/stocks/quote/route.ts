@@ -1,7 +1,6 @@
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { apiRateLimited, extractRequestId } from "@/utils/apiResponse";
-import { getAuthenticatedUser } from "@/utils/auth";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import {
@@ -9,7 +8,7 @@ import {
   getIndianMarketStatus,
 } from "@/lib/backend/marketValuation";
 
-async function handleGET(req: NextRequest) {
+async function handleGET(req: NextRequest, userId?: string | null) {
   const requestId = extractRequestId(req);
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`stocks_quote:${clientIp}`, 120, 60);
@@ -20,15 +19,7 @@ async function handleGET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const symbolsParam = searchParams.get("symbols") || "";
   const wantsRefresh = searchParams.get("refresh") === "true";
-  let forceRefresh = false;
-  if (wantsRefresh) {
-    try {
-      const auth = await getAuthenticatedUser(req);
-      forceRefresh = Boolean(auth?.userId);
-    } catch {
-      forceRefresh = false;
-    }
-  }
+  const forceRefresh = wantsRefresh && Boolean(userId);
 
   if (!symbolsParam.trim()) {
     return NextResponse.json(
@@ -72,5 +63,5 @@ async function handleGET(req: NextRequest) {
 export const GET = createApiRoute({
   auth: "optional",
   rateLimit: false,
-  handler: async ({ req }) => handleGET(req),
+  handler: async ({ req, userId }) => handleGET(req, userId),
 });

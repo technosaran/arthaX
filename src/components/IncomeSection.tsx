@@ -1315,21 +1315,14 @@ const IncomeRowItem = memo(function IncomeRowItem({
         <div className="col-span-3 flex items-center gap-3.5 min-w-0 pr-2">
           <EntityLogo name={display.displayTitle} category={item.category} size={40} />
           <div className="min-w-0">
-            <span
-              role="button"
-              tabIndex={0}
+            <button
+              type="button"
               onClick={() => onEdit(item)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onEdit(item);
-                }
-              }}
-              className="font-bold text-sm tracking-tight truncate hover:text-emerald-400 transition-colors cursor-pointer block text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+              className="w-full text-left font-bold text-sm tracking-tight truncate hover:text-emerald-400 transition-colors cursor-pointer block text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
               title={display.rawTooltip}
             >
               {display.displayTitle}
-            </span>
+            </button>
             <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
               {display.displaySubtitle}
             </p>
@@ -1446,21 +1439,14 @@ const IncomeRowItem = memo(function IncomeRowItem({
           <div className="flex items-center gap-3 min-w-0 pr-2">
             <EntityLogo name={display.displayTitle} category={item.category} size={38} />
             <div className="min-w-0">
-              <h3
-                role="button"
-                tabIndex={0}
+              <button
+                type="button"
                 onClick={() => onEdit(item)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onEdit(item);
-                  }
-                }}
-                className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                className="w-full text-left font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
                 title={display.rawTooltip}
               >
                 {display.displayTitle}
-              </h3>
+              </button>
               <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
                 {display.displaySubtitle}
               </p>

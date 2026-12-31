@@ -1,3 +1,5 @@
+import zlib from "node:zlib";
+
 const ALLOWED_PDF_MIME_TYPES = new Set([
   "application/pdf",
   "application/x-pdf",
@@ -79,6 +81,204 @@ function isValidSingleByteBankCsv(bytes: Buffer): boolean {
   } catch {
     return false;
   }
+}
+
+function isSafeOoxmlEntryName(name: string): boolean {
+  if (!name || name.includes("\0") || name.includes("\\")) return false;
+  if (name.startsWith("/") || name.startsWith("..")) return false;
+  const segments = name.split("/");
+  return !segments.some((seg) => seg === "..");
+}
+
+function findEocdOffset(bytes: Buffer): number {
+  const minOffset = Math.max(0, bytes.byteLength - 65557);
+  for (let i = bytes.byteLength - 22; i >= minOffset; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+const MAX_XLSX_ENTRIES = 256;
+const MAX_XLSX_TOTAL_UNCOMPRESSED = 20 * 1024 * 1024;
+const MAX_XLSX_ENTRY_UNCOMPRESSED = 10 * 1024 * 1024;
+const MAX_XLSX_COMPRESSION_RATIO = 100;
+
+/**
+ * Validates OOXML ZIP central directory structure, zip-slip paths, zip-bomb size/ratio limits,
+ * and XXE declarations inside embedded XML/RELS parts at the Next.js edge.
+ */
+export function validateXlsxArchiveBuffer(
+  bytes: Buffer
+): { ok: true } | { ok: false; error: string } {
+  if (
+    bytes.byteLength < 22 ||
+    bytes[0] !== 0x50 ||
+    bytes[1] !== 0x4b ||
+    bytes[2] !== 0x03 ||
+    bytes[3] !== 0x04
+  ) {
+    return {
+      ok: false,
+      error: "Invalid XLSX file: missing ZIP/OpenXML header signature.",
+    };
+  }
+
+  const eocdOffset = findEocdOffset(bytes);
+  if (eocdOffset < 0) {
+    return {
+      ok: false,
+      error: "Invalid XLSX archive: missing ZIP end-of-central-directory record.",
+    };
+  }
+
+  const entryCount = bytes.readUInt16LE(eocdOffset + 10);
+  const cdSize = bytes.readUInt32LE(eocdOffset + 12);
+  const cdOffset = bytes.readUInt32LE(eocdOffset + 16);
+
+  if (
+    entryCount === 0 ||
+    entryCount > MAX_XLSX_ENTRIES ||
+    cdOffset + cdSize > eocdOffset
+  ) {
+    return {
+      ok: false,
+      error: "Invalid or oversized XLSX archive structure.",
+    };
+  }
+
+  let cursor = cdOffset;
+  let totalUncompressed = 0;
+  let hasContentTypes = false;
+  let hasXlPart = false;
+
+  for (let i = 0; i < entryCount; i++) {
+    if (cursor + 46 > eocdOffset || bytes.readUInt32LE(cursor) !== 0x02014b50) {
+      return {
+        ok: false,
+        error: "Corrupted XLSX central directory entry.",
+      };
+    }
+
+    const compressionMethod = bytes.readUInt16LE(cursor + 10);
+    const compressedSize = bytes.readUInt32LE(cursor + 20);
+    const uncompressedSize = bytes.readUInt32LE(cursor + 24);
+    const nameLen = bytes.readUInt16LE(cursor + 28);
+    const extraLen = bytes.readUInt16LE(cursor + 30);
+    const commentLen = bytes.readUInt16LE(cursor + 32);
+    const localHeaderOffset = bytes.readUInt32LE(cursor + 42);
+
+    if (cursor + 46 + nameLen + extraLen + commentLen > cdOffset + cdSize) {
+      return { ok: false, error: "Truncated XLSX directory entry." };
+    }
+
+    const entryName = bytes
+      .subarray(cursor + 46, cursor + 46 + nameLen)
+      .toString("utf8");
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (!isSafeOoxmlEntryName(entryName)) {
+      return {
+        ok: false,
+        error: "Unsafe file path detected inside XLSX archive.",
+      };
+    }
+
+    if (entryName === "[Content_Types].xml") hasContentTypes = true;
+    if (entryName.startsWith("xl/")) hasXlPart = true;
+
+    if (uncompressedSize > MAX_XLSX_ENTRY_UNCOMPRESSED) {
+      return {
+        ok: false,
+        error: "XLSX entry exceeds maximum permitted uncompressed size.",
+      };
+    }
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > MAX_XLSX_TOTAL_UNCOMPRESSED) {
+      return {
+        ok: false,
+        error: "XLSX total uncompressed content exceeds safety limit.",
+      };
+    }
+    if (
+      compressedSize > 0 &&
+      uncompressedSize / compressedSize > MAX_XLSX_COMPRESSION_RATIO
+    ) {
+      return {
+        ok: false,
+        error: "Suspicious XLSX compression ratio detected.",
+      };
+    }
+
+    const lowerEntry = entryName.toLowerCase();
+    if (
+      !entryName.endsWith("/") &&
+      (lowerEntry.endsWith(".xml") || lowerEntry.endsWith(".rels"))
+    ) {
+      if (
+        localHeaderOffset + 30 > cdOffset ||
+        bytes.readUInt32LE(localHeaderOffset) !== 0x04034b50
+      ) {
+        return { ok: false, error: "Invalid XLSX local file header." };
+      }
+      const lNameLen = bytes.readUInt16LE(localHeaderOffset + 26);
+      const lExtraLen = bytes.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+      const dataEnd = dataStart + compressedSize;
+      if (dataEnd > cdOffset) {
+        return { ok: false, error: "Truncated XLSX XML payload." };
+      }
+
+      const rawSlice = bytes.subarray(dataStart, dataEnd);
+      let xmlBuf: Buffer;
+      try {
+        if (compressionMethod === 0) {
+          xmlBuf = rawSlice;
+        } else if (compressionMethod === 8) {
+          xmlBuf = zlib.inflateRawSync(rawSlice, {
+            maxOutputLength: MAX_XLSX_ENTRY_UNCOMPRESSED,
+          });
+        } else {
+          continue;
+        }
+      } catch {
+        return {
+          ok: false,
+          error: "XLSX archive failed bounded decompression check.",
+        };
+      }
+
+      if (xmlBuf.byteLength > MAX_XLSX_ENTRY_UNCOMPRESSED) {
+        return {
+          ok: false,
+          error: "XLSX XML entry exceeded decompressed safety limit.",
+        };
+      }
+
+      const xmlText = xmlBuf.toString("utf8");
+      if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(xmlText)) {
+        return {
+          ok: false,
+          error: "Unsafe XML DOCTYPE or ENTITY declaration detected in XLSX archive.",
+        };
+      }
+    }
+  }
+
+  if (!hasContentTypes || !hasXlPart) {
+    return {
+      ok: false,
+      error: "Invalid XLSX archive: missing required OpenXML structure.",
+    };
+  }
+
+  return { ok: true };
 }
 
 export type ValidatedStatementFile =
@@ -172,17 +372,12 @@ export async function validateUploadedStatementFile(
       };
     }
   } else if (extension === ".xlsx") {
-    if (
-      bytes.byteLength < 4 ||
-      bytes[0] !== 0x50 ||
-      bytes[1] !== 0x4b ||
-      bytes[2] !== 0x03 ||
-      bytes[3] !== 0x04
-    ) {
+    const xlsxCheck = validateXlsxArchiveBuffer(bytes);
+    if (!xlsxCheck.ok) {
       return {
         ok: false,
         code: "BAD_REQUEST",
-        error: "Invalid XLSX file: missing ZIP/OpenXML header signature.",
+        error: xlsxCheck.error,
       };
     }
   } else {

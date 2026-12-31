@@ -1497,6 +1497,36 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               )}
             </div>
           </div>
+
+          {/* Quick Asset Desk Strip */}
+          {!loading && (
+            <div className="mt-6 pt-5 border-t border-[var(--app-border-subtle)] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-semibold">
+                Quick Desks
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "stocks", label: "Stocks" },
+                  { id: "mutual-funds", label: "Mutual Funds" },
+                  { id: "bonds", label: "Bonds" },
+                  { id: "gold-silver", label: "Bullion" },
+                  { id: "forex", label: "Forex USD Desk" },
+                  { id: "crypto", label: "Crypto" },
+                  { id: "fno", label: "F&O" },
+                  { id: "tax", label: "Tax" },
+                ].map((desk) => (
+                  <button
+                    key={desk.id}
+                    type="button"
+                    onClick={() => onNavigate?.(desk.id)}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-[var(--app-accent-border)] hover:bg-[var(--app-card-hover)] text-[11px] font-semibold text-[var(--app-fg)] transition-all cursor-pointer fintech-focus"
+                  >
+                    {desk.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* MONTHLY FINANCIAL PULSE (3 Key High-Impact Metrics) */}
@@ -1914,18 +1944,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             ) : (
               <div className="space-y-2.5">
                 {accounts.slice(0, 4).map((acc) => (
-                  <div
+                  <button
                     key={acc.id}
-                    role="button"
-                    tabIndex={0}
+                    type="button"
                     onClick={() => onNavigate?.("accounts")}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onNavigate?.("accounts");
-                      }
-                    }}
-                    className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] transition-all cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)]"
+                    className="w-full text-left flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] transition-all cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)] fintech-focus"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-9 h-9 rounded-xl overflow-hidden flex-shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/15">
@@ -1967,7 +1990,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                         {acc.classification === "liability" ? "Liability" : "Asset"}
                       </span>
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}

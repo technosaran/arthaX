@@ -3,6 +3,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { getTrustedOrigin } from "@/utils/oauthSecurity";
 import { validateEnvironmentIsolation } from "@/utils/envIsolation";
+import { logger } from "@/utils/logger";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -34,7 +35,10 @@ export async function GET(request: Request) {
   })();
 
   if (authError) {
-    console.error("[Auth Callback] OAuth provider error received:", authError, authErrorDescription);
+    logger.error("OAuth provider error received", "AuthCallback", undefined, {
+      authError,
+      hasDescription: Boolean(authErrorDescription),
+    });
     const target = originSafeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
     const sep = target.includes("?") ? "&" : "?";
     return NextResponse.redirect(
@@ -52,7 +56,7 @@ export async function GET(request: Request) {
       "";
 
     if (!supabaseUrl || !supabaseKey) {
-      console.error("[Auth Callback] Missing Supabase environment configuration.");
+      logger.error("Missing Supabase environment configuration", "AuthCallback");
       return NextResponse.redirect(`${baseOrigin}/login?error=missing_config`);
     }
 
@@ -90,7 +94,7 @@ export async function GET(request: Request) {
     }
 
     const exchangeErrMsg = error?.message || "No session returned";
-    console.error("[Auth Callback] Error exchanging code for session:", exchangeErrMsg);
+    logger.error("Error exchanging code for session", "AuthCallback", error);
     if (process.env.NODE_ENV === "development") {
       const fallbackTarget = originSafeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
       const fallbackSep = fallbackTarget.includes("?") ? "&" : "?";

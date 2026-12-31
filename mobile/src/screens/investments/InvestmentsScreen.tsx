@@ -9,6 +9,7 @@ import {
   ArrowDownRight,
   ShieldCheck,
   Bitcoin,
+  ArrowLeftRight,
 } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useFinancial } from '../../context/FinancialContext';
@@ -33,11 +34,16 @@ export const InvestmentsScreen = () => {
     cryptoTotalUsd,
     bonds,
     fnoPositions,
+    forexPositions,
+    forexQuotes,
+    forexSummary,
+    forexTotalUsd,
     isRefreshing,
     refreshData,
   } = useFinancial();
 
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'STOCKS' | 'MUTUAL_FUNDS' | 'CRYPTO' | 'BONDS' | 'FNO' | 'BULLION'>('OVERVIEW');
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'STOCKS' | 'MUTUAL_FUNDS' | 'CRYPTO' | 'BONDS' | 'FNO' | 'FOREX' | 'BULLION'>('OVERVIEW');
+  const [forexCurrency, setForexCurrency] = useState<'USD' | 'INR'>('USD');
 
   const totalInvested = sumMoney(investments.map((i) => i.investedValue));
   const totalCurrent = sumMoney(investments.map((i) => i.currentValue));
@@ -135,10 +141,10 @@ export const InvestmentsScreen = () => {
           </View>
         </Card>
 
-        {/* Navigation Tabs (Scrollable across all 6 asset classes) */}
+        {/* Navigation Tabs (Scrollable across all asset classes) */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            {(['OVERVIEW', 'STOCKS', 'MUTUAL_FUNDS', 'CRYPTO', 'BONDS', 'FNO', 'BULLION'] as const).map((tab) => {
+            {(['OVERVIEW', 'STOCKS', 'MUTUAL_FUNDS', 'CRYPTO', 'BONDS', 'FNO', 'FOREX', 'BULLION'] as const).map((tab) => {
               const isSelected = activeTab === tab;
               const label =
                 tab === 'OVERVIEW'
@@ -153,6 +159,8 @@ export const InvestmentsScreen = () => {
                   ? `Bonds (${bonds.length})`
                   : tab === 'FNO'
                   ? `F&O (${fnoPositions.length})`
+                  : tab === 'FOREX'
+                  ? `Forex (${forexPositions.length})`
                   : 'Gold & SGB';
               return (
                 <TouchableOpacity
@@ -440,7 +448,142 @@ export const InvestmentsScreen = () => {
           </View>
         )}
 
-        {/* TAB 7: BULLION & SGB */}
+        {/* TAB 7: FOREX USD DESK */}
+        {activeTab === 'FOREX' && (
+          <View style={{ gap: 12 }}>
+            <Card style={{ padding: 14 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <ArrowLeftRight size={16} color={colors.primary} />
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text }}>
+                    Forex {forexCurrency} Desk
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => setForexCurrency((prev) => (prev === 'USD' ? 'INR' : 'USD'))}
+                    accessibilityRole="button"
+                    accessibilityLabel="Switch Forex display currency"
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      backgroundColor: colors.background,
+                    }}
+                  >
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: colors.primary }}>
+                      {forexCurrency === 'USD' ? '$ USD' : '₹ INR'}
+                    </Text>
+                  </TouchableOpacity>
+                  <Badge
+                    label={forexQuotes['USD/INR']?.rate ? `USD/INR ${forexQuotes['USD/INR'].rate.toFixed(4)}` : 'Live FX'}
+                    size="sm"
+                    variant="primary"
+                  />
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
+                <View>
+                  <Text style={{ fontSize: 10, color: colors.textMuted }}>OPEN NOTIONAL ({forexCurrency})</Text>
+                  <CurrencyText
+                    amount={forexCurrency === 'USD' ? forexTotalUsd : forexSummary.totalNotionalInr}
+                    currency={forexCurrency === 'USD' ? '$' : '₹'}
+                    style={{ fontSize: 16, fontWeight: '800', marginTop: 2 }}
+                  />
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ fontSize: 10, color: colors.textMuted }}>UNREALIZED MTM</Text>
+                  <CurrencyText
+                    amount={
+                      forexCurrency === 'USD' && forexQuotes['USD/INR']?.rate
+                        ? forexSummary.totalUnrealizedPnlInr / forexQuotes['USD/INR'].rate
+                        : forexSummary.totalUnrealizedPnlInr
+                    }
+                    currency={forexCurrency === 'USD' && forexQuotes['USD/INR']?.rate ? '$' : '₹'}
+                    colored
+                    showSign
+                    style={{ fontSize: 16, fontWeight: '800', marginTop: 2 }}
+                  />
+                </View>
+              </View>
+            </Card>
+
+            {/* Live FX Spot Strip */}
+            {Object.keys(forexQuotes).length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {['USD/INR', 'EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/SGD', 'USD/AED']
+                    .map((pair) => forexQuotes[pair])
+                    .filter((q): q is NonNullable<typeof q> => Boolean(q && q.rate > 0))
+                    .map((q) => (
+                      <Card key={q.pair} style={{ padding: 10, minWidth: 112 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: colors.text }}>{q.pair}</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text, marginTop: 2 }}>
+                          {q.rate.toFixed(q.quoteCurrency === 'INR' || q.quoteCurrency === 'JPY' ? 4 : 5)}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            fontWeight: '700',
+                            color: q.changePercent >= 0 ? colors.credit : colors.debit,
+                            marginTop: 1,
+                          }}
+                        >
+                          {q.changePercent >= 0 ? '+' : ''}{q.changePercent.toFixed(2)}%
+                        </Text>
+                      </Card>
+                    ))}
+                </View>
+              </ScrollView>
+            )}
+
+            {forexPositions.length === 0 ? (
+              <Card style={{ padding: 18 }}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>No Forex Positions</Text>
+                <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 4 }}>
+                  Open FX positions and live cross rates synced on your web desk appear here automatically.
+                </Text>
+              </Card>
+            ) : (
+              forexPositions.map((pos) => {
+                const pnlVal = pos.unrealizedPnlInr ?? pos.unrealizedPnlQuote;
+                return (
+                  <Card key={pos.id} style={{ padding: 14 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <View style={{ flex: 1, marginRight: 10 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>{pos.pair}</Text>
+                          <Badge
+                            label={pos.direction}
+                            size="sm"
+                            variant={pos.direction === 'LONG' ? 'credit' : 'debit'}
+                          />
+                          <Badge label={pos.status} size="sm" variant="primary" />
+                        </View>
+                        <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+                          {pos.units.toLocaleString('en-IN')} {pos.base_currency} • Entry {pos.entry_rate.toFixed(4)} → {pos.effectiveRate.toFixed(4)} ({pos.pipsDelta >= 0 ? '+' : ''}{pos.pipsDelta} pips)
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <CurrencyText
+                          amount={pos.status === 'CLOSED' ? Number(pos.realized_pnl || 0) : pnlVal}
+                          currency={pos.unrealizedPnlInr !== null || pos.realized_pnl_currency === 'INR' ? '₹' : `${pos.quote_currency} `}
+                          colored
+                          showSign
+                          style={{ fontSize: 15, fontWeight: '800' }}
+                        />
+                      </View>
+                    </View>
+                  </Card>
+                );
+              })
+            )}
+          </View>
+        )}
+
+        {/* TAB 8: BULLION & SGB */}
         {activeTab === 'BULLION' && (
           <View style={{ gap: 12 }}>
             <Card style={{ padding: 16 }}>

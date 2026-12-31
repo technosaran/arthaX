@@ -14,7 +14,6 @@ import {
   Moon,
   RefreshCw,
 } from "lucide-react";
-import {} from "@/utils/apiClient";
 import Logo from "@/components/Logo";
 import { NAV_ITEMS } from "@/components/Sidebar";
 import { useAuth } from "@/context/AuthContext";

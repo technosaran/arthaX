@@ -44,6 +44,12 @@ import {
 } from "@/lib/backend/telegramPortfolioCommands";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import {
+  postExpenseJournal,
+  postIncomeJournal,
+  postReversalJournalForSource,
+  postTransferJournal,
+} from "@/lib/backend/ledgerJournal";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { getLocalDateString, getCurrentMonthYear, formatMonthDisplay } from "@/utils/monthUtils";
 import { generateFinancialAnswer, parseFinancialInputWithGemini, ParsedFinancialAI } from "@/utils/gemini";
@@ -556,6 +562,14 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: safeErr });
         }
 
+        await postReversalJournalForSource({
+          userId,
+          sourceTable: "expenses",
+          sourceId: targetId,
+          reversalDate: getLocalDateString(new Date(), "Asia/Kolkata"),
+          reason: "Telegram undo expense",
+        });
+
         await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
         await sendTelegramMessage({
@@ -582,6 +596,14 @@ export async function POST(req: NextRequest) {
           await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo income:</b> ${escapeTelegramHtml(safeErr)}` });
           return NextResponse.json({ error: safeErr });
         }
+
+        await postReversalJournalForSource({
+          userId,
+          sourceTable: "income",
+          sourceId: targetId,
+          reversalDate: getLocalDateString(new Date(), "Asia/Kolkata"),
+          reason: "Telegram undo income",
+        });
 
         await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"]);
 
@@ -664,6 +686,17 @@ export async function POST(req: NextRequest) {
               });
 
               if (!rpcErr) {
+                if (rpcResult?.income_id) {
+                  await postIncomeJournal({
+                    userId,
+                    incomeId: String(rpcResult.income_id),
+                    accountId: targetAccount?.id || null,
+                    amount: aiMediaParsed.amount!,
+                    date: expenseDate,
+                    title: aiMediaParsed.title || "Payment Received",
+                    category: aiMediaParsed.category || "Salary",
+                  });
+                }
                 await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"]);
 
                 await sendTelegramMessage({
@@ -762,6 +795,17 @@ export async function POST(req: NextRequest) {
               });
 
               if (!rpcErr) {
+                if (rpcResult?.expense_id) {
+                  await postExpenseJournal({
+                    userId,
+                    expenseId: String(rpcResult.expense_id),
+                    accountId: targetAccount?.id || null,
+                    amount: amt,
+                    date: expenseDate,
+                    title,
+                    category,
+                  });
+                }
                 await invalidateUserCaches(userId, [
                   "EXPENSES",
                   "ACCOUNTS",
@@ -1320,6 +1364,13 @@ export async function POST(req: NextRequest) {
         });
 
         if (!delErr) {
+          await postReversalJournalForSource({
+            userId,
+            sourceTable: "expenses",
+            sourceId: latestExp.id,
+            reversalDate: getLocalDateString(new Date(), "Asia/Kolkata"),
+            reason: "Telegram /undo command",
+          });
           await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
           await sendTelegramMessage({
@@ -1731,6 +1782,17 @@ export async function POST(req: NextRequest) {
             expenseId = rpcResult.expense_id;
             accountName = rpcResult.account_name || targetAccount?.name || "None";
             newBalance = targetAccount ? rpcResult.new_balance : undefined;
+            if (expenseId) {
+              await postExpenseJournal({
+                userId,
+                expenseId: String(expenseId),
+                accountId: targetAccount?.id || null,
+                amount: transferAmount,
+                date: expenseDate,
+                title: `Money sent to ${ensured.member.name}`,
+                category: "Family & Child Care",
+              });
+            }
           }
         }
 
@@ -1825,6 +1887,17 @@ export async function POST(req: NextRequest) {
         });
 
         if (!rpcErr) {
+          if (rpcResult?.expense_id) {
+            await postExpenseJournal({
+              userId,
+              expenseId: String(rpcResult.expense_id),
+              accountId: defaultAccount?.id || null,
+              amount: pureAmount,
+              date: expenseDate,
+              title: "Quick Expense",
+              category: "Other & Contingency",
+            });
+          }
           await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
           const accountName = rpcResult?.account_name || defaultAccount?.name || "Cash";
@@ -1952,6 +2025,18 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Transfer failed" }, { status: 500 });
       }
 
+      if (tResult?.transfer_id) {
+        await postTransferJournal({
+          userId,
+          transferId: String(tResult.transfer_id),
+          fromAccountId: fromAcc.id,
+          toAccountId: toAcc.id,
+          amount: intent.data.amount,
+          date: todayDate,
+          notes: `Automated via Telegram ("${rawText}")`,
+        });
+      }
+
       await invalidateCachedData([
         getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
         getUserCacheKey(userId, CACHE_KEYS.TRANSFERS),
@@ -2008,6 +2093,18 @@ export async function POST(req: NextRequest) {
           text: `${voicePrefix}⚠️ <b>Error recording income:</b> Could not save this entry right now. Please try again.`,
         });
         return NextResponse.json({ error: "Failed to record income" }, { status: 500 });
+      }
+
+      if (rpcResult?.income_id) {
+        await postIncomeJournal({
+          userId,
+          incomeId: String(rpcResult.income_id),
+          accountId: targetAccount?.id || null,
+          amount: intent.data.amount,
+          date: todayDate,
+          title: intent.data.title,
+          category: intent.data.category,
+        });
       }
 
       await invalidateCachedData([
@@ -2082,6 +2179,18 @@ export async function POST(req: NextRequest) {
           text: `${voicePrefix}⚠️ <b>Error recording expense:</b> Could not save this entry right now. Please try again.`,
         });
         return NextResponse.json({ error: "Failed to record expense" }, { status: 500 });
+      }
+
+      if (rpcResult?.expense_id) {
+        await postExpenseJournal({
+          userId,
+          expenseId: String(rpcResult.expense_id),
+          accountId: targetAccount?.id || null,
+          amount: intent.data.amount,
+          date: expenseDate,
+          title: finalTitle,
+          category: finalCategory,
+        });
       }
 
       await invalidateCachedData([

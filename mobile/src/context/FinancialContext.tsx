@@ -11,6 +11,9 @@ import {
   CryptoHolding,
   BondHolding,
   FnoPosition,
+  ForexPosition,
+  ForexQuote,
+  ForexSummary,
   SavingsGoal,
   FinancialInsight,
 } from '../types';
@@ -43,6 +46,7 @@ import {
   fetchInAppNotifications,
   updateInAppNotification,
   fetchWealthForecast,
+  fetchForexPositions,
 } from '../api/webApiClient';
 import type {
   AuthoritativeTaxAnalysisResponse,
@@ -94,6 +98,10 @@ interface FinancialContextType {
   cryptoAssets: CryptoHolding[];
   bonds: BondHolding[];
   fnoPositions: FnoPosition[];
+  forexPositions: ForexPosition[];
+  forexQuotes: Record<string, ForexQuote>;
+  forexSummary: ForexSummary;
+  forexTotalUsd: number;
   goals: SavingsGoal[];
   insights: FinancialInsight[];
   budgets: BudgetCategoryItem[];
@@ -184,6 +192,19 @@ const FinancialContext = createContext<FinancialContextType>({
   cryptoAssets: [],
   bonds: [],
   fnoPositions: [],
+  forexPositions: [],
+  forexQuotes: {},
+  forexSummary: {
+    openCount: 0,
+    closedCount: 0,
+    totalMarginUsedInr: 0,
+    totalNotionalInr: 0,
+    totalUnrealizedPnlInr: 0,
+    totalRealizedPnlInr: 0,
+    totalNetPnlInr: 0,
+    hasUnconvertedQuotes: false,
+  },
+  forexTotalUsd: 0,
   goals: [],
   insights: [],
   budgets: [],
@@ -219,6 +240,18 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [cryptoAssets, setCryptoAssets] = useState<CryptoHolding[]>([]);
   const [bonds, setBonds] = useState<BondHolding[]>([]);
   const [fnoPositions, setFnoPositions] = useState<FnoPosition[]>([]);
+  const [forexPositions, setForexPositions] = useState<ForexPosition[]>([]);
+  const [forexQuotes, setForexQuotes] = useState<Record<string, ForexQuote>>({});
+  const [forexSummary, setForexSummary] = useState<ForexSummary>({
+    openCount: 0,
+    closedCount: 0,
+    totalMarginUsedInr: 0,
+    totalNotionalInr: 0,
+    totalUnrealizedPnlInr: 0,
+    totalRealizedPnlInr: 0,
+    totalNetPnlInr: 0,
+    hasUnconvertedQuotes: false,
+  });
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [budgets, setBudgets] = useState<BudgetCategoryItem[]>([]);
   const [totalBudgetLimit, setTotalBudgetLimit] = useState(0);
@@ -279,6 +312,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         analyticsRes,
         reconRes,
         notifRes,
+        forexRes,
       ] = await Promise.all([
         fetchTransactions(demo, accountNameMap),
         fetchStocks(demo),
@@ -295,6 +329,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         demo ? Promise.resolve(null) : fetchAnalyticsSummary().catch(() => null),
         demo ? Promise.resolve(null) : fetchReconciliationIssues().catch(() => null),
         demo ? Promise.resolve(null) : fetchInAppNotifications().catch(() => null),
+        demo ? Promise.resolve(null) : fetchForexPositions().catch(() => null),
       ]);
 
       const budgetRes = await fetchBudgetsWithSpend(demo, txs);
@@ -309,6 +344,26 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setNotifications(
         notifRes && notifRes.ok && Array.isArray(notifRes.data?.notifications) ? notifRes.data.notifications : []
       );
+      if (forexRes && forexRes.ok && forexRes.data) {
+        setForexPositions(Array.isArray(forexRes.data.positions) ? forexRes.data.positions : []);
+        setForexQuotes(forexRes.data.quotes || {});
+        if (forexRes.data.summary) {
+          setForexSummary(forexRes.data.summary);
+        }
+      } else {
+        setForexPositions([]);
+        setForexQuotes({});
+        setForexSummary({
+          openCount: 0,
+          closedCount: 0,
+          totalMarginUsedInr: 0,
+          totalNotionalInr: 0,
+          totalUnrealizedPnlInr: 0,
+          totalRealizedPnlInr: 0,
+          totalNetPnlInr: 0,
+          hasUnconvertedQuotes: false,
+        });
+      }
 
       // Fetch 10-year server wealth forecast when authenticated (non-blocking)
       if (!demo && liveAnalyticsData?.portfolio?.netWorth !== undefined) {
@@ -382,6 +437,18 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCryptoAssets([]);
       setBonds([]);
       setFnoPositions([]);
+      setForexPositions([]);
+      setForexQuotes({});
+      setForexSummary({
+        openCount: 0,
+        closedCount: 0,
+        totalMarginUsedInr: 0,
+        totalNotionalInr: 0,
+        totalUnrealizedPnlInr: 0,
+        totalRealizedPnlInr: 0,
+        totalNetPnlInr: 0,
+        hasUnconvertedQuotes: false,
+      });
       setGoals([]);
       setFamilyMembersCount(0);
       setServerTaxAnalysis(null);
@@ -413,6 +480,12 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         .reduce((sum, c) => sum + (Number(c.currentValue) || 0), 0),
     [cryptoAssets]
   );
+
+  const forexTotalUsd = useMemo(() => {
+    const usdInr = forexQuotes['USD/INR']?.rate || 0;
+    if (usdInr <= 0 || forexSummary.totalNotionalInr <= 0) return 0;
+    return forexSummary.totalNotionalInr / usdInr;
+  }, [forexQuotes, forexSummary.totalNotionalInr]);
 
   const investments = useMemo<InvestmentAsset[]>(() => {
     if (demoMode) return fallbackInvestments;
@@ -774,6 +847,10 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cryptoAssets,
         bonds,
         fnoPositions,
+        forexPositions,
+        forexQuotes,
+        forexSummary,
+        forexTotalUsd,
         goals,
         insights,
         budgets,

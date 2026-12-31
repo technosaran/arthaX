@@ -156,6 +156,51 @@ export interface FnoPosition {
   pnlPercentage: number;
 }
 
+export interface ForexQuote {
+  pair: string;
+  baseCurrency: string;
+  quoteCurrency: string;
+  rate: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  lastUpdated: string;
+  isStale?: boolean;
+}
+
+export interface ForexPosition {
+  id: string;
+  pair: string;
+  base_currency: string;
+  quote_currency: string;
+  direction: 'LONG' | 'SHORT';
+  market_type: 'SPOT' | 'CURRENCY_FUTURES' | 'CURRENCY_OPTIONS' | 'FORWARD';
+  units: number;
+  entry_rate: number;
+  effectiveRate: number;
+  rateSource: 'live' | 'manual' | 'entry';
+  pipsDelta: number;
+  unrealizedPnlQuote: number;
+  unrealizedPnlInr: number | null;
+  notionalQuote: number;
+  notionalInr: number | null;
+  status: 'OPEN' | 'CLOSED';
+  realized_pnl?: number | null;
+  realized_pnl_currency?: string | null;
+  broker?: string | null;
+}
+
+export interface ForexSummary {
+  openCount: number;
+  closedCount: number;
+  totalMarginUsedInr: number;
+  totalNotionalInr: number;
+  totalUnrealizedPnlInr: number;
+  totalRealizedPnlInr: number;
+  totalNetPnlInr: number;
+  hasUnconvertedQuotes: boolean;
+}
+
 export interface SavingsGoal {
   id: string;
   title: string;

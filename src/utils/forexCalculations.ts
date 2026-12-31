@@ -138,6 +138,50 @@ export function resolveRateToInr(
   return null;
 }
 
+export function convertForexAmount(
+  amount: number,
+  fromCurrency: string,
+  toCurrency: string,
+  quotes: Record<string, ForexQuote>
+): { converted: number; effectiveRate: number } | null {
+  if (!Number.isFinite(amount)) return null;
+  const from = fromCurrency.trim().toUpperCase();
+  const to = toCurrency.trim().toUpperCase();
+  if (!from || !to) return null;
+  if (from === to) {
+    return { converted: roundMoney(amount), effectiveRate: 1 };
+  }
+
+  const direct = quotes[`${from}/${to}`];
+  if (direct && Number.isFinite(direct.rate) && direct.rate > 0) {
+    return {
+      converted: roundMoney(amount * direct.rate),
+      effectiveRate: direct.rate,
+    };
+  }
+
+  const inverse = quotes[`${to}/${from}`];
+  if (inverse && Number.isFinite(inverse.rate) && inverse.rate > 0) {
+    const rate = 1 / inverse.rate;
+    return {
+      converted: roundMoney(amount * rate),
+      effectiveRate: rate,
+    };
+  }
+
+  const fromInr = resolveRateToInr(from, quotes);
+  const toInr = resolveRateToInr(to, quotes);
+  if (fromInr !== null && toInr !== null && toInr > 0) {
+    const rate = fromInr / toInr;
+    return {
+      converted: roundMoney(amount * rate),
+      effectiveRate: rate,
+    };
+  }
+
+  return null;
+}
+
 export function calculateForexRealizedPnl(params: {
   direction: ForexDirection;
   units: number;

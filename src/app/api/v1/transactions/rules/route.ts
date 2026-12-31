@@ -2,6 +2,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { postExpenseJournal } from "@/lib/backend/ledgerJournal";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { buildFamilyMemberTag, matchFamilyMemberForTransfer } from "@/utils/familyMatcher";
 import { logger } from "@/utils/logger";
@@ -316,9 +317,49 @@ export const POST = createApiRoute({
                   canonical_transaction_id: r.id,
                 };
               });
-              const { error: insErr } = await supabaseAdmin.from("expenses").insert(rowsToInsert);
-              if (insErr) {
-                propagationError = insErr.message;
+              const insertCall = supabaseAdmin.from("expenses").insert(rowsToInsert) as unknown as {
+                select?: (cols: string) => PromiseLike<{
+                  data: Array<{
+                    id: string;
+                    account_id?: string | null;
+                    amount: number;
+                    expense_date: string;
+                    title: string;
+                    category: string;
+                  }> | null;
+                  error: { message: string } | null;
+                }>;
+                then?: PromiseLike<{ error: { message: string } | null }>["then"];
+              };
+              const insRes =
+                typeof insertCall?.select === "function"
+                  ? await insertCall.select("id, account_id, amount, expense_date, title, category")
+                  : await (insertCall as unknown as PromiseLike<{
+                      data?: Array<{
+                        id: string;
+                        account_id?: string | null;
+                        amount: number;
+                        expense_date: string;
+                        title: string;
+                        category: string;
+                      }> | null;
+                      error: { message: string } | null;
+                    }>);
+              if (insRes?.error) {
+                propagationError = insRes.error.message;
+              } else if (Array.isArray(insRes?.data)) {
+                for (const inserted of insRes.data) {
+                  await postExpenseJournal({
+                    userId: userId!,
+                    expenseId: inserted.id,
+                    accountId: inserted.account_id || null,
+                    amount: inserted.amount,
+                    date: inserted.expense_date,
+                    title: inserted.title,
+                    category: inserted.category,
+                    idempotencySuffix: "rule-restore",
+                  });
+                }
               }
             }
           }

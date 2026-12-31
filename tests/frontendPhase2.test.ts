@@ -235,15 +235,15 @@ describe("Frontend Phase 2: Pagination, Memoization, Empty/Skeleton & Chart A11y
     expect(donutChart).toContain("memo(InteractiveDonutChart)");
   });
 
-  it("adds EmptyState and Skeleton states to LoansSection and WealthVaultSection", () => {
+  it("adds EmptyState and Skeleton states to LoansSection and ForexSection", () => {
     const loans = readRepoFile("src/components/LoansSection.tsx");
     expect(loans).toContain("EmptyState");
     expect(loans).toContain("StatCardSkeleton");
     expect(loans).toContain("CardSkeleton");
 
-    const vault = readRepoFile("src/components/WealthVaultSection.tsx");
-    expect(vault).toContain("EmptyState");
-    expect(vault).toContain("StatCardSkeleton");
-    expect(vault).toContain("CardSkeleton");
+    const forex = readRepoFile("src/components/ForexSection.tsx");
+    expect(forex).toContain("EmptyState");
+    expect(forex).toContain("StatCardSkeleton");
+    expect(forex).toContain("CardSkeleton");
   });
 });

@@ -107,8 +107,7 @@ describe("Performance Bottleneck Fixes", () => {
     const readRepo = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
     const topNav = readRepo("src/components/TopNav.tsx");
-    expect(topNav).toContain("loadNotifications(false)");
-    expect(topNav).toContain("lastNotifSyncAtRef");
+    expect(topNav).not.toContain("loadNotifications(");
 
     const intel = readRepo("src/components/WealthIntelligencePanel.tsx");
     expect(intel).toContain("usePassiveIncomeQuery");

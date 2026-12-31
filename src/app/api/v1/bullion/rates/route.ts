@@ -1,12 +1,11 @@
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
-import { getAuthenticatedUser } from "@/utils/auth";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchLiveBullionRates } from "@/lib/backend/marketValuation";
 
-async function handleGET(req: NextRequest) {
+async function handleGET(req: NextRequest, userId?: string | null) {
   const requestId = extractRequestId(req);
   const clientIp = getClientIp(req);
   const rl = await rateLimit(`bullion_rates:${clientIp}`, 120, 60);
@@ -19,15 +18,7 @@ async function handleGET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const wantsRefresh = searchParams.get("refresh") === "true";
-  let forceRefresh = false;
-  if (wantsRefresh) {
-    try {
-      const auth = await getAuthenticatedUser(req);
-      forceRefresh = Boolean(auth?.userId);
-    } catch {
-      forceRefresh = false;
-    }
-  }
+  const forceRefresh = wantsRefresh && Boolean(userId);
 
   const result = await fetchLiveBullionRates({
     forceRefresh,
@@ -54,5 +45,5 @@ async function handleGET(req: NextRequest) {
 export const GET = createApiRoute({
   auth: "optional",
   rateLimit: false,
-  handler: async ({ req }) => handleGET(req),
+  handler: async ({ req, userId }) => handleGET(req, userId),
 });
