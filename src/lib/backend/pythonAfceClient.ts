@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { createServiceDelegationToken, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
+import { logger } from "@/utils/logger";
 import {
   callPythonCalculationService,
   DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
@@ -64,6 +65,23 @@ export async function invokePythonAfce<T = Record<string, unknown>>(params: {
   const internalKey = getInternalServiceKey();
   const delegationToken = params.userId ? createServiceDelegationToken(params.userId) : null;
 
+  if (isProductionOrPreviewEnv() && (!internalKey || (params.userId && !delegationToken))) {
+    logger.error("Python AFCE missing internal service or delegation credentials in production/preview", "PythonAfceClient", undefined, {
+      path: cleanPath,
+      requestId,
+      hasInternalKey: Boolean(internalKey),
+      hasDelegationToken: Boolean(delegationToken),
+    });
+    return {
+      ok: false,
+      status: 503,
+      code: "SERVICE_UNAVAILABLE",
+      error: "Python AFCE internal service authentication credentials are not configured.",
+      engineProvenance: "unavailable",
+      latencyMs: 0,
+    };
+  }
+
   const headers: Record<string, string> = {
     "X-Request-Id": requestId,
     ...(params.userId ? { "X-User-Id": params.userId } : {}),
@@ -92,6 +110,15 @@ export async function invokePythonAfce<T = Record<string, unknown>>(params: {
   const vercelFallbackUrl =
     typeof getVercelPythonFallbackUrl === "function" ? getVercelPythonFallbackUrl(baseUrl) : null;
   if (!pyRes.ok && (pyRes.status >= 500 || pyRes.retryableFailure) && vercelFallbackUrl) {
+    // Mint a fresh single-use jti delegation token for the failover hop to avoid replay collision.
+    const fallbackDelegationToken = params.userId ? createServiceDelegationToken(params.userId) : null;
+    const fallbackHeaders: Record<string, string> = {
+      ...getPythonProtectionBypassHeaders(),
+      "X-Request-Id": requestId,
+      ...(params.userId ? { "X-User-Id": params.userId } : {}),
+      ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+      ...(fallbackDelegationToken ? { "X-Service-Delegation-Token": fallbackDelegationToken } : {}),
+    };
     const fallbackRes = await callPythonCalculationService({
       baseUrl: vercelFallbackUrl,
       path: cleanPath,
@@ -99,17 +126,14 @@ export async function invokePythonAfce<T = Record<string, unknown>>(params: {
       body: payloadBody,
       timeoutMs: params.timeoutMs ?? Math.max(DEFAULT_PYTHON_REQUEST_TIMEOUT_MS, 4000),
       maxRetries: 0,
-      headers: {
-        ...getPythonProtectionBypassHeaders(),
-        ...headers,
-      },
+      headers: fallbackHeaders,
     });
     if (fallbackRes.ok || fallbackRes.status < 500) {
       pyRes = fallbackRes;
     }
   }
 
-  if (pyRes.ok && pyRes.data) {
+  if (pyRes.ok && pyRes.data && pyRes.data.success !== false) {
     const provenance =
       typeof pyRes.data.engine_provenance === "string"
         ? pyRes.data.engine_provenance

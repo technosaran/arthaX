@@ -51,6 +51,7 @@ import {
   fetchInAppNotifications,
   updateInAppNotification,
   fetchWealthForecast,
+  fetchRunwayForecast,
   fetchForexPositions,
 } from '../api/webApiClient';
 import type {
@@ -139,7 +140,8 @@ const FinancialContext = createContext<FinancialContextType>({
     currency: 'INR',
     monthlySavingsRate: 0,
     monthlyBurnRate: 0,
-    projectedRunwayDays: 0,
+    projectedRunwayDays: null,
+    runwaySource: 'UNAVAILABLE',
   },
   netWorthSource: 'UNAVAILABLE',
   cashFlow: defaultCashFlow,
@@ -151,7 +153,8 @@ const FinancialContext = createContext<FinancialContextType>({
     daysPassedInMonth: new Date().getDate(),
     totalDaysInMonth: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate(),
     expectedPacingPercentage: 0,
-    status: 'ON_TRACK',
+    status: 'UNAVAILABLE',
+    source: 'UNAVAILABLE',
   },
   taxHarvesting: {
     ltcgRealized: 0,
@@ -170,7 +173,9 @@ const FinancialContext = createContext<FinancialContextType>({
     totalDebits: 0,
     expectedClosing: 0,
     variance: 0,
-    isBalanced: true,
+    isBalanced: false,
+    source: 'UNAVAILABLE',
+    reconciliationStatus: 'UNAVAILABLE',
   },
   reconciliationIssues: [],
   notifications: [],
@@ -256,11 +261,14 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [reconciliationIssues, setReconciliationIssues] = useState<MobileReconciliationIssue[]>([]);
   const [notifications, setNotifications] = useState<MobileNotificationItem[]>([]);
   const [serverForecastMilestones, setServerForecastMilestones] = useState<MobileForecastMilestone[]>([]);
+  const [serverRunwayDays, setServerRunwayDays] = useState<number | null>(null);
   const [statementBounds, setStatementBounds] = useState<{
     openingBalance: number;
     closingBalance: number;
     totalCredits: number;
     totalDebits: number;
+    reconciliationStatus?: string | null;
+    reconciliationError?: string | null;
   } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -359,10 +367,35 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
       }
 
-      // Fetch 10-year server wealth forecast when authenticated (non-blocking)
+      // Fetch 10-year server wealth forecast & cashflow runway from Python AFCE when authenticated (non-blocking)
       if (!demo && liveAnalyticsData?.portfolio?.netWorth !== undefined) {
         const nw = Number(liveAnalyticsData.portfolio.netWorth || 0);
         const monthlySurplus = Number(liveAnalyticsData.monthlyCashFlow?.netSavings || 0);
+        const liquidCash = Number(liveAnalyticsData.portfolio.breakdown?.liquidCash ?? 0);
+        const histExpenses = Array.isArray(liveAnalyticsData.monthlyCashFlowHistory)
+          ? liveAnalyticsData.monthlyCashFlowHistory
+              .map((m) => Math.max(0, Number(m.expenses || 0)))
+              .filter((v) => Number.isFinite(v))
+          : [];
+        const fallbackExpense = Math.max(0, Number(liveAnalyticsData.monthlyCashFlow?.totalExpense ?? 0));
+        const monthlyExpensesSeries = histExpenses.length > 0 ? histExpenses : [fallbackExpense];
+
+        void fetchRunwayForecast({
+          liquid_cash: Math.max(0, liquidCash),
+          monthly_expenses: monthlyExpensesSeries,
+        })
+          .then((res) => {
+            if (reqSeq !== activeReqSeqRef.current) return;
+            const runwayMonths = res.ok ? Number(res.data?.runway_months) : NaN;
+            setServerRunwayDays(
+              Number.isFinite(runwayMonths) && runwayMonths >= 0 ? Math.round(runwayMonths * 30) : null
+            );
+          })
+          .catch(() => {
+            if (reqSeq !== activeReqSeqRef.current) return;
+            setServerRunwayDays(null);
+          });
+
         void Promise.all([1, 3, 5, 10].map((yr) =>
           fetchWealthForecast({
             current_net_worth: nw,
@@ -383,6 +416,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
       } else {
         setServerForecastMilestones([]);
+        setServerRunwayDays(null);
       }
 
       setAccounts(accs);
@@ -450,6 +484,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setReconciliationIssues([]);
       setNotifications([]);
       setServerForecastMilestones([]);
+      setServerRunwayDays(null);
       setBudgets([]);
       setTotalBudgetLimit(0);
       setNetWorthHistory([]);
@@ -603,7 +638,8 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         currency: 'INR',
         monthlySavingsRate: cashFlow.savingsRate,
         monthlyBurnRate: burn,
-        projectedRunwayDays: burn > 0 ? Math.round((liquidCash / burn) * 30) : 0,
+        projectedRunwayDays: serverRunwayDays,
+        runwaySource: serverRunwayDays !== null ? 'SERVER_AFCE' : 'UNAVAILABLE',
       };
     }
     if (demoMode) {
@@ -632,6 +668,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         monthlySavingsRate: cashFlow.savingsRate,
         monthlyBurnRate: cashFlow.genuineExpense,
         projectedRunwayDays: cashFlow.genuineExpense > 0 ? Math.round((liquidCash / cashFlow.genuineExpense) * 30) : 0,
+        runwaySource: 'DEMO',
       };
     }
     return {
@@ -644,9 +681,10 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       currency: 'INR',
       monthlySavingsRate: 0,
       monthlyBurnRate: 0,
-      projectedRunwayDays: 0,
+      projectedRunwayDays: null,
+      runwaySource: 'UNAVAILABLE',
     };
-  }, [netWorthSource, serverAnalytics, cashFlow, demoMode, accounts, stocks, mutualFunds, bonds, bullionTotalValue]);
+  }, [netWorthSource, serverAnalytics, serverRunwayDays, cashFlow, demoMode, accounts, stocks, mutualFunds, bonds, bullionTotalValue]);
 
   const unreadNotificationCount = useMemo(
     () => notifications.filter((n) => !n.is_read).length,
@@ -721,24 +759,39 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         totalDaysInMonth: totalDays,
         expectedPacingPercentage: Number(bp.expectedPacingPercentage ?? 0),
         status: bp.status ?? 'ON_TRACK',
+        source: 'LIVE_BFF',
         alertMessage: bp.alertMessage,
       };
     }
     const now = new Date();
     const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const passed = now.getDate();
-    const limit = totalBudgetLimit > 0 ? totalBudgetLimit : 0;
-    const spent = budgets.length > 0 ? budgets.reduce((s, b) => s + b.spent, 0) : cashFlow.genuineExpense;
+    if (demoMode) {
+      const limit = totalBudgetLimit > 0 ? totalBudgetLimit : 0;
+      const spent = budgets.length > 0 ? budgets.reduce((s, b) => s + b.spent, 0) : cashFlow.genuineExpense;
+      return {
+        spent,
+        limit,
+        remaining: subMoney(limit, spent),
+        utilizationPercentage: limit > 0 ? Math.round((spent / limit) * 1000) / 10 : 0,
+        daysPassedInMonth: passed,
+        totalDaysInMonth: daysInMonth,
+        expectedPacingPercentage: Math.round((passed / daysInMonth) * 1000) / 10,
+        status: limit > 0 && spent > limit ? 'EXCEEDED' : 'ON_TRACK',
+        source: 'DEMO',
+      };
+    }
     return {
-      spent,
-      limit,
-      remaining: subMoney(limit, spent),
-      utilizationPercentage: limit > 0 ? Math.round((spent / limit) * 1000) / 10 : 0,
+      spent: 0,
+      limit: 0,
+      remaining: 0,
+      utilizationPercentage: 0,
       daysPassedInMonth: passed,
       totalDaysInMonth: daysInMonth,
-      expectedPacingPercentage: Math.round((passed / daysInMonth) * 1000) / 10,
-      status: limit > 0 && spent > limit ? 'EXCEEDED' : 'ON_TRACK',
-      ...(!demoMode ? { alertMessage: 'Connect to server to load authoritative budget pacing.' } : {}),
+      expectedPacingPercentage: 0,
+      status: 'UNAVAILABLE',
+      source: 'UNAVAILABLE',
+      alertMessage: 'Connect to server to load authoritative budget pacing.',
     };
   }, [serverAnalytics, budgets, totalBudgetLimit, cashFlow.genuineExpense, demoMode]);
 
@@ -797,22 +850,55 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [serverTaxAnalysis, demoMode]);
 
   const reconciliation = useMemo<ReconciliationChecksumResult>(() => {
-    const opening = Number(statementBounds?.openingBalance ?? 0);
-    const closing = Number(statementBounds?.closingBalance ?? 0);
-    const credits = Number(statementBounds?.totalCredits ?? 0);
-    const debits = Number(statementBounds?.totalDebits ?? 0);
-    const expected = roundMoney(subMoney(addMoney(opening, credits), debits));
-    const variance = roundMoney(subMoney(closing, expected));
+    if (demoMode) {
+      const opening = Number(statementBounds?.openingBalance ?? 0);
+      const closing = Number(statementBounds?.closingBalance ?? 0);
+      const credits = Number(statementBounds?.totalCredits ?? 0);
+      const debits = Number(statementBounds?.totalDebits ?? 0);
+      const expected = roundMoney(subMoney(addMoney(opening, credits), debits));
+      const variance = roundMoney(subMoney(closing, expected));
+      return {
+        openingBalance: opening,
+        closingBalance: closing,
+        totalCredits: credits,
+        totalDebits: debits,
+        expectedClosing: expected,
+        variance,
+        isBalanced: Math.abs(variance) <= 0.01,
+        source: 'DEMO',
+        reconciliationStatus: Math.abs(variance) <= 0.01 ? 'RECONCILED' : 'DISCREPANCY',
+        reconciliationError: null,
+      };
+    }
+    if (!statementBounds) {
+      return {
+        openingBalance: 0,
+        closingBalance: 0,
+        totalCredits: 0,
+        totalDebits: 0,
+        expectedClosing: 0,
+        variance: 0,
+        isBalanced: false,
+        source: 'UNAVAILABLE',
+        reconciliationStatus: 'UNAVAILABLE',
+        reconciliationError: null,
+      };
+    }
+    const serverStatus = String(statementBounds.reconciliationStatus || '').toUpperCase();
+    const serverBalanced = serverStatus === 'RECONCILED' || serverStatus === 'VALIDATED_CHAIN';
     return {
-      openingBalance: opening,
-      closingBalance: closing,
-      totalCredits: credits,
-      totalDebits: debits,
-      expectedClosing: expected,
-      variance,
-      isBalanced: Math.abs(variance) <= 0.01,
+      openingBalance: Number(statementBounds.openingBalance ?? 0),
+      closingBalance: Number(statementBounds.closingBalance ?? 0),
+      totalCredits: Number(statementBounds.totalCredits ?? 0),
+      totalDebits: Number(statementBounds.totalDebits ?? 0),
+      expectedClosing: Number(statementBounds.closingBalance ?? 0),
+      variance: 0,
+      isBalanced: serverBalanced,
+      source: 'SERVER_STATEMENT',
+      reconciliationStatus: serverStatus || 'UNAVAILABLE',
+      reconciliationError: statementBounds.reconciliationError ?? null,
     };
-  }, [statementBounds]);
+  }, [statementBounds, demoMode]);
 
   const insights = useMemo<FinancialInsight[]>(() => {
     if (demoMode) return fallbackInsights;

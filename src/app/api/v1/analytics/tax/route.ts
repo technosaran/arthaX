@@ -1375,7 +1375,9 @@ async function computeTaxAnalysis(
         else if (/\b(interest|coupon|fd|rd)\b/.test(txt)) intInc = addMoney(intInc, amt);
       }
       const activeFds = fyFds.filter((f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE");
-      let fdEst = 0;
+      let fdEst: number | null = activeFds.length === 0 ? 0 : null;
+      let fdInterestStatus: "CALCULATED" | "NO_ACTIVE_FDS" | "UNAVAILABLE" =
+        activeFds.length === 0 ? "NO_ACTIVE_FDS" : "UNAVAILABLE";
       if (activeFds.length > 0) {
         const fiCall = await invokePythonAfce<Record<string, unknown>>({
           path: "/api/py/calculations/fixed-income",
@@ -1400,7 +1402,10 @@ async function computeTaxAnalysis(
           const fiData = unwrapPythonAfceData<{
             fd_results?: Array<{ maturity?: { interest_earned?: number } }>;
           }>(fiCall.data);
-          fdEst = sumMoney((fiData.fd_results || []).map((r) => roundMoney(Number(r.maturity?.interest_earned || 0))));
+          if (Array.isArray(fiData.fd_results)) {
+            fdEst = sumMoney(fiData.fd_results.map((r) => roundMoney(Number(r.maturity?.interest_earned || 0))));
+            fdInterestStatus = "CALCULATED";
+          }
         }
       }
       const totalOther = addMoney(divInc, intInc);
@@ -1408,6 +1413,7 @@ async function computeTaxAnalysis(
         dividendIncomeFy: divInc,
         interestAndCouponIncomeFy: intInc,
         fdEstimatedAnnualInterest: fdEst,
+        fdInterestStatus,
         totalOtherSourcesTaxableIncome: totalOther,
         estimatedSlabTaxOnOtherSources: mulMoney(mulMoney(totalOther, slabRate), 1.04),
       };

@@ -1605,7 +1605,11 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 </div>
                 <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
                   <div className="text-[11px] text-[var(--app-muted)]">Est. Annual FD Interest</div>
-                  <div className="font-mono font-bold mt-1">{formatINRWhole(taxData.dividendAndInterestSummary.fdEstimatedAnnualInterest)}</div>
+                  <div className="font-mono font-bold mt-1">
+                    {taxData.dividendAndInterestSummary.fdEstimatedAnnualInterest == null
+                      ? "Unavailable"
+                      : formatINRWhole(taxData.dividendAndInterestSummary.fdEstimatedAnnualInterest)}
+                  </div>
                 </div>
                 <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
                   <div className="text-[11px] text-[var(--app-muted)]">Total Other Taxable</div>

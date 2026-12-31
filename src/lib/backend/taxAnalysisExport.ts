@@ -112,7 +112,8 @@ export interface TaxAnalysisPayload {
   dividendAndInterestSummary?: {
     dividendIncomeFy: number;
     interestAndCouponIncomeFy: number;
-    fdEstimatedAnnualInterest: number;
+    fdEstimatedAnnualInterest: number | null;
+    fdInterestStatus?: "CALCULATED" | "NO_ACTIVE_FDS" | "UNAVAILABLE";
     totalOtherSourcesTaxableIncome: number;
     estimatedSlabTaxOnOtherSources: number;
   };
@@ -215,7 +216,7 @@ export function buildTaxAnalysisXlsxBuffer(result: TaxAnalysisPayload): {
       rows: [
         ["Dividends (FY Confirmed)", result.dividendAndInterestSummary?.dividendIncomeFy ?? 0],
         ["Interest & Coupons (FY Confirmed)", result.dividendAndInterestSummary?.interestAndCouponIncomeFy ?? 0],
-        ["FD Estimated Annual Interest", result.dividendAndInterestSummary?.fdEstimatedAnnualInterest ?? 0],
+        ["FD Estimated Annual Interest", result.dividendAndInterestSummary?.fdEstimatedAnnualInterest ?? "UNAVAILABLE"],
         ["Total Other Sources Taxable Income", result.dividendAndInterestSummary?.totalOtherSourcesTaxableIncome ?? 0],
         ["Estimated Slab Tax (+4% Cess)", result.dividendAndInterestSummary?.estimatedSlabTaxOnOtherSources ?? 0],
       ],

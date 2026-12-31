@@ -6,8 +6,7 @@ import { hashTelegramLinkToken } from "@/utils/telegram";
 import { validateMobileApiUrl, validateMobileSupabaseConfig } from "../mobile/src/api/envGuard";
 import { normalizeApiBaseUrl } from "../mobile/src/api/webApiClientCore";
 import { invokePythonAfce } from "@/lib/backend/pythonAfceClient";
-import { analyzeTaxGainHarvesting } from "@/utils/taxRules";
-import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
+import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
   beforeEach(() => {
@@ -278,31 +277,59 @@ describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
       expect(body.status).toBe("forbidden_family_scope");
     }
 
-    const harv = analyzeTaxGainHarvesting({
-      referenceDate: "2026-12-29",
-      unrealizedHoldings: [
+    const harv = await callPythonAfceFn<{ opportunities: Array<{ symbol: string }> }>("tax_gain_harvesting", {
+      eval_date: "2026-12-29",
+      unrealized_holdings: [
         {
           id: "mf-unverified",
           symbol: "USERMF",
-          assetClass: "equity_mf",
-          investedAmount: 100000,
-          currentValue: 180000,
-          holdingDays: 500,
-          classificationSource: "USER_DECLARED",
+          asset_class: "equity_mf",
+          invested_amount: 100000,
+          current_value: 180000,
+          holding_days: 500,
+          classification_source: "USER_DECLARED",
         },
         {
           id: "mf-verified",
           symbol: "PPFAS",
-          assetClass: "equity_mf",
-          investedAmount: 100000,
-          currentValue: 150000,
-          holdingDays: 500,
-          classificationSource: "AMFI_VERIFIED",
-          amfiCode: "122639",
-          classificationDate: "2026-12-01",
+          asset_class: "equity_mf",
+          invested_amount: 100000,
+          current_value: 150000,
+          holding_days: 500,
+          classification_source: "AMFI_VERIFIED",
+          amfi_code: "122639",
+          classification_date: "2026-12-01",
         },
       ],
     });
     expect(harv.opportunities.map((o) => o.symbol)).toEqual(["PPFAS"]);
+  });
+
+  it("fails closed in invokePythonAfce when production internal service or delegation credentials are missing", async () => {
+    const prevEnv = process.env.ARTHAX_ENV;
+    const prevKey = process.env.INTERNAL_SERVICE_KEY;
+    const prevDelegation = process.env.SERVICE_DELEGATION_SECRET;
+    process.env.ARTHAX_ENV = "production";
+    delete process.env.INTERNAL_SERVICE_KEY;
+    delete process.env.SERVICE_DELEGATION_SECRET;
+    try {
+      const { invokePythonAfce: freshInvoke } = await import("@/lib/backend/pythonAfceClient");
+      const res = await freshInvoke({
+        path: "/api/py/calculations/tax",
+        userId: "11111111-1111-4111-8111-111111111111",
+        method: "POST",
+        body: {},
+      });
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(503);
+      expect(res.code).toBe("SERVICE_UNAVAILABLE");
+    } finally {
+      if (prevEnv === undefined) delete process.env.ARTHAX_ENV;
+      else process.env.ARTHAX_ENV = prevEnv;
+      if (prevKey === undefined) delete process.env.INTERNAL_SERVICE_KEY;
+      else process.env.INTERNAL_SERVICE_KEY = prevKey;
+      if (prevDelegation === undefined) delete process.env.SERVICE_DELEGATION_SECRET;
+      else process.env.SERVICE_DELEGATION_SECRET = prevDelegation;
+    }
   });
 });

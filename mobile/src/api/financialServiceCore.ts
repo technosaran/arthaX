@@ -1373,6 +1373,8 @@ export function createFinancialService(supabase: SupabaseClientLike) {
     closingBalance: number;
     totalCredits: number;
     totalDebits: number;
+    reconciliationStatus?: string | null;
+    reconciliationError?: string | null;
   } | null> {
     if (isDemoUser) {
       return {
@@ -1380,6 +1382,8 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         closingBalance: 624500,
         totalCredits: 195000,
         totalDebits: 95000,
+        reconciliationStatus: 'RECONCILED',
+        reconciliationError: null,
       };
     }
     try {
@@ -1387,7 +1391,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       if (!user) return null;
       const { data, error } = await supabase
         .from('bank_statements')
-        .select('opening_balance, closing_balance, total_credits, total_debits')
+        .select('opening_balance, closing_balance, total_credits, total_debits, reconciliation_status, reconciliation_error')
         .eq('user_id', user.id)
         .order('period_end', { ascending: false })
         .limit(1);
@@ -1398,6 +1402,8 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         closingBalance: Number(row.closing_balance) || 0,
         totalCredits: Number(row.total_credits) || 0,
         totalDebits: Number(row.total_debits) || 0,
+        reconciliationStatus: typeof row.reconciliation_status === 'string' ? row.reconciliation_status : null,
+        reconciliationError: typeof row.reconciliation_error === 'string' ? row.reconciliation_error : null,
       };
     } catch {
       return null;

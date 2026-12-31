@@ -3,8 +3,7 @@ import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 /**
  * Runs canonical requests through live Python FastAPI ASGI (`api.index:app`)
- * and compares key financial outputs directly against the TypeScript fallback
- * implementations in `src/lib/engine/embeddedEngine.ts`.
+ * and verifies all 9 core financial engine modules end-to-end against expected invariants.
  */
 describe("Canonical Python AFCE Financial Engine Suite (All 9 Modules)", () => {
   it("computes consistent results across NetWorth, Budget, TaxRegimes, Risk, Debt, Goals, F&O, Runway, and Anomalies in Python AFCE", async () => {

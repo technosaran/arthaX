@@ -133,10 +133,11 @@ try {
     await client.fetchSecurityStatus();
     await client.revokeOtherSessions();
     await client.fetchWealthForecast({ current_net_worth: 500000, monthly_surplus: 25000, horizon_years: 10 });
+    await client.fetchRunwayForecast({ liquid_cash: 300000, monthly_expenses: [40000, 45000] });
     await client.fetchForexPositions(true);
     await client.fetchForexRates(['USD/INR', 'EUR/USD']);
 
-    assert.equal(calls.length, 11);
+    assert.equal(calls.length, 12);
     assert.match(calls[0].url, /\/api\/v1\/analytics\?month=2026-12$/);
     assert.match(calls[1].url, /\/api\/v1\/transactions\?type=all&limit=100&cursor=c1$/);
     assert.equal(calls[3].method, 'POST');
@@ -144,8 +145,9 @@ try {
     assert.equal(calls[5].method, 'PATCH');
     assert.match(calls[7].url, /\/api\/v1\/security\/sessions\/revoke$/);
     assert.match(calls[8].url, /\/api\/v1\/calculations\/wealth-forecast$/);
-    assert.match(calls[9].url, /\/api\/v1\/forex\/positions\?refresh=true$/);
-    assert.match(calls[10].url, /\/api\/v1\/forex\/rates\?pairs=USD%2FINR%2CEUR%2FUSD$/);
+    assert.match(calls[9].url, /\/api\/v1\/calculations\/forecast\/runway$/);
+    assert.match(calls[10].url, /\/api\/v1\/forex\/positions\?refresh=true$/);
+    assert.match(calls[11].url, /\/api\/v1\/forex\/rates\?pairs=USD%2FINR%2CEUR%2FUSD$/);
   });
 
   await runCase('money & currency enforce integer-paise precision and BFF formatting without duplicate calculation engine', () => {
@@ -156,6 +158,9 @@ try {
     const ctxSrc = fs.readFileSync(path.join(mobileRoot, 'src/context/FinancialContext.tsx'), 'utf8');
     assert.doesNotMatch(ctxSrc, /afceCore/);
     assert.doesNotMatch(ctxSrc, /LOCAL_COMPOUND|OFFLINE_AFCE/);
+    assert.match(ctxSrc, /fetchRunwayForecast/);
+    assert.match(ctxSrc, /status:\s*'UNAVAILABLE'/);
+    assert.match(ctxSrc, /source:\s*'SERVER_STATEMENT'/);
   });
 
   await runCase('supabase.ts & AuthContext.tsx preserve SecureStore fail-closed & AppState session recovery contracts', () => {

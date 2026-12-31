@@ -81,7 +81,8 @@ export interface TaxAnalysisData {
   dividendAndInterestSummary?: {
     dividendIncomeFy: number;
     interestAndCouponIncomeFy: number;
-    fdEstimatedAnnualInterest: number;
+    fdEstimatedAnnualInterest: number | null;
+    fdInterestStatus?: "CALCULATED" | "NO_ACTIVE_FDS" | "UNAVAILABLE";
     totalOtherSourcesTaxableIncome: number;
     estimatedSlabTaxOnOtherSources: number;
   };

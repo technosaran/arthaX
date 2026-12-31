@@ -173,12 +173,25 @@ export interface MobileAnalyticsSummaryResponse {
   valuationMetadata?: {
     isPartialFallback?: boolean;
   };
+  monthlyCashFlowHistory?: Array<{
+    month: string;
+    income: number;
+    expenses: number;
+  }>;
   netWorthHistory?: Array<{
     date: string;
     netWorth: number;
     totalAssets?: number;
     totalLiabilities?: number;
   }>;
+}
+
+export interface MobileRunwayResponse {
+  average_monthly_burn?: number;
+  runway_months?: number;
+  status?: string;
+  burn_trend?: string;
+  _engine?: string;
 }
 
 export interface MobileWealthForecastResponse {
@@ -549,6 +562,17 @@ export function createWebApiClient(deps: WebApiClientDeps) {
       inflation_pct?: number;
     }) {
       return request<MobileWealthForecastResponse>('/api/v1/calculations/wealth-forecast', {
+        method: 'POST',
+        body: payload as unknown as Record<string, unknown>,
+      });
+    },
+    fetchRunwayForecast(payload: {
+      liquid_cash: number;
+      monthly_expenses: number[];
+      monthly_income?: number[];
+      recurring_monthly_commitments?: number;
+    }) {
+      return request<MobileRunwayResponse>('/api/v1/calculations/forecast/runway', {
         method: 'POST',
         body: payload as unknown as Record<string, unknown>,
       });

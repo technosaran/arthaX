@@ -46,6 +46,7 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       PYTHON_SERVICE_URL: "http://127.0.0.1:8000",
       ADMIN_API_KEY: "test-admin-key-123456",
       INTERNAL_SERVICE_KEY: "test-internal-key-123456",
+      SERVICE_DELEGATION_SECRET: "test-delegation-secret-32chars-valid",
       CRON_SECRET: "test-cron-secret-123456",
     };
 
@@ -219,6 +220,19 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       const json = await res.json();
       expect(json.success).toBe(false);
       expect(json.error).toBe("Calculation engine execution error");
+
+      // Missing SERVICE_DELEGATION_SECRET in production must fail closed before outbound dispatch
+      delete process.env.SERVICE_DELEGATION_SECRET;
+      const failClosedRes = await calcPost(
+        new NextRequest("https://arthax.vercel.app/api/v1/calculations/networth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "https://arthax.vercel.app" },
+          body: JSON.stringify({ accounts: [] }),
+        }),
+        { params: Promise.resolve({ path: ["networth"] }) }
+      );
+      expect(failClosedRes.status).toBe(503);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it("fails closed with 503 SERVICE_UNAVAILABLE instead of falling back to TS when Python returns invalid non-JSON 200", async () => {

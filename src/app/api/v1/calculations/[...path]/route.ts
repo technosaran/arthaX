@@ -476,6 +476,19 @@ export async function POST(
 
   const internalKey = getInternalServiceKey();
   const delegationToken = createServiceDelegationToken(userId);
+  if (isProductionOrPreviewEnv() && (!internalKey || !delegationToken)) {
+    logger.error("Calculation bridge missing internal service or delegation credentials", "CalculationEngineBridge", undefined, {
+      subPath,
+      requestId,
+    });
+    return apiError(
+      "Calculation engine authentication is unavailable. Please try again shortly.",
+      "SERVICE_UNAVAILABLE",
+      503,
+      undefined,
+      req
+    );
+  }
 
   const calcStart = Date.now();
   let pyResult = await callPythonCalculationService({
@@ -498,6 +511,7 @@ export async function POST(
       ? getVercelPythonFallbackUrl(baseUrl)
       : null;
   if (!pyResult.ok && (pyResult.status >= 500 || pyResult.retryableFailure) && vercelFallbackUrl) {
+    const fallbackDelegationToken = createServiceDelegationToken(userId);
     const fallbackPyResult = await callPythonCalculationService({
       baseUrl: vercelFallbackUrl,
       path: targetPath,
@@ -510,7 +524,7 @@ export async function POST(
         "X-Request-Id": requestId,
         "X-User-Id": userId,
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+        ...(fallbackDelegationToken ? { "X-Service-Delegation-Token": fallbackDelegationToken } : {}),
       },
     });
     if (fallbackPyResult.ok || fallbackPyResult.status < 500) {

@@ -27,7 +27,7 @@ vi.mock("@/lib/backend/pythonAfceClient", async (importOriginal) => {
   const { invokePythonAfceViaTestBridge } = await import("./helpers/pythonAfceTestBridge");
   return {
     ...actual,
-    invokePythonAfce: invokePythonAfceViaTestBridge,
+    invokePythonAfce: vi.fn(invokePythonAfceViaTestBridge),
   };
 });
 
@@ -35,6 +35,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { rateLimit } from "@/utils/rateLimit";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { getCachedData, setCachedData } from "@/utils/redis";
+import { invokePythonAfce } from "@/lib/backend/pythonAfceClient";
 import { GET as getTaxAnalysis, POST as postTaxAnalysis } from "@/app/api/v1/analytics/tax/route";
 import { GET as getTaxRules, PUT as putTaxRules, POST as postAutoUpdateTaxRules } from "@/app/api/v1/analytics/tax/rules/route";
 import {
@@ -773,6 +774,24 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
     expect(res.status).toBe(200);
     // Cumulative quarterly = 7713.59, non-cumulative monthly payout = 7500.00 => 15213.59
     expect(json.data.dividendAndInterestSummary.fdEstimatedAnnualInterest).toBe(15213.59);
+    expect(json.data.dividendAndInterestSummary.fdInterestStatus).toBe("CALCULATED");
+
+    // When Python AFCE is unavailable for active FDs, return explicit null/UNAVAILABLE instead of silent 0
+    vi.mocked(invokePythonAfce).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      code: "SERVICE_UNAVAILABLE",
+      error: "Python AFCE unavailable",
+      engineProvenance: "unavailable",
+      latencyMs: 5,
+    });
+    const unavailableRes = await getTaxAnalysis(
+      new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028&refresh=true")
+    );
+    const unavailableJson = await unavailableRes.json();
+    expect(unavailableRes.status).toBe(200);
+    expect(unavailableJson.data.dividendAndInterestSummary.fdEstimatedAnnualInterest).toBeNull();
+    expect(unavailableJson.data.dividendAndInterestSummary.fdInterestStatus).toBe("UNAVAILABLE");
   });
 
   it("paginates stock and mutual fund ledgers beyond 1,000 rows without truncating or double-counting tax totals", async () => {

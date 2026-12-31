@@ -47,7 +47,8 @@ export interface NetWorthSummary {
   currency: string;
   monthlySavingsRate?: number;
   monthlyBurnRate?: number;
-  projectedRunwayDays?: number;
+  projectedRunwayDays?: number | null;
+  runwaySource?: 'SERVER_AFCE' | 'UNAVAILABLE' | 'DEMO';
 }
 
 export interface InvestmentAsset {
@@ -245,7 +246,8 @@ export interface BudgetPacingResult {
   daysPassedInMonth: number;
   totalDaysInMonth: number;
   expectedPacingPercentage: number;
-  status: 'SAFE' | 'ON_TRACK' | 'OVERPACING' | 'EXCEEDED';
+  status: 'SAFE' | 'ON_TRACK' | 'OVERPACING' | 'EXCEEDED' | 'UNAVAILABLE';
+  source?: 'LIVE_BFF' | 'UNAVAILABLE' | 'DEMO';
   alertMessage?: string;
 }
 
@@ -283,4 +285,7 @@ export interface ReconciliationChecksumResult {
   expectedClosing: number;
   variance: number;
   isBalanced: boolean;
+  source?: 'SERVER_STATEMENT' | 'UNAVAILABLE' | 'DEMO';
+  reconciliationStatus?: string;
+  reconciliationError?: string | null;
 }

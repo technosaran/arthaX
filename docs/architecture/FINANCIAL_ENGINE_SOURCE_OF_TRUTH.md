@@ -21,12 +21,12 @@
 | **Forex Desk Valuation & Partial-Exit P&L** | `calculation_engine/modules/forex_engine.py` (`ForexEngine`) | `POST /api/py/calculations/forex` | `/api/v1/forex/positions` (`GET` & `POST`) |
 | **F&O Greeks, Charges, ICAI & Execution Recon** | `calculation_engine/modules/fno_engine.py` (`FnoQuantEngine`) | `POST /api/py/calculations/fno` | `/api/v1/fno/positions` (`GET`, `POST`, `PUT`, `DELETE`) via `src/lib/backend/fnoMapper.ts`, `src/components/FnoSection.tsx` |
 | **Portfolio Risk & Correlation** | `calculation_engine/modules/risk_allocation_engine.py` (`RiskAllocationEngine`) | `POST /api/py/calculations/portfolio-risk` | `/api/v1/calculations/portfolio-risk` |
-| **Debt Payoff & FOIR** | `calculation_engine/modules/debt_optimization_engine.py` (`DebtOptimizationEngine`) | `POST /api/py/calculations/debt` | `/api/v1/calculations/debt` |
-| **Goal Planning & Glide Path** | `calculation_engine/modules/goal_planning_engine.py` (`GoalPlanningEngine`) | `POST /api/py/calculations/goals` | `/api/v1/calculations/goals` |
+| **Debt Payoff & FOIR** | `calculation_engine/modules/debt_engine.py` (`DebtOptimizationEngine`) | `POST /api/py/calculations/debt` | `/api/v1/calculations/debt` |
+| **Goal Planning & Glide Path** | `calculation_engine/modules/goal_engine.py` (`GoalPlanningEngine`) | `POST /api/py/calculations/goals` | `/api/v1/calculations/goals` |
 | **Financial Health Score** | `calculation_engine/modules/health_score_engine.py` (`HealthScoreEngine`) | `POST /api/py/calculations/health-score` | `src/utils/financialRag.ts`, `/api/v1/calculations/health-score` |
 | **Wealth Forecast, 30/60/90d & What-If** | `calculation_engine/modules/wealth_forecast_engine.py` (`WealthForecastEngine`) | `POST /api/py/calculations/wealth-forecast`, `/forecast/cashflow`, `/scenario-simulate` | `src/lib/backend/nlWhatIfEngine.ts`, `src/utils/financialRag.ts`, Mobile `FinancialContext` |
 | **Reconciliation & Checksums** | `calculation_engine/modules/reconciliation_engine.py` (`ReconciliationEngine`) | `POST /api/py/calculations/reconciliation` | `/api/v1/reconciliation/*`, `/api/v1/calculations/reconciliation` |
-| **Liquidity Runway & Anomaly Detection** | `calculation_engine/intelligence/forecast_anomaly_engine.py` | `POST /api/py/forecast/runway`, `POST /api/py/analytics/anomalies` | `src/mcp/tools/forecast.ts`, `src/lib/backend/emailAlerts.ts`, `/api/v1/calculations/*` |
+| **Liquidity Runway & Anomaly Detection** | `calculation_engine/intelligence/forecast_anomaly_engine.py` | `POST /api/py/forecast/runway`, `POST /api/py/analytics/anomalies` | `src/mcp/tools/forecast.ts`, Mobile `fetchRunwayForecast`, `src/lib/backend/emailAlerts.ts`, `/api/v1/calculations/*` |
 
 ---
 
@@ -35,6 +35,19 @@
 TypeScript retains **strictly non-authoritative** presentation, validation, and transport modules:
 - `src/utils/money.ts`, `mobile/src/engine/money.ts`, `mobile/src/engine/currency.ts` — BigInt `ROUND_HALF_UP` fixed-point input validation, arithmetic primitives, and `₹` / currency display formatting.
 - `src/utils/fxPolicy.ts` — shared JSON loader for `calculation_engine/config/fx_policy.json` (used for quote staleness metadata in `marketValuation.ts`).
-- `src/utils/taxRules.ts` — shared JSON policy & Zod override loader (`tax_policy.json`), UI preset badges (`STATUTORY_TAX_PRESETS`), and surcharge/breakeven metadata helpers.
+- `src/utils/taxRules.ts` — shared JSON policy & Zod override loader (`tax_policy.json`), AY/FY date-range normalization (`normalizeAssessmentYear`, `getCurrentIndianAssessmentYear`, `getFiscalYearDateRange`), and UI preset metadata (`STATUTORY_TAX_PRESETS`, `resolveTaxYearPreset`). All duplicated slab/surcharge/234C/harvesting/breakeven functions were removed.
 - `src/utils/forexCalculations.ts` — trimmed strictly to `DEFAULT_FOREX_PAIRS`, TypeScript interfaces, `normalizeForexPair`, `getForexPipSize`, `resolveRateToInr`, and `convertForexAmount` for request validation & UI preview formatting.
 - `src/utils/fno/types.ts` + `src/lib/backend/fnoMapper.ts` — static TypeScript contracts and pure snake_case -> camelCase JSON mappers (`0` financial formulas).
+
+---
+
+## 3. Classification of Remaining Client & Web Local Logic
+
+| Location | Computation / Behavior | Classification | Notes |
+| --- | --- | --- | --- |
+| `mobile/src/context/FinancialContext.tsx` (`cashFlow`, `netWorth`, `investments`, `taxHarvesting`, `forecastMilestones`) | Demo-only local totals when `demoMode === true`; live mode reads server BFF `/api/v1/analytics`, `/api/v1/analytics/tax`, `/api/v1/calculations/wealth-forecast`, `/api/v1/calculations/forecast/runway` | **Demo-only** (when `demoMode`) / **Unavailable-state fallback** (when live API absent) | Zero offline authoritative calculations in live mode; returns explicit `UNAVAILABLE` states and `projectedRunwayDays: null` when server offline |
+| `mobile/src/context/FinancialContext.tsx` (`budgetPacing`) | Server `budgetPacing` in `LIVE_BFF`; demo arithmetic strictly in `demoMode`; explicit `{ status: 'UNAVAILABLE', source: 'UNAVAILABLE' }` otherwise | **Demo-only** / **Unavailable-state fallback** | Live mode never falls back to client budget division |
+| `mobile/src/context/FinancialContext.tsx` (`reconciliation`) | Server `bank_statements.reconciliation_status` (`SERVER_STATEMENT`) in live mode; demo checksum strictly in `demoMode`; explicit `UNAVAILABLE` when no synced statement | **Demo-only** / **Unavailable-state fallback** | Client never determines live statement balance pass/fail |
+| `mobile/src/context/FinancialContext.tsx` (`forexTotalUsd`) | `forexSummary.totalNotionalInr / usdInr` for currency toggle card | **Presentation only** | Converts authoritative server-computed INR notional for display currency toggle (`₹ INR` <-> `$ USD`) |
+| `src/utils/money.ts`, `mobile/src/engine/money.ts`, `chartMath.ts` | BigInt paise rounding, axis tick scaling (`getNiceScale`), SVG splines | **Input validation** / **Presentation only** | Shared fixed-point boundary helpers; not domain formulas |
+| `src/utils/creditCardMetrics.ts`, `src/utils/budgetUtils.ts` | Card statement date countdowns, UI category grouping & allocation display | **Presentation only** | Display metadata & category aggregation without tax/P&L authority |

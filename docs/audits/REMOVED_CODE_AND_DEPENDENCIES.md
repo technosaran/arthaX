@@ -31,10 +31,12 @@
 | File | Action | Summary of Change |
 | --- | --- | --- |
 | `src/utils/forexCalculations.ts` | **Trimmed** | Removed `calculateForexRealizedPnl`, `resolveCombinedForexRealizedPnl`, `evaluateForexPortfolio`; retained UI types (`ForexQuote`, `ForexPositionRecord`, `EvaluatedForexPosition`, `ForexPortfolioSummary`), `DEFAULT_FOREX_PAIRS`, `normalizeForexPair`, `getForexPipSize`, `resolveRateToInr`, `convertForexAmount` |
-| `src/lib/backend/pythonAfceClient.ts` | **Added** | Shared authenticated fail-closed HTTP client (`invokePythonAfce`, `unwrapPythonAfceData`) used across Next.js routes, backend helpers & MCP tools |
+| `src/utils/taxRules.ts` | **Trimmed** | Removed 5 unused duplicate TS tax functions (`calculateProgressiveSlabTax`, `calculateSurchargeWithMarginalRelief`, `calculateAdvanceTaxSchedule`, `analyzeTaxGainHarvesting`, `solveRegimeBreakevenDeductions`) plus `SURCHARGE_TIERS` and `ADVANCE_TAX_INSTALLMENTS`; retained Zod schemas, `tax_policy.json` presets, and AY/FY helpers |
+| `src/lib/backend/pythonAfceClient.ts` | **Added & Hardened** | Shared authenticated fail-closed HTTP client (`invokePythonAfce`, `unwrapPythonAfceData`); fails closed before network dispatch when production credentials are missing, rejects `success === false` envelopes, and mints fresh single-use `jti` delegation tokens on Vercel failover hops |
 | `src/lib/backend/fnoMapper.ts` | **Added** | Zero-math snake_case -> camelCase response mapper (`mapPythonChargesToCamel`, `mapPythonNextExitToCamel`, `mapPythonFnoPortfolioToCamel`) |
 | `src/utils/fxPolicy.ts` | **Relocated** | Relocated from `src/lib/engine/fxPolicy.ts` as non-calculation FX staleness config loader synced with `calculation_engine/config/fx_policy.json` |
-| `mobile/src/context/FinancialContext.tsx` | **Refactored** | Removed `OFFLINE_AFCE` & `LOCAL_COMPOUND` calculation fallbacks; consumes BFF `/api/v1/analytics` & `/calculations/wealth-forecast` with explicit `'LIVE_BFF' | 'UNAVAILABLE' | 'DEMO'` states |
+| `mobile/src/context/FinancialContext.tsx` | **Refactored** | Removed `OFFLINE_AFCE`, `LOCAL_COMPOUND`, live client `budgetPacing` calculation fallback, live runway division (now delegates via `fetchRunwayForecast`), and live statement checksum pass/fail arithmetic (`SERVER_STATEMENT` via `bank_statements.reconciliation_status`); emits explicit `'UNAVAILABLE'` states when server data/AFCE is offline |
+| `tests/mobileAfceCore.test.ts` | **Consolidated & Deleted** | Merged unique mobile precision, overdraft, NEFT transfer preservation, partial-refund, and MF provenance assertions into `tests/goldenFinancialParity.test.ts` |
 | `scripts/runConcurrencyBenchmark.ts` | **Updated** | Replaced deleted TS calculation engine benchmark calls with pure TS integer-paise money primitive benchmarks (`benchTypeScriptPrimitives`) |
 
 ---

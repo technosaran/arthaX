@@ -12,7 +12,7 @@ All calculation endpoints require:
 1. Authenticated session or Bearer token (`getAuthenticatedUser`) + CSRF Origin validation on `POST` mutations.
 2. Sliding-window Redis rate limiting (`calc_get:${userId}` `90/min`, `calc_post:${userId}`).
 3. Zod schema validation per allowlisted route (`ALLOWED_CALCULATION_POST_ROUTES` / `ALLOWED_CALCULATION_GET_ROUTES`).
-4. Short-lived signed `X-Service-Delegation-Token` (`createServiceDelegationToken(userId)`) + `X-Internal-Service-Key` + `X-Request-Id` correlation header forwarded to Python AFCE (`/api/py/calculations/*`).
+4. Short-lived signed single-use (`jti`) `X-Service-Delegation-Token` (`createServiceDelegationToken(userId)`) + `X-Internal-Service-Key` + `X-Request-Id` correlation header forwarded to Python AFCE (`/api/py/calculations/*`), failing closed with `503 SERVICE_UNAVAILABLE` before network dispatch if production credentials are missing, and minting a fresh `jti` on Vercel failover hops.
 
 ### Authoritative Response Envelope
 ```json
@@ -49,6 +49,8 @@ When Python AFCE is unreachable or unconfigured, `/api/v1/calculations/*` **neve
 | `GET / POST /api/v1/forex/positions` | `POST /api/py/calculations/forex` | `503 SERVICE_UNAVAILABLE` | Server evaluates MTM, INR conversions, open+closed realized P&L; `POST` square-off calls `fn_square_off_forex_position_atomic` (`service_role` only) |
 | `GET / POST / PUT / DELETE /api/v1/fno/positions` | `POST /api/py/calculations/fno` | `503 SERVICE_UNAVAILABLE` | Server evaluates portfolio Greeks/margin, brokerage/STT charges, and `next_exit` execution metrics mapped cleanly by `fnoMapper.ts` |
 | `GET / POST / PATCH /api/v1/fixed-deposits` | `POST /api/py/calculations/fixed-income` | `503 SERVICE_UNAVAILABLE` | Batch FD maturity (`CUMULATIVE`, `MONTHLY_PAYOUT`, `QUARTERLY_PAYOUT`, `ANNUAL_PAYOUT`) and premature penalty math |
+| `GET /api/v1/analytics/tax` (FD Interest) | `POST /api/py/calculations/fixed-income` | `fdEstimatedAnnualInterest: null`, `fdInterestStatus: "UNAVAILABLE"` | Never silently substitutes `0` when active FDs exist and AFCE is unavailable |
+| `POST /api/v1/calculations/forecast/runway` | `POST /api/py/forecast/runway` | `503 SERVICE_UNAVAILABLE` | Mobile (`fetchRunwayForecast`) and MCP (`forecast.ts`) liquidity runway source |
 | `GET /api/v1/bonds/holdings` | `POST /api/py/calculations/fixed-income` | `503 SERVICE_UNAVAILABLE` | Accrued interest (`30_360` / `ACTUAL_ACTUAL`), YTM, Macaulay & Modified Duration |
 | `GET /api/v1/analytics` | Multi-source + `POST /api/py/calculations/budget` | Degraded telemetry reported cleanly | Unified Web & Mobile BFF including `monthlyCashFlow.internalTransfersTotal`, `monthlyCashFlow.transactionCount`, `budgetPacing` |
 | `POST /api/v1/ai/ask` & `nlWhatIfEngine` | `POST /api/py/calculations/scenario-simulate` | Explicit `classification: "SERVICE_UNAVAILABLE"` | Preserves parsed scenario & prompt; refuses fabricated projections |

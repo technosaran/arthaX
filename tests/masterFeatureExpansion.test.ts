@@ -7,7 +7,6 @@ import type { User } from "@supabase/supabase-js";
 import { PGlite } from "@electric-sql/pglite";
 
 import { resolvePythonExecutable } from "@/utils/pythonService";
-import { calculateSurchargeWithMarginalRelief } from "@/utils/taxRules";
 import { buildXlsxWorkbook } from "@/utils/xlsxExport";
 import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
@@ -783,22 +782,31 @@ describe("ArthaX Master Feature Expansion Suite", () => {
       expect(regimes2627.newRegime.baseIncomeTax).toBe(108750);
       expect(regimes2627.newRegime.totalTax).toBe(113100);
 
-      const sur50 = calculateSurchargeWithMarginalRelief({
-        taxableIncome: 5010000,
-        normalIncome: 5010000,
-        isNewRegime: true,
-        assessmentYear: "2025-26",
-      });
+      const [sur50, surCap] = await Promise.all([
+        callPythonAfceFn<{
+          surchargeMarginalRelief: number;
+          surcharge: number;
+          nominalSurcharge: number;
+        }>("tax_surcharge", {
+          taxable_income: 5010000,
+          normal_income: 5010000,
+          is_new_regime: true,
+          assessment_year: "2025-26",
+        }),
+        callPythonAfceFn<{
+          equitySurchargeRate: number;
+          normalSurchargeRate: number;
+          capApplied: boolean;
+        }>("tax_surcharge", {
+          taxable_income: 25000000,
+          normal_income: 15000000,
+          equity_ltcg_taxable: 10000000,
+          is_new_regime: true,
+          assessment_year: "2025-26",
+        }),
+      ]);
       expect(sur50.surchargeMarginalRelief).toBeGreaterThan(0);
       expect(sur50.surcharge).toBeLessThan(sur50.nominalSurcharge);
-
-      const surCap = calculateSurchargeWithMarginalRelief({
-        taxableIncome: 25000000,
-        normalIncome: 15000000,
-        equityLtcgTaxable: 10000000,
-        isNewRegime: true,
-        assessmentYear: "2025-26",
-      });
       expect(surCap.equitySurchargeRate).toBe(0.15);
       expect(surCap.normalSurchargeRate).toBe(0.15);
       expect(surCap.capApplied).toBe(true);

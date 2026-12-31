@@ -31,16 +31,27 @@
   1. Added `model_config = ConfigDict(extra="allow")` and `include_crypto_in_net_worth: Optional[bool] = True` to `NetWorthCalculationRequest` in `calculation_engine/api/calculation_routes.py`.
   2. Updated `is_transfer_or_reversal` in `calculation_engine/modules/expense_engine.py` to exclude `excluded_from_cashflow` and `family_member_id` rows consistently across Income/Expense engines.
 
-### Issue 4 (`HIGH`): Silent TypeScript Fallback Execution Masked Calculation Drift During Python Outages
-- **Root Cause:** `/api/v1/calculations/[...path]/route.ts`, `TaxSection.tsx`, `nlWhatIfEngine.ts`, `emailAlerts.ts`, `mcp/tools/*`, and `mobile/src/context/FinancialContext.tsx` silently switched to independent TS calculation copies (`embeddedEngine.ts`, `afceCore.ts`, `LOCAL_COMPOUND`) when Python or server data was unavailable.
-- **Remediation:** Eliminated all silent TS fallback calculation paths and deleted all duplicate TS engines; endpoints now fail closed with HTTP `503 SERVICE_UNAVAILABLE` and UI/Mobile preserve inputs with explicit unavailability notices.
+### Issue 4 (`HIGH`): Silent TypeScript Fallback Execution & Masked Outage Defaults
+- **Root Cause:** `/api/v1/calculations/[...path]/route.ts`, `TaxSection.tsx`, `nlWhatIfEngine.ts`, `emailAlerts.ts`, `mcp/tools/*`, `/api/v1/analytics/tax` (FD estimated annual interest defaulting to `0`), and `mobile/src/context/FinancialContext.tsx` (`budgetPacing` live fallback, client runway division, client statement checksum evaluation) computed fallback values locally or substituted `0` when Python or server data was unavailable.
+- **Remediation:**
+  1. Eliminated all silent TS fallback calculation paths and deleted all duplicate TS engines (including the 5 unused tax math functions in `src/utils/taxRules.ts`).
+  2. `/api/v1/analytics/tax` now returns `fdEstimatedAnnualInterest: null` and `fdInterestStatus: "UNAVAILABLE"` when active FDs exist and Python FixedIncomeEngine is unavailable.
+  3. Mobile `FinancialContext.tsx` delegates runway via `fetchRunwayForecast` (`/api/v1/calculations/forecast/runway`), emits explicit `budgetPacing.status = 'UNAVAILABLE'` when server BFF `budgetPacing` is absent in live mode, and relies on server-computed `bank_statements.reconciliation_status` (`SERVER_STATEMENT`) for live statements.
+  4. Hardened `pythonAfceClient.ts` and `/api/v1/calculations/[...path]/route.ts` to fail closed before dispatch if production internal/delegation credentials are missing, reject `success === false` envelopes, and mint fresh single-use `jti` delegation tokens on Vercel failover hops.
 
 ---
 
-## 2. Database, Schema Drift, RLS & Ledger Audit Summary
+## 2. Database, Schema Drift, RLS, Production Migration & Ledger Audit Summary
 - **Migrations Replayed:** Chronological PGlite replay (`tests/migrationReplay202612.test.ts`, `tests/schemaDriftVerification.test.ts`, `tests/securityRemediationDb.test.ts`, `tests/postgresMigrationsAndDbBehavior.test.ts`) verified cleanly with zero errors.
 - **RLS & Multi-Tenant Isolation:** `schemaDriftVerification.test.ts` verified 100% RLS enablement, FK index coverage, and `SECURITY DEFINER` search-path / ACL hardening (no `anon`/`public` execute privileges on privileged RPCs) across all tables and migrations including `20261231000002_harden_forex_rpc_service_role_only.sql`.
 - **Supabase Types Sync (`src/types/database.types.ts`):** Confirmed `fn_create_forex_position_atomic` and `fn_square_off_forex_position_atomic` definitions match hardened SQL parameter signatures cleanly.
+- **Production Migration Status (CRITICAL OPERATIONAL STATE):**
+  - GitHub Actions workflow `Deploy Supabase Migrations` (run `52995107811` on `229d9b87989416d40737db829564035c7e8e8230`):
+    - PGlite Replay (`164087178292`): `success`
+    - Staging Migration + Two-User Isolation (`164087564736` / deployment `8988335186` on `vpqsjvnfiilxxqpnfbqb`): `success`
+    - Production Migration (`164088554020` / deployment `8988371366` on `fvpfzbuoizzjwgekuhot`): `failure` with check-run annotation `"The deployment was rejected or didn't satisfy other protection rules."` (`steps: []`, `runner_id: 0` — no SQL executed).
+    - `Production Smoke Check` (`52995841847`): `skipped` because `deployment_status.state != 'success'`.
+  - **Result:** SQL migration `20261231000002_harden_forex_rpc_service_role_only.sql` has zero SQL defects (verified on PGlite & Staging), **but is NOT yet applied in production** until an authorized owner approves/re-runs the production deployment gate.
 
 ---
 

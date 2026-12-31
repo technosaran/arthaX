@@ -29,6 +29,8 @@ from calculation_engine.modules.fixed_income_engine import (  # noqa: E402
     compounding_periods_per_year,
     solve_bond_ytm,
 )
+from calculation_engine.modules.tax_engine import TaxEngine  # noqa: E402
+from calculation_engine.core.validators import parse_iso_date  # noqa: E402
 from calculation_engine.modules.forex_engine import (  # noqa: E402
     calculate_forex_realized_pnl,
     convert_forex_amount,
@@ -147,6 +149,17 @@ def handle_req(req: dict) -> dict:
             out = normal_cdf(float(args.get("x", 0.0)))
         elif fn == "fno_evaluate":
             out = evaluate_fno_portfolio(**args)
+        elif fn == "tax_surcharge":
+            out = TaxEngine().calculate_surcharge_with_marginal_relief(**args)
+        elif fn == "tax_advance":
+            out = TaxEngine().calculate_advance_tax_schedule(**args)
+        elif fn == "tax_gain_harvesting":
+            t_args = dict(args)
+            if isinstance(t_args.get("eval_date"), str):
+                t_args["eval_date"] = parse_iso_date(t_args["eval_date"])
+            out = TaxEngine().analyze_tax_gain_harvesting(**t_args)
+        elif fn == "tax_breakeven":
+            out = TaxEngine().solve_regime_breakeven_deductions(**args)
         else:
             return {"id": req_id, "ok": False, "status": 400, "error": f"Unknown fn: {fn}"}
 

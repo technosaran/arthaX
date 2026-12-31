@@ -235,13 +235,18 @@ export const DashboardScreen = ({ navigation }: any) => {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
-                {(netWorth.projectedRunwayDays ?? 0) > 0
+                {netWorth.projectedRunwayDays != null && netWorth.projectedRunwayDays > 0
                   ? `${netWorth.projectedRunwayDays} Days Liquid Runway`
-                  : 'Liquid Runway Tracker'}
+                  : netWorth.runwaySource === 'UNAVAILABLE'
+                    ? 'Liquid Runway Unavailable'
+                    : 'Liquid Runway Tracker'}
               </Text>
               <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 1 }}>
-                Safe burn buffer based on monthly burn of{' '}
-                {isPrivacyMasked ? '₹••••••' : `₹${cashFlow.genuineExpense.toLocaleString('en-IN')}`}
+                {netWorth.runwaySource === 'UNAVAILABLE'
+                  ? 'Python AFCE runway engine is temporarily unavailable.'
+                  : `Safe burn buffer based on monthly burn of ${
+                      isPrivacyMasked ? '₹••••••' : `₹${cashFlow.genuineExpense.toLocaleString('en-IN')}`
+                    }`}
               </Text>
             </View>
           </View>

@@ -1,6 +1,6 @@
 # ArthaX — Architecture Consolidation Summary
 
-**Base Commit:** `fe393114` (31 December 2026)  
+**Base Commit:** `fe393114` -> **Consolidated Push:** `229d9b87` -> **Post-Consolidation Hardening:** 31 December 2026  
 **Target State:** Single-Authority Financial Engine Consolidation (Python AFCE + Next.js/Mobile BFF + PostgreSQL/Supabase)
 
 ---
@@ -44,6 +44,6 @@ flowchart TB
 
 ## 3. Fail-Closed Availability & UX Guarantees
 
-1. **Zero Silent Fallback Calculations:** `/api/v1/calculations/[...path]/route.ts` removes `executeEmbeddedFallback`; all calculation routes fail closed with HTTP `503 SERVICE_UNAVAILABLE` when Python AFCE is unreachable, and `/api/v1/calculations/health` emits `fallback_active: false` and `_engine: "unavailable"`.
-2. **Route & Backend Enforcement:** `/api/v1/fixed-deposits`, `/api/v1/bonds/holdings`, `/api/v1/forex/positions`, `/api/v1/fno/positions`, `nlWhatIfEngine.ts`, `emailAlerts.ts`, `financialRag.ts`, and MCP tools (`netWorth.ts`, `forecast.ts`) invoke Python AFCE via `src/lib/backend/pythonAfceClient.ts`.
-3. **UI & Mobile State Preservation:** `TaxSection.tsx`, `MutualFundsSection.tsx`, `FnoSection.tsx`, and `mobile/src/context/FinancialContext.tsx` preserve user inputs and show explicit `"SERVICE_UNAVAILABLE"` / `"UNAVAILABLE"` / retry states instead of computing shadow numbers locally.
+1. **Zero Silent Fallback Calculations:** `/api/v1/calculations/[...path]/route.ts` removes `executeEmbeddedFallback`; all calculation routes fail closed with HTTP `503 SERVICE_UNAVAILABLE` when Python AFCE is unreachable, and `/api/v1/calculations/health` emits `fallback_active: false` and `_engine: "unavailable"`. `/api/v1/analytics/tax` emits `fdEstimatedAnnualInterest: null` and `fdInterestStatus: "UNAVAILABLE"` when active FDs exist and Python FixedIncomeEngine is unavailable (never silent `0`).
+2. **Route & Backend Enforcement:** `/api/v1/fixed-deposits`, `/api/v1/bonds/holdings`, `/api/v1/forex/positions`, `/api/v1/fno/positions`, `nlWhatIfEngine.ts`, `emailAlerts.ts`, `financialRag.ts`, and MCP tools (`netWorth.ts`, `forecast.ts`) invoke Python AFCE via `src/lib/backend/pythonAfceClient.ts` (which fails closed before network dispatch if production credentials are missing and mints a fresh single-use `jti` delegation token on Vercel failover hops).
+3. **UI & Mobile State Preservation:** `TaxSection.tsx`, `MutualFundsSection.tsx`, `FnoSection.tsx`, and `mobile/src/context/FinancialContext.tsx` preserve user inputs and show explicit `"SERVICE_UNAVAILABLE"` / `"UNAVAILABLE"` states (covering `netWorthSource`, `budgetPacing.status`, `projectedRunwayDays` via `fetchRunwayForecast`, `forecastSource`, and `reconciliation.source`) instead of computing shadow numbers locally.

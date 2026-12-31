@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import * as webMoney from "@/utils/money";
 import * as mobileMoney from "../mobile/src/engine/money";
@@ -158,5 +160,96 @@ describe("Golden Financial Parity Suite (Web Precision <-> Mobile AFCE <-> Pytho
       accounts: [{ id: "a1", name: "Valid", type: "SAVINGS", balance: 1000, classification: "asset" }],
     });
     expect(Number(badRes.net_worth)).toBe(1000);
+  });
+
+  it("enforces mobile ₹ formatting/overflow safety, zero live offline AFCE fallback, overdraft net worth, NEFT salary preservation, and MF provenance", async () => {
+    expect(mobileMoney.toCents("₹1,25,000.75")).toBe(12500075);
+    expect(() => mobileMoney.toCents("999999999999999")).toThrow(RangeError);
+
+    const mobileCtxSrc = fs.readFileSync(
+      path.join(process.cwd(), "mobile/src/context/FinancialContext.tsx"),
+      "utf8"
+    );
+    expect(mobileCtxSrc).not.toContain("afceCore");
+    expect(mobileCtxSrc).not.toContain("OFFLINE_AFCE");
+    expect(mobileCtxSrc).toContain("fetchRunwayForecast");
+    expect(mobileCtxSrc).toContain("status: 'UNAVAILABLE'");
+
+    const [nwOverdraft, cfNeft, expRefund, taxProv] = await Promise.all([
+      callPythonAfceAsgi<{ total_liquid_accounts: string; total_investments: string; net_worth: string }>(
+        "/api/py/calculations/networth",
+        {
+          accounts: [
+            { id: "a1", name: "Savings", type: "SAVINGS", balance: 50000, classification: "asset" },
+            { id: "a2", name: "Overdraft", type: "CURRENT", balance: -5000, classification: "asset" },
+          ],
+          stocks: [],
+          mutual_funds: [],
+          bonds: [],
+          bullion: [],
+          crypto: [],
+        }
+      ),
+      callPythonAfceAsgi<{ cash_flow_analysis: { total_income: string; total_expense: string } }>(
+        "/api/py/calculations/income",
+        {
+          income_records: [
+            { id: "t1", category: "Salary", amount: 50000, received_date: "2026-11-01", notes: "NEFT TRANSFER SALARY EMPLOYER" },
+          ],
+          expense_records: [
+            { id: "t2", category: "Charity", amount: 1000, expense_date: "2026-11-02", notes: "SELF HELP CHARITY DONATION" },
+            { id: "t3", category: "Transfer", amount: 10000, expense_date: "2026-11-03", is_transfer: true },
+          ],
+        }
+      ),
+      callPythonAfceAsgi<{ total_net_expense: string }>("/api/py/calculations/expenses", {
+        transactions: [
+          { id: "e1", title: "Amazon Purchase", amount: 2500, expense_date: "2026-12-01" },
+          { id: "e2", title: "Amazon Partial Refund", amount: -500, expense_date: "2026-12-02" },
+        ],
+      }),
+      callPythonAfceAsgi<{
+        realized: { equityLtcgTax: number; equityStcgTax: number; debtTax: number; cryptoTax: number };
+        harvestingOpportunities: Array<{ symbol: string }>;
+        reviewRequiredCandidates: Array<{ symbol: string }>;
+        potentialUnverifiedHoldingCandidates: Array<{ symbol: string; eligible: boolean }>;
+      }>("/api/py/calculations/tax", {
+        assessment_year: "2025-26",
+        realized_trades: [
+          { asset_class: "EQUITY", gain: 225000, holding_days: 400 },
+          { asset_class: "EQUITY", gain: 50000, holding_days: 120 },
+          { asset_class: "DEBT_MF", gain: 10000, buy_date: "2024-06-01", sell_date: "2026-12-01" },
+          { asset_class: "CRYPTO", gain: 10000 },
+        ],
+        unrealized_holdings: [
+          { id: "mf-unknown", symbol: "Mystery Growth Plan", asset_class: "unknown_mf", invested_amount: 30000, current_value: 25000 },
+          { id: "mf-name-only", symbol: "Axis Nifty 50 ELSS Tax Saver Equity", asset_class: "mutual_fund", invested_amount: 25000, current_value: 21000, holding_days: 400 },
+          {
+            id: "mf-hybrid-eq",
+            symbol: "Aggressive Hybrid Verified 70%",
+            asset_class: "hybrid_mf",
+            classification_source: "AMFI_VERIFIED",
+            amfi_code: "100123",
+            classification_date: new Date().toISOString().slice(0, 10),
+            equity_allocation_pct: 70,
+            invested_amount: 50000,
+            current_value: 47000,
+            holding_days: 400,
+          },
+          { id: "s-no-date", symbol: "INFY", asset_class: "equity", invested_amount: 9000, current_value: 7500 },
+        ],
+      }),
+    ]);
+
+    expect(Number(nwOverdraft.total_liquid_accounts)).toBe(45000);
+    expect(Number(nwOverdraft.net_worth)).toBe(45000);
+    expect(Number(cfNeft.cash_flow_analysis.total_income)).toBe(50000);
+    expect(Number(cfNeft.cash_flow_analysis.total_expense)).toBe(1000);
+    expect(Number(expRefund.total_net_expense)).toBe(2000);
+    expect(taxProv.realized.equityLtcgTax).toBe(12500);
+    expect(taxProv.realized.debtTax).toBe(3000);
+    expect(taxProv.harvestingOpportunities.map((h) => h.symbol)).toEqual(["Aggressive Hybrid Verified 70%"]);
+    expect(taxProv.reviewRequiredCandidates.length).toBeGreaterThanOrEqual(2);
+    expect(taxProv.potentialUnverifiedHoldingCandidates.some((c) => c.symbol === "INFY" && c.eligible === false)).toBe(true);
   });
 });

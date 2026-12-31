@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { roundMoney } from "@/utils/money";
-import { calculateProgressiveSlabTax, resolveTaxYearPreset } from "@/utils/taxRules";
+import { resolveTaxYearPreset } from "@/utils/taxRules";
 import { callPythonAfceAsgi, callPythonAfceBatchSync, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 const CORPUS_PATH = path.resolve(process.cwd(), "tests/fixtures/cross_engine_golden_corpus.json");
@@ -81,7 +81,7 @@ describe("Golden Corpus & Property-Based Verification (Web Precision + Python AF
     }
   });
 
-  it("satisfies deterministic property-based invariants for rounding, tax monotonicity, FD compounding, and net worth in Python AFCE", () => {
+  it("satisfies deterministic property-based invariants for rounding, tax monotonicity, FD compounding, and net worth in Python AFCE", async () => {
     let seed = 20261223;
     const nextRand = () => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -155,6 +155,11 @@ describe("Golden Corpus & Property-Based Verification (Web Precision + Python AF
     expect(ay27.statutoryVerificationStatus).toBe("PENDING_EXTERNAL_CA_REVIEW");
     expect(ay27.rules.debtMutualFunds?.taxTreatment).toBe("SLAB_RATE");
     expect(ay27.rules.fnoDerivatives?.taxTreatment).toBe("SLAB_RATE");
-    expect(calculateProgressiveSlabTax(600000, ay27.rules.newRegime.slabs)).toBe(10000);
+    const ay27RegimeCheck = await callPythonAfceAsgi<{ newRegime: { taxableIncome: number; baseIncomeTax: number } }>(
+      "/api/py/calculations/tax/regimes",
+      { gross_income: 675000, assessment_year: "2027-2028" }
+    );
+    expect(ay27RegimeCheck.newRegime.taxableIncome).toBe(600000);
+    expect(ay27RegimeCheck.newRegime.baseIncomeTax).toBe(10000);
   });
 });

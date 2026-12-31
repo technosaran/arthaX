@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-31T21:20:00+05:30",
-  "base_commit": "fe393114",
+  "generated_at": "2026-12-31T22:00:00+05:30",
+  "base_commit": "229d9b87989416d40737db829564035c7e8e8230",
   "consolidation_status": "COMPLETED",
   "canonical_architecture": {
     "python_afce": "Single authoritative engine for complex financial calculations, tax rules, FX valuation, F&O, fixed income, reconciliation, and statement ingestion",
@@ -256,7 +256,7 @@
         "src/app/api/v1/analytics/tax/route.ts",
         "src/components/TaxSection.tsx"
       ],
-      "replacement_strategy": "Consolidate FD interest estimate onto Python FixedIncomeEngine and verify taxRules.ts remains solely schema/preset configuration synced with calculation_engine/config/tax_policy.json (removing unused slab math duplicates once no TS callers remain).",
+      "replacement_strategy": "Consolidated FD interest estimate onto Python FixedIncomeEngine (returning null/UNAVAILABLE when offline instead of silent 0) and removed all 5 duplicate TS tax calculation functions (calculateProgressiveSlabTax, calculateSurchargeWithMarginalRelief, calculateAdvanceTaxSchedule, analyzeTaxGainHarvesting, solveRegimeBreakevenDeductions) plus SURCHARGE_TIERS and ADVANCE_TAX_INSTALLMENTS from taxRules.ts; taxRules.ts retains only Zod schemas, tax_policy.json presets, and AY/FY date helpers.",
       "migration_risk": "HIGH",
       "status": "COMPLETED"
     },

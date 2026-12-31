@@ -52,6 +52,7 @@ export const {
   fetchSecurityStatus,
   revokeOtherSessions,
   fetchWealthForecast,
+  fetchRunwayForecast,
   fetchForexPositions,
   fetchForexRates,
 } = client;
