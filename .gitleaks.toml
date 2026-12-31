@@ -34,4 +34,6 @@ regexes = [
   '''test-internal-key-evolution-2027''',
   '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
   '''fx-sq-(?:partial-idem|fail-rollback)-1''',
+  # Synthetic unit-test delegation fixture introduced in a8587d614895f53040ada0288f56545c2c7051c6 (verified non-production):
+  '''test-delegation-secret-32chars-valid''',
 ]

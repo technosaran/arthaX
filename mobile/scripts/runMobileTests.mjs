@@ -161,6 +161,8 @@ try {
     assert.match(ctxSrc, /fetchRunwayForecast/);
     assert.match(ctxSrc, /status:\s*'UNAVAILABLE'/);
     assert.match(ctxSrc, /source:\s*'SERVER_STATEMENT'/);
+    assert.match(ctxSrc, /forexSource/);
+    assert.match(ctxSrc, /expectedClosing:\s*\n?\s*typeof statementBounds\.expectedClosing/);
   });
 
   await runCase('supabase.ts & AuthContext.tsx preserve SecureStore fail-closed & AppState session recovery contracts', () => {

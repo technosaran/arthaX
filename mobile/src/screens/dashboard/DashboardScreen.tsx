@@ -43,6 +43,7 @@ export const DashboardScreen = ({ navigation }: any) => {
     insights,
     netWorthHistory,
     cryptoTotalUsd,
+    forexSource,
     forexTotalUsd,
     isPrivacyMasked,
     isRefreshing,
@@ -154,7 +155,11 @@ export const DashboardScreen = ({ navigation }: any) => {
                 : `$${cryptoTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
             </Text>
           )}
-          {forexTotalUsd > 0 && (
+          {forexSource === 'UNAVAILABLE' ? (
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#f59e0b', marginTop: 2 }}>
+              Forex Desk: Service Unavailable (AFCE offline)
+            </Text>
+          ) : forexTotalUsd > 0 && (
             <Text style={{ fontSize: 12, fontWeight: '700', color: '#a78bfa', marginTop: 2 }}>
               Open Forex Desk Notional:{' '}
               {isPrivacyMasked

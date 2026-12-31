@@ -37,6 +37,8 @@ export const InvestmentsScreen = () => {
     forexPositions,
     forexQuotes,
     forexSummary,
+    forexSource,
+    forexError,
     forexTotalUsd,
     isRefreshing,
     refreshData,
@@ -451,6 +453,21 @@ export const InvestmentsScreen = () => {
         {/* TAB 7: FOREX USD DESK */}
         {activeTab === 'FOREX' && (
           <View style={{ gap: 12 }}>
+            {forexSource === 'UNAVAILABLE' ? (
+              <Card style={{ padding: 18, borderColor: 'rgba(245, 158, 11, 0.35)', borderWidth: 1 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <ArrowLeftRight size={16} color="#f59e0b" />
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>Forex Desk Unavailable</Text>
+                  </View>
+                  <Badge label="Unavailable" size="sm" variant="warning" />
+                </View>
+                <Text style={{ fontSize: 12, color: colors.textSecondary, lineHeight: 18 }}>
+                  {forexError || 'Forex desk engine (Python AFCE) is temporarily unavailable. Pull to refresh once connected.'}
+                </Text>
+              </Card>
+            ) : (
+              <>
             <Card style={{ padding: 14 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -579,6 +596,8 @@ export const InvestmentsScreen = () => {
                   </Card>
                 );
               })
+            )}
+              </>
             )}
           </View>
         )}

@@ -1,7 +1,7 @@
 # ArthaX — Final Architecture Consolidation & Verification Report
 
 **Report Date:** 31 December 2026  
-**Previous Base Snapshot:** `fe393114` -> **Committed Consolidation:** `229d9b87989416d40737db829564035c7e8e8230` -> **Post-Consolidation Hardening:** Committed & pushed to `main` (31 December 2026)  
+**Previous Base Snapshot:** `fe393114` -> **Committed Consolidation:** `229d9b87989416d40737db829564035c7e8e8230` -> **Post-Consolidation Hardening:** `a8587d614895f53040ada0288f56545c2c7051c6` + local Gitleaks/Mobile Outage fixes (awaiting push authorization)  
 **Target State:** Single-Authority Python AFCE Engine (`calculation_engine/`), Consolidated Web & Mobile TypeScript BFF, Hardened PostgreSQL Forex RPCs
 
 ---
@@ -16,7 +16,8 @@
 - **Single-Language Financial Engine Consolidation (`229d9b87` + Post-Consolidation Hardening):**
   - All `17` financial calculation modules live canonically in Python (`calculation_engine/`), served via FastAPI (`api/index.py`).
   - Removed redundant TypeScript calculation files across `229d9b87` (`src/lib/engine/*`, `mobile/src/engine/afceCore.ts`, `src/utils/fnoCalculations.ts`, `src/utils/fno/{charges,greeks,portfolio,strategy}.ts`), retired `src/lib/engine/`, and subsequently removed the 5 unused duplicate TS tax math functions (`calculateProgressiveSlabTax`, `calculateSurchargeWithMarginalRelief`, `calculateAdvanceTaxSchedule`, `analyzeTaxGainHarvesting`, `solveRegimeBreakevenDeductions`, plus `SURCHARGE_TIERS` and `ADVANCE_TAX_INSTALLMENTS`) from `src/utils/taxRules.ts`.
-  - Removed live client-side fallback calculations in `mobile/src/context/FinancialContext.tsx`: `projectedRunwayDays` now delegates to Python `/api/v1/calculations/forecast/runway` (`fetchRunwayForecast`, yielding `null` / `'UNAVAILABLE'` on outage), live `budgetPacing` emits explicit `status: 'UNAVAILABLE'` when server BFF data is absent, and live `reconciliation` reads PostgreSQL `bank_statements.reconciliation_status` (`SERVER_STATEMENT`) instead of evaluating live statement pass/fail in client arithmetic.
+  - Removed live client-side fallback calculations in `mobile/src/context/FinancialContext.tsx`: `projectedRunwayDays` delegates to Python `/api/v1/calculations/forecast/runway` (`fetchRunwayForecast`, yielding `null` / `'UNAVAILABLE'` on outage), live `budgetPacing` emits explicit `status: 'UNAVAILABLE'` when server BFF data is absent, `forexSource` / `forexError` emit explicit `Forex Desk Unavailable` instead of `$0`/`₹0` values on API/AFCE failure, and live `reconciliation` reads PostgreSQL `bank_statements.reconciliation_status` (`SERVER_STATEMENT`) plus server `raw_metadata` (`expectedClosing` / `variance`, or `null` when omitted) rather than fabricating `0` variance.
+  - Added exact synthetic test fixture allowlist entry in `.gitleaks.toml` (`test-delegation-secret-32chars-valid` for commit `a8587d6` `tests/calculationsBridgeReliability.test.ts:49` CI Gitleaks failure in run `52999785808`).
   - Consolidated `tests/mobileAfceCore.test.ts` unique assertions into `tests/goldenFinancialParity.test.ts`, migrated the 4 TypeScript tax-upgrade test files onto Python AFCE, and fixed stale `embeddedEngine.ts` references in `tests/crossLanguageEngineParity.test.ts`.
 
 ---
@@ -69,5 +70,6 @@ Every verification gate below executed cleanly after the final code/test edit:
 
 ## 5. Blocked / Owner-Only Operational Actions Required Next
 
-1. **Apply Hardened Forex Migration to Production:** Approve/re-run `Deploy Supabase Migrations` (`supabase_migrations.yml`) with `apply_production=true` so `supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql` is applied to production (`fvpfzbuoizzjwgekuhot`) and `Production Smoke Check` (`production_smoke_check.yml`) executes for the deployed commit.
-2. **Verify Production Backup Freshness Against Latest Head:** Once production migration and smoke check complete, run/verify `Nightly Supabase Backup` against production to confirm backup restore parity after `20261231000002`.
+1. **Commit & Push Authorization:** Inspect local Gitleaks & Mobile outage/reconciliation fixes (`git status` / `git diff`) and authorize commit/push to `main` so CI (including Gitleaks + Production Build gate) re-runs cleanly.
+2. **Apply Hardened Forex Migration to Production:** Approve/re-run `Deploy Supabase Migrations` (`supabase_migrations.yml`) with `apply_production=true` so `supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql` is applied to production (`fvpfzbuoizzjwgekuhot`) and `Production Smoke Check` (`production_smoke_check.yml`) executes for the deployed commit.
+3. **Verify Production Backup Freshness Against Latest Head:** Once production migration and smoke check complete, run/verify `Nightly Supabase Backup` against production to confirm backup restore parity after `20261231000002`.

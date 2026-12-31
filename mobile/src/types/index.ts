@@ -282,8 +282,8 @@ export interface ReconciliationChecksumResult {
   closingBalance: number;
   totalCredits: number;
   totalDebits: number;
-  expectedClosing: number;
-  variance: number;
+  expectedClosing: number | null;
+  variance: number | null;
   isBalanced: boolean;
   source?: 'SERVER_STATEMENT' | 'UNAVAILABLE' | 'DEMO';
   reconciliationStatus?: string;

@@ -366,7 +366,9 @@ export const HubScreen = () => {
                   ? 'Unavailable'
                   : reconciliation.isBalanced
                     ? 'Checksum Verified ✓'
-                    : reconciliation.reconciliationStatus || (isPrivacyMasked ? 'Variance Hidden' : `Variance ₹${reconciliation.variance}`)
+                    : reconciliation.variance !== null && !isPrivacyMasked
+                      ? `Variance ₹${reconciliation.variance}`
+                      : reconciliation.reconciliationStatus || 'Discrepancy'
               }
               variant={reconciliation.source === 'UNAVAILABLE' ? 'warning' : reconciliation.isBalanced ? 'credit' : 'debit'}
               size="sm"
@@ -383,15 +385,17 @@ export const HubScreen = () => {
                 Opening Balance: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.openingBalance.toLocaleString('en-IN')}`}{'\n'}
                 + Total Credits: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalCredits.toLocaleString('en-IN')}`}{'\n'}
                 - Total Debits:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalDebits.toLocaleString('en-IN')}`}{'\n'}
-                = Calculated:    {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.expectedClosing.toLocaleString('en-IN')}`}{'\n'}
-                Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`} ({reconciliation.isBalanced ? 'Balanced 0.00' : isPrivacyMasked ? 'Delta Hidden' : `Delta: ${reconciliation.variance}`})
+                = Calculated:    {isPrivacyMasked ? '₹••••••' : reconciliation.expectedClosing !== null ? `₹${reconciliation.expectedClosing.toLocaleString('en-IN')}` : 'Unavailable'}{'\n'}
+                Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`} ({reconciliation.isBalanced ? 'Balanced 0.00' : isPrivacyMasked ? 'Delta Hidden' : reconciliation.variance !== null ? `Delta: ${reconciliation.variance}` : 'Delta Unavailable'})
               </Text>
             ) : (
               <Text style={{ fontSize: 12, fontFamily: MONO_FONT, color: colors.textSecondary, lineHeight: 20 }}>
                 Opening Balance: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.openingBalance.toLocaleString('en-IN')}`}{'\n'}
                 + Total Credits: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalCredits.toLocaleString('en-IN')}`}{'\n'}
                 - Total Debits:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalDebits.toLocaleString('en-IN')}`}{'\n'}
+                = Calculated:    {isPrivacyMasked ? '₹••••••' : reconciliation.expectedClosing !== null ? `₹${reconciliation.expectedClosing.toLocaleString('en-IN')}` : 'Unavailable (server summary omitted)'}{'\n'}
                 Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`}{'\n'}
+                Variance:        {isPrivacyMasked ? '₹••••••' : reconciliation.variance !== null ? `₹${reconciliation.variance.toLocaleString('en-IN')}` : 'Unavailable'}{'\n'}
                 Server Status:   {reconciliation.reconciliationStatus || 'RECONCILED'}
                 {reconciliation.reconciliationError ? `\nNote: ${reconciliation.reconciliationError}` : ''}
               </Text>

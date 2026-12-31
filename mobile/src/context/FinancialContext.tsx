@@ -96,6 +96,8 @@ interface FinancialContextType {
   forexPositions: ForexPosition[];
   forexQuotes: Record<string, ForexQuote>;
   forexSummary: ForexSummary;
+  forexSource: 'LIVE_AFCE' | 'UNAVAILABLE' | 'DEMO';
+  forexError: string | null;
   forexTotalUsd: number;
   goals: SavingsGoal[];
   insights: FinancialInsight[];
@@ -171,8 +173,8 @@ const FinancialContext = createContext<FinancialContextType>({
     closingBalance: 0,
     totalCredits: 0,
     totalDebits: 0,
-    expectedClosing: 0,
-    variance: 0,
+    expectedClosing: null,
+    variance: null,
     isBalanced: false,
     source: 'UNAVAILABLE',
     reconciliationStatus: 'UNAVAILABLE',
@@ -203,6 +205,8 @@ const FinancialContext = createContext<FinancialContextType>({
     totalNetPnlInr: 0,
     hasUnconvertedQuotes: false,
   },
+  forexSource: 'UNAVAILABLE',
+  forexError: null,
   forexTotalUsd: 0,
   goals: [],
   insights: [],
@@ -262,11 +266,15 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [notifications, setNotifications] = useState<MobileNotificationItem[]>([]);
   const [serverForecastMilestones, setServerForecastMilestones] = useState<MobileForecastMilestone[]>([]);
   const [serverRunwayDays, setServerRunwayDays] = useState<number | null>(null);
+  const [forexAvailable, setForexAvailable] = useState<boolean>(false);
+  const [forexError, setForexError] = useState<string | null>(null);
   const [statementBounds, setStatementBounds] = useState<{
     openingBalance: number;
     closingBalance: number;
     totalCredits: number;
     totalDebits: number;
+    expectedClosing?: number | null;
+    variance?: number | null;
     reconciliationStatus?: string | null;
     reconciliationError?: string | null;
   } | null>(null);
@@ -346,12 +354,40 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setNotifications(
         notifRes && notifRes.ok && Array.isArray(notifRes.data?.notifications) ? notifRes.data.notifications : []
       );
-      if (forexRes && forexRes.ok && forexRes.data) {
+      if (demo) {
+        setForexPositions([]);
+        setForexQuotes({});
+        setForexSummary({
+          openCount: 0,
+          closedCount: 0,
+          totalMarginUsedInr: 0,
+          totalNotionalInr: 0,
+          totalUnrealizedPnlInr: 0,
+          totalRealizedPnlInr: 0,
+          totalNetPnlInr: 0,
+          hasUnconvertedQuotes: false,
+        });
+        setForexAvailable(true);
+        setForexError(null);
+      } else if (forexRes && forexRes.ok && forexRes.data) {
         setForexPositions(Array.isArray(forexRes.data.positions) ? forexRes.data.positions : []);
         setForexQuotes(forexRes.data.quotes || {});
         if (forexRes.data.summary) {
           setForexSummary(forexRes.data.summary);
+        } else {
+          setForexSummary({
+            openCount: 0,
+            closedCount: 0,
+            totalMarginUsedInr: 0,
+            totalNotionalInr: 0,
+            totalUnrealizedPnlInr: 0,
+            totalRealizedPnlInr: 0,
+            totalNetPnlInr: 0,
+            hasUnconvertedQuotes: false,
+          });
         }
+        setForexAvailable(true);
+        setForexError(null);
       } else {
         setForexPositions([]);
         setForexQuotes({});
@@ -365,6 +401,8 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           totalNetPnlInr: 0,
           hasUnconvertedQuotes: false,
         });
+        setForexAvailable(false);
+        setForexError(forexRes?.error || 'Forex desk engine (Python AFCE) is temporarily unavailable.');
       }
 
       // Fetch 10-year server wealth forecast & cashflow runway from Python AFCE when authenticated (non-blocking)
@@ -485,6 +523,8 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setNotifications([]);
       setServerForecastMilestones([]);
       setServerRunwayDays(null);
+      setForexAvailable(false);
+      setForexError(null);
       setBudgets([]);
       setTotalBudgetLimit(0);
       setNetWorthHistory([]);
@@ -502,6 +542,11 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Derive grouped INR Investments & separate USD Crypto
   const demoMode = Boolean(isDemoUser && !user);
+  const forexSource: 'LIVE_AFCE' | 'UNAVAILABLE' | 'DEMO' = demoMode
+    ? 'DEMO'
+    : forexAvailable
+      ? 'LIVE_AFCE'
+      : 'UNAVAILABLE';
   const cryptoTotalUsd = useMemo(
     () =>
       cryptoAssets
@@ -876,8 +921,8 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         closingBalance: 0,
         totalCredits: 0,
         totalDebits: 0,
-        expectedClosing: 0,
-        variance: 0,
+        expectedClosing: null,
+        variance: null,
         isBalanced: false,
         source: 'UNAVAILABLE',
         reconciliationStatus: 'UNAVAILABLE',
@@ -891,8 +936,14 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       closingBalance: Number(statementBounds.closingBalance ?? 0),
       totalCredits: Number(statementBounds.totalCredits ?? 0),
       totalDebits: Number(statementBounds.totalDebits ?? 0),
-      expectedClosing: Number(statementBounds.closingBalance ?? 0),
-      variance: 0,
+      expectedClosing:
+        typeof statementBounds.expectedClosing === 'number' && Number.isFinite(statementBounds.expectedClosing)
+          ? statementBounds.expectedClosing
+          : null,
+      variance:
+        typeof statementBounds.variance === 'number' && Number.isFinite(statementBounds.variance)
+          ? statementBounds.variance
+          : null,
       isBalanced: serverBalanced,
       source: 'SERVER_STATEMENT',
       reconciliationStatus: serverStatus || 'UNAVAILABLE',
@@ -1023,6 +1074,8 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         forexPositions,
         forexQuotes,
         forexSummary,
+        forexSource,
+        forexError,
         forexTotalUsd,
         goals,
         insights,

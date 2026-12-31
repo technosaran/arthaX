@@ -1373,6 +1373,8 @@ export function createFinancialService(supabase: SupabaseClientLike) {
     closingBalance: number;
     totalCredits: number;
     totalDebits: number;
+    expectedClosing?: number | null;
+    variance?: number | null;
     reconciliationStatus?: string | null;
     reconciliationError?: string | null;
   } | null> {
@@ -1382,6 +1384,8 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         closingBalance: 624500,
         totalCredits: 195000,
         totalDebits: 95000,
+        expectedClosing: 624500,
+        variance: 0,
         reconciliationStatus: 'RECONCILED',
         reconciliationError: null,
       };
@@ -1391,17 +1395,35 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       if (!user) return null;
       const { data, error } = await supabase
         .from('bank_statements')
-        .select('opening_balance, closing_balance, total_credits, total_debits, reconciliation_status, reconciliation_error')
+        .select('opening_balance, closing_balance, total_credits, total_debits, reconciliation_status, reconciliation_error, raw_metadata')
         .eq('user_id', user.id)
         .order('period_end', { ascending: false })
         .limit(1);
       if (error || !data || data.length === 0) return null;
       const row = data[0] as Record<string, unknown>;
+      const rawMeta = row.raw_metadata && typeof row.raw_metadata === 'object' ? (row.raw_metadata as Record<string, unknown>) : null;
+      const parserMeta = rawMeta?.parser_raw_metadata && typeof rawMeta.parser_raw_metadata === 'object'
+        ? (rawMeta.parser_raw_metadata as Record<string, unknown>)
+        : rawMeta;
+      const rawExpected = parserMeta?.calculated_closing_balance ?? parserMeta?.expected_closing ?? rawMeta?.expected_closing;
+      const rawVariance = parserMeta?.discrepancy_amount ?? parserMeta?.balance_variance ?? rawMeta?.variance;
+      const expectedClosing = typeof rawExpected === 'number' && Number.isFinite(rawExpected)
+        ? rawExpected
+        : typeof rawExpected === 'string' && rawExpected.trim() !== '' && Number.isFinite(Number(rawExpected))
+          ? Number(rawExpected)
+          : null;
+      const variance = typeof rawVariance === 'number' && Number.isFinite(rawVariance)
+        ? rawVariance
+        : typeof rawVariance === 'string' && rawVariance.trim() !== '' && Number.isFinite(Number(rawVariance))
+          ? Number(rawVariance)
+          : null;
       return {
         openingBalance: Number(row.opening_balance) || 0,
         closingBalance: Number(row.closing_balance) || 0,
         totalCredits: Number(row.total_credits) || 0,
         totalDebits: Number(row.total_debits) || 0,
+        expectedClosing,
+        variance,
         reconciliationStatus: typeof row.reconciliation_status === 'string' ? row.reconciliation_status : null,
         reconciliationError: typeof row.reconciliation_error === 'string' ? row.reconciliation_error : null,
       };

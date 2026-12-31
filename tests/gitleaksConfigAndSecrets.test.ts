@@ -13,9 +13,10 @@ describe("Gitleaks Config & Tracked-File Secret Scan Regression", () => {
     expect(gitleaksToml).not.toMatch(/\btests\//);
     expect(gitleaksToml).not.toMatch(/\bcalculation_engine\//);
 
-    // Narrow exact-match synthetic fixtures for 0dce91c8dba1c4570ea7887a9a188e20731dd4e2
+    // Narrow exact-match synthetic fixtures for 0dce91c8dba1c4570ea7887a9a188e20731dd4e2 & a8587d614895f53040ada0288f56545c2c7051c6
     expect(gitleaksToml).toContain("test-internal-key-evolution-2027");
     expect(gitleaksToml).toContain("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+    expect(gitleaksToml).toContain("test-delegation-secret-32chars-valid");
   });
 
   it("keeps CI tracked-file secret scan active and passes across all git-tracked files", () => {
