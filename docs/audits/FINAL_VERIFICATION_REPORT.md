@@ -1,81 +1,93 @@
-# ArthaX — Final Architecture Consolidation & Production Readiness Verification Report
+# ArthaX — Autonomous Production Hardening & Final Verification Report
 
 **Report Date:** 31 December 2026  
-**Commit Lineage:** `fe393114` -> `229d9b87` -> `a8587d6` -> **`a52f991ed42e5c22a305a12beb68d00b37978012`** (`main`)  
+**Head Commit (GitHub `main`):** [`529f8019b9435622a30ed349b3cd48a344e3ffe3`](https://github.com/technosaran/arthaX/commit/529f8019b9435622a30ed349b3cd48a344e3ffe3) (Live Production Smoke / Backup Baseline: [`a52f991ed42e5c22a305a12beb68d00b37978012`](https://github.com/technosaran/arthaX/commit/a52f991ed42e5c22a305a12beb68d00b37978012))  
+**Local Workspace State:** Clean P0/P1/P2 autonomous hardening pass stacked on top of `529f801` (unpushed local changes; zero production data modified)  
 **Target Architecture:** Single-Authority Python AFCE (`calculation_engine/`), Consolidated Web & Mobile TypeScript BFF, Hardened PostgreSQL Forex RPCs (`service_role`-only)
 
 ---
 
 ## 1. Executive Summary & Production Readiness Verdict
 
-**Verdict: NOT YET PRODUCTION-READY FOR FOREX WRITE OPERATIONS** — While commit [`a52f991`](https://github.com/technosaran/arthaX/commit/a52f991ed42e5c22a305a12beb68d00b37978012) passes all 8 GitHub CI quality gates, passes live Production Smoke Check, and passes encrypted Supabase backup + ephemeral PostgreSQL 17 restore verification, database migration `supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql` is **verified in PGlite and Staging only and has NOT yet been applied to production (`fvpfzbuoizzjwgekuhot`)**.
+**Verdict: NOT YET PRODUCTION-READY FOR FOREX WRITE OPERATIONS**
 
-### Consolidation & Remediation Completed Through `a52f991`
-1. **Forex Partial-Exit P&L & Atomic RPC Hardening:** Fixed omitted `realized_pnl` on `OPEN` partially-exited Forex positions in Python `ForexEngine` (`calculation_engine/modules/forex_engine.py`); authored `supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql` revoking `EXECUTE` from `PUBLIC`, `anon`, and `authenticated`, enforcing `service_role` (`ERRCODE 42501`), and validating P&L invariants under `FOR UPDATE` row locks.
-2. **Single-Language Python AFCE Consolidation:** Retained all `17` canonical financial calculation modules in `calculation_engine/`; deleted `src/lib/engine/*`, `mobile/src/engine/afceCore.ts`, `src/utils/fnoCalculations.ts`, `src/utils/fno/{charges,greeks,portfolio,strategy}.ts`, and the 5 duplicate tax math functions (`calculateProgressiveSlabTax`, `calculateSurchargeWithMarginalRelief`, `calculateAdvanceTaxSchedule`, `analyzeTaxGainHarvesting`, `solveRegimeBreakevenDeductions`) in `src/utils/taxRules.ts`.
-3. **Fail-Closed Bridges & Unavailable-State Handling:**
-   - `pythonAfceClient.ts` & `/api/v1/calculations/[...path]/route.ts` fail closed (`503 SERVICE_UNAVAILABLE`) before outbound dispatch if production credentials are missing, reject `success === false` envelopes, and mint a fresh single-use `jti` delegation token on Vercel failover hops.
-   - `/api/v1/analytics/tax` emits `fdEstimatedAnnualInterest: null` and `fdInterestStatus: "UNAVAILABLE"` when active FDs exist and Python FixedIncomeEngine is unavailable (never silent `0`).
-   - Mobile `FinancialContext.tsx`, `InvestmentsScreen.tsx`, `DashboardScreen.tsx`, and `HubScreen.tsx` delegate runway to Python `/api/v1/calculations/forecast/runway`, emit explicit `UNAVAILABLE` states for missing server budget pacing and live Forex outages (`forexSource` / `forexError`), and avoid fabricated `variance: 0` / `expectedClosing` when omitted by server statement metadata.
-4. **Secret Hygiene Fix (`a52f991`):** Narrow exact-match synthetic test allowlist entry (`test-delegation-secret-32chars-valid`) added in `.gitleaks.toml` for commit `a8587d6` (`tests/calculationsBridgeReliability.test.ts:49`).
+All local code, database replay, security, mobile, build, and Playwright end-to-end checks pass against the hardened workspace, and upstream CI/smoke/backup runs on `main` (`a52f991` / `529f801`) succeeded. However, database migration `supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql` remains **unapplied in production (`fvpfzbuoizzjwgekuhot`)**, and GitHub's `production` environment currently has `protection_rules: []` (`can_admins_bypass: true`) after the required-reviewer rule was deleted during failed migration run `52995107811`.
+
+To enforce fail-closed financial safety in the meantime, **Forex write operations (`POST`, `PATCH`, `DELETE` on `/api/v1/forex/positions`) are now explicitly gated off (`503 FOREX_WRITES_DISABLED`) in production and preview environments unless `FOREX_WRITES_ENABLED=true` is intentionally enabled after production migration verification**.
 
 ---
 
-## 2. Production Migration Investigation (`52995107811`)
+## 2. Task Classification Matrix
 
-- **Workflow Run:** [`Deploy Supabase Migrations #81` (`52995107811`)](https://github.com/technosaran/arthaX/actions/runs/52995107811) on `229d9b87989416d40737db829564035c7e8e8230` (the latest commit touching `supabase/migrations/**`).
-  - `Verify Migrations Against Fresh PGlite` (`164087178292`): **`success`**.
-  - `Deploy & Verify Staging Database Migrations` (`164087564736`, deployment `8988335186` on `vpqsjvnfiilxxqpnfbqb` + `verifyStagingIsolation.ts --require-all-migrations`): **`success`**.
-  - `Apply Database Migrations to Production` (`164088554020`, deployment `8988371366` on `fvpfzbuoizzjwgekuhot`): **`failure`** (`runner_id: 0`, `steps: []`, zero SQL executed).
-- **Exact GitHub API Root Cause:**
-  - At `2026-12-31T16:01:06Z`, deployment `8988371366` entered `state: "waiting"` under the `production` environment's `required_reviewers` gate.
-  - At `2026-12-31T16:03:02Z`, `/actions/runs/52995107811/approvals` recorded `"state": "canceled"`, `"comment": "Required reviewers protection rule deleted."`, and check-run annotation `"The deployment was rejected or didn't satisfy other protection rules."`.
-  - Current `repos/technosaran/arthaX/environments/production` configuration reports `protection_rules: []` and `can_admins_bypass: true`.
-- **Production Migration Status:** Because the last successful production migration deployment (`52978318058` / `8986280962` on `819e79a2` at `14:10:19Z`) pre-dates commit `229d9b87` (`15:58:16Z`), **`20261231000002_harden_forex_rpc_service_role_only.sql` is NOT yet applied in production**.
-- **Deployment Workflow Safety:** `.github/workflows/supabase_migrations.yml` runs `supabase db push --linked` idempotently and verifies `0` pending local migrations via `supabase migration list --linked`, gated behind `workflow_dispatch` (`apply_production=true`) or `push` to `main` touching `supabase/migrations/**`.
-
----
-
-## 3. Verification Matrix by Environment (`a52f991` Snapshot)
-
-### A. CI Verified — Commit `a52f991` ([Run `53002387025`](https://github.com/technosaran/arthaX/actions/runs/53002387025))
-All **8/8 jobs** passed on push to `main`:
-1. `Mobile TypeScript & AFCE Engine Verification` (`164111543033`): `success`
-2. `Playwright End-to-End Tests` (`164111543376`): `success` (using mock backend `tests/e2e/mock-backend.cjs`)
-3. `Dependency Vulnerability, SBOM & Secret Scan Audit` (`164111543388`): `success` (`npm audit`, `pip_audit`, CycloneDX SBOMs, Gitleaks, tracked-file secret scan)
-4. `Code Quality & TypeScript Verification` (`164111543480`): `success`
-5. `PGlite Migration Replay & SQL Security Verification` (`164111543603`): `success`
-6. `Python Financial Calculation Engine (AFCE) Pytest Suite` (`164111543623`): `success`
-7. `Vitest & Next.js Unit / Integration Tests` (`164111543761`): `success`
-8. `Next.js Production Build Gate` (`164113555281`): `success`
-
-### B. Staging Verified — Migration Baseline `229d9b87` ([Run `52995107811`](https://github.com/technosaran/arthaX/actions/runs/52995107811))
-- `Deploy & Verify Staging Database Migrations` (`164087564736`, deployment `8988335186` on `vpqsjvnfiilxxqpnfbqb`): **`success`**, including chronological Supabase push of `20261231000002_harden_forex_rpc_service_role_only.sql` and `scripts/verifyStagingIsolation.ts --require-all-migrations`.
-
-### C. Production Verified — Commit `a52f991`
-- **Production Smoke Check ([Run `53003813141`](https://github.com/technosaran/arthaX/actions/runs/53003813141)):** **`success`** against `https://arthax.vercel.app`:
-  - Public `/api/health`: `200`, `status: "ok"`.
-  - Authenticated `/api/health` (`X-Cron-Secret`): `200`, `database: { status: "healthy" }`, `calculationEngine: { status: "healthy", configured: true, reachable: true, ready: true }`.
-  - Vercel Python `/api/py/health`: `200`, `status: "healthy"`, `ready: true`, `engine_provenance: "python_fastapi_afce"`, `runtime: "vercel-serverless-python"`, `numpy_accelerated: true`, `auth_enabled: true`.
-  - Render Python `/api/py/health`: `200`, `status: "healthy"`, `ready: true`, `runtime: "render-container-python"`, `ocr_available: true`, `numpy_accelerated: true`, `auth_enabled: true`.
-  - Backup health check (`checkBackupHealth.mjs --max-age-hours 26`): `warnings: []` (`lastSuccessAgeHours: 2.72` at smoke time, subsequently `0.00` after backup run `53003819482`).
-- **Unauthenticated Fail-Closed Checks (`https://arthax.vercel.app`):** Verified HTTP `200` on `/api/health` & `/api/py/health` and HTTP `401 UNAUTHORIZED` across `/api/v1/analytics`, `/api/v1/analytics/tax`, `/api/v1/forex/positions`, `/api/v1/reconciliation/issues`, `/api/v1/investments/ledger`, and `/api/v1/calculations/health`.
-- **Encrypted Backup & Ephemeral PostgreSQL 17 Restore ([Run `53003819482`](https://github.com/technosaran/arthaX/actions/runs/53003819482)):** **`success`** (environment `production-backup`):
-  - `Backup Crypto & Ephemeral Restore Smoke Drill` (`164116396036`): **`success`**.
-  - `Encrypted Supabase DB Dump & Restore Verification` (`164116396457`): **`success`**.
-  - AES-256-GCM v2 encryption (`scrypt-hkdf-sha256`, `bytesIn: 155958`, `bytesOut: 156345`, `sha256:0648f8d435e0d24a11bc32193e0ba38488915b6c0cf7a615b51791ef1cd06b3f`), decrypted and restored into isolated ephemeral `postgres:17-alpine` (`[Restore Guard] Destination validated: env=ephemeral`, `RESTORE_VERIFY_OK tables=65 policies=202 secdef_functions=48 total_rows=1149`, exact zero-PII row-count parity across 65 tables).
-  - Encrypted artifact [`supabase-encrypted-backup-53003819482`](https://github.com/technosaran/arthaX/actions/runs/53003819482/artifacts/18344689236) (ID `18344689236`, `156890` bytes, `sha256:0f83fe51f3deb2e18a2ca84b08d50b8802834296e333063ab5e162818246b2e7`, expires `2027-01-30T16:59:27Z`); confirmed zero backup passphrases/DB secrets printed in workflow logs (`***`).
-
-### D. Owner Approval Required (Incomplete / Blocked Pending Owner Action)
-- **Apply `20261231000002_harden_forex_rpc_service_role_only.sql` to Production (`fvpfzbuoizzjwgekuhot`):** Currently unapplied because `52995107811` was canceled when `required_reviewers` was deleted on `production`. Also note `environments/production` presently has `protection_rules: []`; restore desired reviewer protection on `production` before running `Deploy Supabase Migrations` (`apply_production=true`).
-
-### E. Not Tested Against Live Production
-- **Authenticated User Write/Read Journeys on Live Production:** Live signed-in dashboard/ledger/Forex/reconciliation API writes and user-scoped responses were not executed against live production user data (zero synthetic financial data written to production; authenticated journeys were verified in CI Vitest/PGlite and Playwright mock-backend E2E).
-- **Live Production Forex RPC ACL Verification Post-`20261231000002`:** Cannot pass against live production until `20261231000002` is actually applied to `fvpfzbuoizzjwgekuhot`. After applying, run SQL verification confirming `has_function_privilege('authenticated', ..., 'EXECUTE') = false`, `has_function_privilege('anon', ..., 'EXECUTE') = false`, `has_function_privilege('public', ..., 'EXECUTE') = false`, and `has_function_privilege('service_role', ..., 'EXECUTE') = true` on `fn_create_forex_position_atomic` and `fn_square_off_forex_position_atomic`, followed by a fresh `Nightly Supabase Database Backup` and `Production Smoke Check`.
+| Workstream / Deliverable | Classification | Evidence / Exact Scope |
+| --- | --- | --- |
+| **P0 — Production Forex Write Safety Gate (`src/lib/backend/forexWriteGate.ts`, `src/app/api/v1/forex/positions/route.ts`, `src/components/ForexSection.tsx`)** | `COMPLETED AND VERIFIED` (Local/CI Suite; unpushed) | `POST`, `PATCH`, and `DELETE` fail closed with `503 FOREX_WRITES_DISABLED` when `VERCEL_ENV` or `ARTHAX_ENV` is `production`/`preview` and `FOREX_WRITES_ENABLED !== "true"` (`FOREX_WRITES_ENABLED` confirmed unset in `vercel env ls`). `GET` stays read-only with `writesEnabled: false` + UI banner + disabled buttons. Verified by `tests/forexIntegrityAndDb.test.ts` test #5 and `tests/autonomousHardeningEnhancements.test.ts`. |
+| **P1 — Python Statement Variance Persistence (`src/lib/backend/statementRawMetadata.ts`, `src/app/api/v1/statements/upload/route.ts`, `src/utils/gmail.ts`)** | `COMPLETED AND VERIFIED` (Local Suite; unpushed) | Persists Python `statement_validator.py` outputs (`calculated_closing_balance`, `discrepancy_amount`, `reported_total_credits`, `reported_total_debits`, `reconciliation_tier`, stripped `original_bytes_b64`) into `bank_statements.raw_metadata` across manual upload (blocked/quarantined + reconciled) and Gmail auto-ingestion so Web & Mobile Hub read exact server variance instead of `null`. Verified by `tests/autonomousHardeningEnhancements.test.ts` and `tests/statementsAutomation.test.ts`. |
+| **P1 — Proactive Import & Reconciliation Alerts (`src/lib/backend/inAppNotifications.ts`)** | `COMPLETED AND VERIFIED` (Local Suite; unpushed) | Added bounded (top 5 per source), deduplicated (`dedup_key`) in-app alerts for `FAILED`/`DISCREPANCY`/`REVIEW_REQUIRED` `bank_statements`, `FAILED`/`QUARANTINED`/`REVIEW_REQUIRED` `investment_statements`, and `HIGH`/`CRITICAL` open `reconciliation_issues`. Verified by `tests/autonomousHardeningEnhancements.test.ts`. |
+| **P1 — Smoke Check & Migration Gate Hardening (`.github/workflows/production_smoke_check.yml`, `.github/workflows/supabase_migrations.yml`, `.env.example`)** | `COMPLETED BUT NOT INDEPENDENTLY VERIFIED` (Workflows edited locally; awaiting push & GHA run) | Added fail-closed unauthenticated `401`/`403` assertions across `/api/v1/analytics`, `/api/v1/analytics/tax`, `/api/v1/forex/positions` (`GET`/`POST`), `/api/v1/reconciliation/issues`, `/api/v1/workspace/export`, and `/api/py/calculations/forex`; enforced explicit `20261231000002` check in `supabase_migrations.yml` `deploy`; documented `FOREX_WRITES_ENABLED=false` in `.env.example`. Verified 40-char SHA pinning via `tests/apiRouteAuthCoverage.test.ts`. |
+| **Single-Language Python AFCE Consolidation & Prior Hardening (`229d9b87` -> `529f801`)** | `COMPLETED AND VERIFIED` | All `17` canonical financial engines retained under `calculation_engine/`; deleted `src/lib/engine/*`, `mobile/src/engine/afceCore.ts`, `src/utils/fnoCalculations.ts`, `src/utils/fno/{charges,greeks,portfolio,strategy}.ts`, and 5 duplicate TS tax math functions in `src/utils/taxRules.ts`; fail-closed AFCE bridge & Gitleaks synthetic allowlist verified on `main` CI ([Run `53004533359`](https://github.com/technosaran/arthaX/actions/runs/53004533359)). |
+| **Restore `production` Environment Required Reviewer Gate on GitHub** | `REQUIRES OWNER APPROVAL` / `BLOCKED BY PERMISSIONS` | Automated agents must not self-approve, manufacture approvals, or alter owner-governed production environment approval policy without explicit owner action. Currently `protection_rules: []` and `can_admins_bypass: true`. |
+| **Apply `20261231000002_harden_forex_rpc_service_role_only.sql` to Production & Enable `FOREX_WRITES_ENABLED=true`** | `REQUIRES OWNER APPROVAL` | Requires owner approval on `production` environment deployment, execution of `Deploy Supabase Migrations` (`apply_production=true`), post-apply `pg_proc` ACL verification (`authenticated`/`anon`/`public` = `false`, `service_role` = `true`), fresh backup & smoke check, and then setting `FOREX_WRITES_ENABLED=true` in Vercel. |
+| **Live Signed-In Production Write/Read Smoke Execution** | `NOT APPLICABLE` | Prohibited per strict safety boundary (*"do not write synthetic financial data into production"*). Covered by staging RLS isolation, PGlite replay, Vitest integration tests, and Playwright mock-backend E2E. |
+| **Paid Monitoring / Additional Languages / Microservices** | `NOT APPLICABLE` | Rejected per cost & architecture guardrails; Python AFCE + Next.js BFF + PostgreSQL remain sufficient on existing free/low-cost tiers. |
 
 ---
 
-## 4. Architecture & Audit Deliverables Index
+## 3. Issues Discovered & Remediated in This Pass
+
+1. **[P0] Production Forex Write Exposure Before Migration `20261231000002` Applied:**
+   - *Root Cause:* `src/app/api/v1/forex/positions/route.ts` allowed authenticated `POST`, `PATCH`, and `DELETE` calls in production even though `20261231000002_harden_forex_rpc_service_role_only.sql` was never applied to production (run `52995107811` canceled at approval gate).
+   - *Fix:* Added `src/lib/backend/forexWriteGate.ts`, fail-closed `503 FOREX_WRITES_DISABLED` checks on `POST`/`PATCH`/`DELETE` in `src/app/api/v1/forex/positions/route.ts`, `writesEnabled` UI gating banner/disabled buttons in `src/components/ForexSection.tsx`, and `.env.example` documentation.
+2. **[P1] Omitted Server Reconciliation Variance in `bank_statements.raw_metadata`:**
+   - *Root Cause:* Python `statement_validator.py` computed `calculated_closing_balance` and `discrepancy_amount`, and Mobile Hub (`mobile/src/api/financialServiceCore.ts`) already looked for them inside `bank_statements.raw_metadata`, but `src/app/api/v1/statements/upload/route.ts` and `src/utils/gmail.ts` did not persist those fields into `raw_metadata`.
+   - *Fix:* Added shared `src/lib/backend/statementRawMetadata.ts` and wired it across manual upload (atomic RPC + fallback) and Gmail auto-ingestion.
+3. **[P1] Missing Proactive Alerts for Failed Imports & High/Critical Reconciliation Issues:**
+   - *Root Cause:* `src/lib/backend/inAppNotifications.ts` generated card/EMI/FD/insurance/document alerts but skipped failed/discrepant `bank_statements`, quarantined `investment_statements`, and `HIGH`/`CRITICAL` open `reconciliation_issues`.
+   - *Fix:* Added bounded deduplicated candidate generation inside the existing batched query in `syncInAppNotificationsForUser()`.
+4. **[P1] Smoke Check & Migration Workflow Hardening Gaps:**
+   - *Fix:* Extended `.github/workflows/production_smoke_check.yml` to assert fail-closed HTTP `401`/`403` across sensitive financial routes and `/api/py/calculations/forex`, and added explicit `20261231000002` remote-ledger verification in `.github/workflows/supabase_migrations.yml`.
+
+### Files Changed in Workspace (Stacked on `529f801`)
+- New: `src/lib/backend/forexWriteGate.ts`, `src/lib/backend/statementRawMetadata.ts`, `tests/autonomousHardeningEnhancements.test.ts`
+- Modified: `src/app/api/v1/forex/positions/route.ts`, `src/components/ForexSection.tsx`, `src/app/api/v1/statements/upload/route.ts`, `src/utils/gmail.ts`, `src/lib/backend/inAppNotifications.ts`, `tests/forexIntegrityAndDb.test.ts`, `.github/workflows/production_smoke_check.yml`, `.github/workflows/supabase_migrations.yml`, `.env.example`, `docs/audits/FINAL_VERIFICATION_REPORT.md`
+
+---
+
+## 4. Verification Results (Directly Executed After Final Code Edit)
+
+| Check | Command | Observed Result |
+| --- | --- | --- |
+| Route Type Generation | `npx --no-install next typegen` | Passed (`Types generated successfully`) |
+| TypeScript Typecheck | `npm run typecheck` (`tsc --noEmit`) | Passed (exit code `0`) |
+| ESLint | `npm run lint` | Passed (exit code `0`) |
+| OpenAPI Sync | `node scripts/generateOpenApiSpec.mjs --check` | Passed (`routeFilesDiscovered: 92`, `documentedPaths: 92`, `totalOperations: 197`, `emptyRoutes: []`) |
+| Python AFCE `pytest` | `node scripts/runPython.mjs -m pytest calculation_engine -q` | Passed (`501 passed, 2 warnings in 27.82s`) |
+| Full Vitest Suite (incl. PGlite SQL/RLS/Golden Parity) | `npm test` (`vitest run --maxWorkers=2`) | Passed (`166 passed (166)` files, `1181 passed (1181)` tests in `114.65s`) |
+| Mobile Typecheck, Unit & AFCE Checks | `npm --prefix mobile run typecheck; npm --prefix mobile run test; npm --prefix mobile run verify:afce` | Passed (`4/4` mobile test groups, `4/4` AFCE checks, `0` TS errors) |
+| Next.js Production Build | `npm run build` | Passed (exit code `0`) |
+| Playwright E2E Suite | `npm run test:e2e` (mock backend `tests/e2e/mock-backend.cjs`) | Passed (`5 passed` in `1.9m`) |
+| Dependency Security (`npm` & Python) | `npm audit --omit=dev`; `pip_audit -r requirements.txt` | Passed (`found 0 vulnerabilities` / `No known vulnerabilities found`) |
+| Tracked-File Secret Scan & Gitleaks Config | `npx --no-install vitest run tests/gitleaksConfigAndSecrets.test.ts` | Passed (`2 passed (2)`) |
+
+### Upstream Remote Evidence (`main` Prior to Local Hardening)
+- **GitHub CI Quality Gate (`529f801`):** [`53004533359`](https://github.com/technosaran/arthaX/actions/runs/53004533359) — 8/8 jobs `success`.
+- **Staging Migration & RLS Isolation (`229d9b87`):** [`52995107811`](https://github.com/technosaran/arthaX/actions/runs/52995107811) — `PGlite` (`164087178292`) & `deploy-staging` (`164087564736`, `vpqsjvnfiilxxqpnfbqb`) `success`; `deploy` (`164088554020`, `fvpfzbuoizzjwgekuhot`) rejected at deleted `required_reviewers` gate (`0` SQL executed).
+- **Production Smoke Check (`a52f991`):** [`53003813141`](https://github.com/technosaran/arthaX/actions/runs/53003813141) — `success`.
+- **Encrypted Backup & Isolated PostgreSQL 17 Restore (`a52f991`):** [`53003819482`](https://github.com/technosaran/arthaX/actions/runs/53003819482) — `success` (`RESTORE_VERIFY_OK tables=65 policies=202 secdef_functions=48 total_rows=1149`, artifact [`18344689236`](https://github.com/technosaran/arthaX/actions/runs/53003819482/artifacts/18344689236)).
+
+---
+
+## 5. Remaining Owner-Only Actions Required Before Enabling Production Forex Writes
+
+1. **Authorize & Commit/Push Local Hardening Changes:** Review and authorize pushing the verified local changes to `main` (triggering CI Quality Gate across all 8 jobs on GitHub Actions).
+2. **Restore GitHub Environment Protection (`production`):** Re-enable `required_reviewers` on `repos/technosaran/arthaX/environments/production` (and consider `enforce_admins: true` / reviewer requirement parity) so unapproved production schema migrations cannot run silently.
+3. **Approve & Execute Production Migration Workflow:** Run `Deploy Supabase Migrations` (`apply_production=true`) with explicit reviewer approval so `20261231000002_harden_forex_rpc_service_role_only.sql` applies cleanly to `fvpfzbuoizzjwgekuhot`.
+4. **Verify Production RPC Privileges & Backups:** Confirm via read-only `pg_proc` check on production that `anon`, `authenticated`, and `public` lack `EXECUTE` on `fn_create_forex_position_atomic` and `fn_square_off_forex_position_atomic` (while `service_role` has `EXECUTE`), then run a fresh `Nightly Supabase Database Backup` + `Production Smoke Check`.
+5. **Enable Forex Writes in Vercel:** Once steps 3–4 pass, set `FOREX_WRITES_ENABLED=true` in Vercel Production/Preview environment variables and redeploy.
+
+---
+
+## 6. Architecture & Audit Deliverables Index
 
 - Architecture Consolidation: [`docs/architecture/ARCHITECTURE_CONSOLIDATION.md`](../architecture/ARCHITECTURE_CONSOLIDATION.md)
 - Duplicate Inventory (Markdown): [`docs/architecture/DUPLICATE_IMPLEMENTATION_INVENTORY.md`](../architecture/DUPLICATE_IMPLEMENTATION_INVENTORY.md)

@@ -505,4 +505,132 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     const verifyRes = await db.exec(verifySql);
     expect(verifyRes.length).toBeGreaterThan(0);
   }, 30_000);
+
+  it("5. fails closed on Forex writes (POST/PATCH/DELETE -> 503) in production/preview unless FOREX_WRITES_ENABLED=true", async () => {
+    const userId = "11111111-1111-4111-8111-111111111111";
+    const posId = "22222222-2222-4222-8222-222222222222";
+    const origVercelEnv = process.env.VERCEL_ENV;
+    const origArthaxEnv = process.env.ARTHAX_ENV;
+    const origFlag = process.env.FOREX_WRITES_ENABLED;
+
+    try {
+      process.env.VERCEL_ENV = "production";
+      process.env.ARTHAX_ENV = "production";
+      delete process.env.FOREX_WRITES_ENABLED;
+
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({
+          user: { id: userId, email: "fx-prod@example.com" },
+          userId,
+          error: null,
+        }),
+      }));
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 50 }),
+        checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+        checkAndSetIdempotencyStrict: vi.fn().mockResolvedValue("acquired"),
+        releaseIdempotency: vi.fn().mockResolvedValue(undefined),
+      }));
+      vi.doMock("@/lib/backend/marketValuation", async () => {
+        const actual = await vi.importActual<typeof import("@/lib/backend/marketValuation")>(
+          "@/lib/backend/marketValuation"
+        );
+        return {
+          ...actual,
+          fetchBatchForexRates: vi.fn().mockResolvedValue({
+            quotes: TEST_QUOTES,
+            cachedCount: 2,
+            fetchedCount: 0,
+            anyFallback: false,
+          }),
+        };
+      });
+      vi.doMock("@/lib/backend/pythonAfceClient", async () => {
+        const actual = await vi.importActual<typeof import("@/lib/backend/pythonAfceClient")>(
+          "@/lib/backend/pythonAfceClient"
+        );
+        return {
+          ...actual,
+          invokePythonAfce: vi.fn(async (params: { path: string; body?: Record<string, unknown>; userId?: string }) => ({
+            ok: true,
+            status: 200,
+            data: await callPythonAfceAsgi(params.path, params.body || {}, params.userId),
+            engineProvenance: "python_fastapi_afce",
+            latencyMs: 1,
+          })),
+        };
+      });
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          from: vi.fn(() => ({
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                order: vi.fn(() => ({
+                  order: vi.fn(() => ({
+                    limit: vi.fn(async () => ({ data: [], error: null })),
+                  })),
+                })),
+              })),
+            })),
+          })),
+        },
+      }));
+
+      const { GET, POST, PATCH, DELETE } = await import("@/app/api/v1/forex/positions/route");
+
+      const getRes = await GET(new NextRequest("https://arthax.vercel.app/api/v1/forex/positions"));
+      expect(getRes.status).toBe(200);
+      const getJson = await getRes.json();
+      expect(getJson.data.writesEnabled).toBe(false);
+      expect(getJson.data.writesDisabledReason).toContain("20261231000002");
+
+      const postRes = await POST(
+        new NextRequest("https://arthax.vercel.app/api/v1/forex/positions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://arthax.vercel.app",
+          },
+          body: JSON.stringify({
+            pair: "USD/INR",
+            direction: "LONG",
+            market_type: "SPOT",
+            units: 1000,
+            entry_rate: 84.0,
+          }),
+        })
+      );
+      expect(postRes.status).toBe(503);
+      expect((await postRes.json()).error?.code).toBe("FOREX_WRITES_DISABLED");
+
+      const patchRes = await PATCH(
+        new NextRequest("https://arthax.vercel.app/api/v1/forex/positions", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://arthax.vercel.app",
+          },
+          body: JSON.stringify({ id: posId, current_rate: 85.0 }),
+        })
+      );
+      expect(patchRes.status).toBe(503);
+      expect((await patchRes.json()).error?.code).toBe("FOREX_WRITES_DISABLED");
+
+      const delRes = await DELETE(
+        new NextRequest(`https://arthax.vercel.app/api/v1/forex/positions?id=${posId}`, {
+          method: "DELETE",
+          headers: { Origin: "https://arthax.vercel.app" },
+        })
+      );
+      expect(delRes.status).toBe(503);
+      expect((await delRes.json()).error?.code).toBe("FOREX_WRITES_DISABLED");
+    } finally {
+      if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = origVercelEnv;
+      if (origArthaxEnv === undefined) delete process.env.ARTHAX_ENV;
+      else process.env.ARTHAX_ENV = origArthaxEnv;
+      if (origFlag === undefined) delete process.env.FOREX_WRITES_ENABLED;
+      else process.env.FOREX_WRITES_ENABLED = origFlag;
+    }
+  });
 });

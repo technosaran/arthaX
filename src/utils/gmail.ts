@@ -3,6 +3,7 @@ import { encryptSensitiveData, decryptSensitiveData, createServiceDelegationToke
 import { logger } from "@/utils/logger";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
+import { buildStatementRawMetadata } from "@/lib/backend/statementRawMetadata";
 import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport, hasConflictingMerchantSignals } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
@@ -1757,12 +1758,18 @@ async function executeSyncUserGmailStatements(
           p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
           p_reconciliation_error: validation.errors?.length ? validation.errors.join("; ") : null,
           p_parser_version: stmt.parser_version || "2.0.0",
-          p_raw_metadata: {
-            ...(stmt.email_metadata || {}),
-            ...(stmt.raw_metadata && typeof stmt.raw_metadata === "object" ? stmt.raw_metadata : {}),
-            validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
-            validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
-          },
+          p_raw_metadata: buildStatementRawMetadata({
+            parserRawMetadata:
+              stmt.raw_metadata && typeof stmt.raw_metadata === "object"
+                ? (stmt.raw_metadata as Record<string, unknown>)
+                : {},
+            validation: validation as unknown as Record<string, unknown>,
+            reconciliationTier: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
+            emailMetadata:
+              stmt.email_metadata && typeof stmt.email_metadata === "object"
+                ? (stmt.email_metadata as Record<string, unknown>)
+                : {},
+          }),
           p_transactions: rpcTxPayload,
           p_note_prefix: "Bank statement import",
           p_default_expense_category: "Other & Contingency",

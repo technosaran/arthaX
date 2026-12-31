@@ -4,6 +4,7 @@ import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/uti
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isMissingRelationError, isMissingRpcError } from "@/utils/supabaseErrors";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { getForexWriteGateStatus } from "@/lib/backend/forexWriteGate";
 import { fetchBatchForexRates } from "@/lib/backend/marketValuation";
 import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import {
@@ -60,6 +61,7 @@ export const GET = createApiRoute({
   rateLimit: { limit: 90, windowSeconds: 60, keyPrefix: "forex_positions_get" },
   handler: async ({ userId, query, req }) => {
     const refreshRates = query.get("refresh") === "true";
+    const writeGate = getForexWriteGateStatus();
 
     const [positionsRes, tradesRes] = await Promise.all([
       supabaseAdmin
@@ -100,6 +102,8 @@ export const GET = createApiRoute({
               pairBreakdown: [],
             },
             migrationPending: true,
+            writesEnabled: writeGate.enabled,
+            ...(writeGate.reason ? { writesDisabledReason: writeGate.reason } : {}),
           },
           undefined,
           200,
@@ -165,6 +169,8 @@ export const GET = createApiRoute({
         quotes: ratesRes.quotes,
         summary: fxData.summary,
         migrationPending: false,
+        writesEnabled: writeGate.enabled,
+        ...(writeGate.reason ? { writesDisabledReason: writeGate.reason } : {}),
       },
       undefined,
       200,
@@ -181,6 +187,17 @@ export const POST = createApiRoute({
   idempotent: true,
   schema: PostForexBodySchema,
   handler: async ({ userId, body, req }) => {
+    const writeGate = getForexWriteGateStatus();
+    if (!writeGate.enabled) {
+      return apiError(
+        writeGate.reason || "Forex write operations are currently disabled.",
+        writeGate.code || "FOREX_WRITES_DISABLED",
+        503,
+        undefined,
+        req
+      );
+    }
+
     const todayIso = getLocalDateString(new Date(), "Asia/Kolkata");
 
     if ("action" in body && body.action === "SQUARE_OFF") {
@@ -579,6 +596,17 @@ export const PATCH = createApiRoute({
   rateLimit: { limit: 45, windowSeconds: 60, failClosed: true, keyPrefix: "forex_positions_patch" },
   schema: UpdateForexPositionSchema,
   handler: async ({ userId, body, req }) => {
+    const writeGate = getForexWriteGateStatus();
+    if (!writeGate.enabled) {
+      return apiError(
+        writeGate.reason || "Forex write operations are currently disabled.",
+        writeGate.code || "FOREX_WRITES_DISABLED",
+        503,
+        undefined,
+        req
+      );
+    }
+
     const patch: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     };
@@ -611,6 +639,17 @@ export const DELETE = createApiRoute({
   auth: "required",
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "forex_positions_delete" },
   handler: async ({ userId, query, req }) => {
+    const writeGate = getForexWriteGateStatus();
+    if (!writeGate.enabled) {
+      return apiError(
+        writeGate.reason || "Forex write operations are currently disabled.",
+        writeGate.code || "FOREX_WRITES_DISABLED",
+        503,
+        undefined,
+        req
+      );
+    }
+
     const id = query.get("id")?.trim();
     if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
       return apiError("Valid position UUID is required.", "VALIDATION_ERROR", 400, undefined, req);

@@ -17,6 +17,7 @@ import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import { recordParserTelemetry } from "@/utils/telemetry";
 import { emitDurableParserTelemetry } from "@/lib/backend/durableTelemetry";
+import { buildStatementRawMetadata } from "@/lib/backend/statementRawMetadata";
 import { isMissingRpcError } from "@/utils/supabaseErrors";
 import {
   filterRowsFromLaunchCutoff,
@@ -312,16 +313,11 @@ export const POST = createApiRoute({
                   ? validation.errors.join("; ")
                   : "Statement validation failed; manual review required before import.",
               p_parser_version: parseResult.parser_version,
-              p_raw_metadata: {
-                parser_raw_metadata: (() => {
-                  const rawMeta = { ...(parseResult.raw_metadata || {}) };
-                  delete rawMeta.original_bytes_b64;
-                  return rawMeta;
-                })(),
-                validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
-                validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
-                reconciliation_tier: reconciliationTier,
-              },
+              p_raw_metadata: buildStatementRawMetadata({
+                parserRawMetadata: parseResult.raw_metadata,
+                validation,
+                reconciliationTier,
+              }),
               p_transactions: [],
             }
           );
@@ -400,6 +396,11 @@ export const POST = createApiRoute({
                     ? validation.errors.join("; ")
                     : "Statement validation failed; manual review required before import.",
                 parser_version: parseResult.parser_version,
+                raw_metadata: buildStatementRawMetadata({
+                  parserRawMetadata: parseResult.raw_metadata,
+                  validation,
+                  reconciliationTier,
+                }),
               })
               .select("id")
               .single();
@@ -689,16 +690,11 @@ export const POST = createApiRoute({
           p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
           p_reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
           p_parser_version: parseResult.parser_version,
-          p_raw_metadata: {
-            parser_raw_metadata: (() => {
-              const rawMeta = { ...(parseResult.raw_metadata || {}) };
-              delete rawMeta.original_bytes_b64;
-              return rawMeta;
-            })(),
-            validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
-            validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
-            reconciliation_tier: reconciliationTier,
-          },
+          p_raw_metadata: buildStatementRawMetadata({
+            parserRawMetadata: parseResult.raw_metadata,
+            validation,
+            reconciliationTier,
+          }),
           p_transactions: rpcPayloadRows,
           p_note_prefix: "Statement import",
           p_default_expense_category: "Other & Contingency",
@@ -843,6 +839,11 @@ export const POST = createApiRoute({
             reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
             reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
             parser_version: parseResult.parser_version,
+            raw_metadata: buildStatementRawMetadata({
+              parserRawMetadata: parseResult.raw_metadata,
+              validation,
+              reconciliationTier,
+            }),
           })
           .select()
           .single();

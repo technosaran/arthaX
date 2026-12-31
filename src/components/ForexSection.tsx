@@ -103,6 +103,8 @@ export default function ForexSection() {
     pairBreakdown: [],
   });
   const [migrationPending, setMigrationPending] = useState(false);
+  const [writesEnabled, setWritesEnabled] = useState(true);
+  const [writesDisabledReason, setWritesDisabledReason] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -164,6 +166,8 @@ export default function ForexSection() {
             quotes?: Record<string, ForexQuote>;
             summary?: ForexPortfolioSummary;
             migrationPending?: boolean;
+            writesEnabled?: boolean;
+            writesDisabledReason?: string;
           };
         }>(res);
 
@@ -179,6 +183,8 @@ export default function ForexSection() {
         setQuotes(json.data.quotes || {});
         if (json.data.summary) setSummary(json.data.summary);
         setMigrationPending(Boolean(json.data.migrationPending));
+        setWritesEnabled(json.data.writesEnabled !== false);
+        setWritesDisabledReason(json.data.writesDisabledReason || null);
       } catch {
         if (isMountedRef.current) {
           setErrorMsg("Network error while synchronizing Forex market data.");
@@ -434,6 +440,16 @@ export default function ForexSection() {
           <AlertCircle size={15} className="shrink-0" />
           <span>
             Forex database tables are awaiting migration deployment (`20261230000001_forex_section.sql`). Live FX quotes and the currency converter remain active.
+          </span>
+        </div>
+      )}
+
+      {!writesEnabled && (
+        <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+          <AlertCircle size={15} className="shrink-0" />
+          <span>
+            {writesDisabledReason ||
+              "Forex write operations are temporarily disabled pending production RPC security verification. Live FX quotes, read-only valuation, and CSV export remain active."}
           </span>
         </div>
       )}
@@ -753,6 +769,7 @@ export default function ForexSection() {
                       <Button
                         size="xs"
                         variant="outline"
+                        disabled={!writesEnabled}
                         icon={<Pencil size={12} />}
                         onClick={() => {
                           setEditPos(pos);
@@ -767,6 +784,7 @@ export default function ForexSection() {
                       <Button
                         size="xs"
                         variant="primary"
+                        disabled={!writesEnabled}
                         onClick={() => {
                           setSquareOffPos(pos);
                           setExitRateInput(String(pos.effectiveRate));
@@ -781,6 +799,7 @@ export default function ForexSection() {
                       <Button
                         size="xs"
                         variant="ghost"
+                        disabled={!writesEnabled}
                         aria-label={`Delete ${pos.pair}`}
                         icon={<Trash2 size={12} />}
                         onClick={() => setDeletePos(pos)}
@@ -827,6 +846,7 @@ export default function ForexSection() {
                     <Button
                       size="xs"
                       variant="ghost"
+                      disabled={!writesEnabled}
                       aria-label={`Delete closed ${pos.pair}`}
                       icon={<Trash2 size={12} />}
                       onClick={() => setDeletePos(pos)}

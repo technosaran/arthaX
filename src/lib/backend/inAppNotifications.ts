@@ -104,7 +104,7 @@ export async function syncInAppNotificationsForUser(userId: string): Promise<{ g
   const currentMonth = todayIso.slice(0, 7);
   const currentDay = Number(todayIso.slice(8, 10));
 
-  const [accRes, ccMetaMap, loansRes, fdRes, insRes, docsRes, recRes] = await Promise.all([
+  const [accRes, ccMetaMap, loansRes, fdRes, insRes, docsRes, recRes, bankStmtsRes, invStmtsRes, reconIssuesRes] = await Promise.all([
     supabaseAdmin.from("accounts").select("*").eq("user_id", userId),
     getUserAccountCreditMetaMap(userId).catch(() => ({})),
     supabaseAdmin.from("loans").select("id, name, emi_amount, emi_due_day, status").eq("user_id", userId),
@@ -125,6 +125,28 @@ export async function syncInAppNotificationsForUser(userId: string): Promise<{ g
       .select("id, title, amount, transaction_type, next_run_date, is_active")
       .eq("user_id", userId)
       .eq("is_active", true),
+    supabaseAdmin
+      .from("bank_statements")
+      .select("id, bank_name, file_name, reconciliation_status, reconciliation_error")
+      .eq("user_id", userId)
+      .in("reconciliation_status", ["FAILED", "DISCREPANCY", "REVIEW_REQUIRED"])
+      .order("created_at", { ascending: false })
+      .limit(5),
+    supabaseAdmin
+      .from("investment_statements")
+      .select("id, file_name, source_type, import_status")
+      .eq("user_id", userId)
+      .in("import_status", ["FAILED", "QUARANTINED", "REVIEW_REQUIRED"])
+      .order("created_at", { ascending: false })
+      .limit(5),
+    supabaseAdmin
+      .from("reconciliation_issues")
+      .select("id, title, severity, source_module")
+      .eq("user_id", userId)
+      .eq("status", "OPEN")
+      .in("severity", ["HIGH", "CRITICAL"])
+      .order("created_at", { ascending: false })
+      .limit(5),
   ]);
 
   const candidates: GeneratedAlertCandidate[] = [];
@@ -272,6 +294,62 @@ export async function syncInAppNotificationsForUser(userId: string): Promise<{ g
           source_entity_id: String(doc.id),
         });
       }
+    }
+  }
+
+  // 8. Failed / Discrepant / Quarantined Bank Statements
+  if (bankStmtsRes && !bankStmtsRes.error) {
+    for (const stmt of bankStmtsRes.data || []) {
+      const recStatus = String(stmt.reconciliation_status || "").toUpperCase();
+      if (!["FAILED", "DISCREPANCY", "REVIEW_REQUIRED"].includes(recStatus)) continue;
+      candidates.push({
+        category: "SYSTEM",
+        severity: recStatus === "FAILED" ? "CRITICAL" : "WARNING",
+        title: `Bank Statement ${recStatus === "FAILED" ? "Import Failed" : "Needs Review"}: ${stmt.file_name}`,
+        message:
+          typeof stmt.reconciliation_error === "string" && stmt.reconciliation_error.trim()
+            ? stmt.reconciliation_error.slice(0, 220)
+            : `${stmt.bank_name || "Bank"} statement (${stmt.file_name}) could not be automatically reconciled.`,
+        dedup_key: `bank_stmt_alert:${stmt.id}:${recStatus}`,
+        action_tab: "accounts",
+        source_entity_type: "bank_statement",
+        source_entity_id: String(stmt.id),
+      });
+    }
+  }
+
+  // 9. Quarantined / Failed Investment Statements
+  if (invStmtsRes && !invStmtsRes.error) {
+    for (const inv of invStmtsRes.data || []) {
+      const invStatus = String(inv.import_status || "").toUpperCase();
+      if (!["FAILED", "QUARANTINED", "REVIEW_REQUIRED"].includes(invStatus)) continue;
+      candidates.push({
+        category: "SYSTEM",
+        severity: invStatus === "FAILED" ? "CRITICAL" : "WARNING",
+        title: `Investment Statement ${invStatus === "FAILED" ? "Failed" : "Awaiting Review"}`,
+        message: `${inv.source_type || "Broker"} statement (${inv.file_name}) requires verification before holdings update.`,
+        dedup_key: `inv_stmt_alert:${inv.id}:${invStatus}`,
+        action_tab: "investments",
+        source_entity_type: "investment_statement",
+        source_entity_id: String(inv.id),
+      });
+    }
+  }
+
+  // 10. Open High / Critical Reconciliation Issues
+  if (reconIssuesRes && !reconIssuesRes.error) {
+    for (const iss of reconIssuesRes.data || []) {
+      const sev = String(iss.severity || "HIGH").toUpperCase();
+      candidates.push({
+        category: "ANOMALY",
+        severity: sev === "CRITICAL" ? "CRITICAL" : "WARNING",
+        title: `Reconciliation Alert: ${iss.title}`,
+        message: `Detected in ${iss.source_module || "ledger"}. Inspect and resolve in Reconciliation Center.`,
+        dedup_key: `recon_issue_alert:${iss.id}`,
+        action_tab: "reconciliation",
+        source_entity_type: "reconciliation_issue",
+        source_entity_id: String(iss.id),
+      });
     }
   }
 

@@ -306,7 +306,10 @@ jobs:
           if pending:
               print(f"::error::Pending unapplied migrations remain after db push: {pending}", file=sys.stderr)
               sys.exit(1)
-          print("Verified: 0 pending unapplied local migrations.")
+          if "20261231000002" not in out:
+              print("::error::Expected security migration 20261231000002 not found in remote migration ledger.", file=sys.stderr)
+              sys.exit(1)
+          print("Verified: 0 pending unapplied local migrations (including 20261231000002).")
           EOF
           echo "✔ Database migrations applied and verified."
         env:
