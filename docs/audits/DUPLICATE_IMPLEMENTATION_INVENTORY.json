@@ -1,0 +1,362 @@
+{
+  "generated_at": "2026-12-31T21:20:00+05:30",
+  "base_commit": "fe393114",
+  "consolidation_status": "COMPLETED",
+  "canonical_architecture": {
+    "python_afce": "Single authoritative engine for complex financial calculations, tax rules, FX valuation, F&O, fixed income, reconciliation, and statement ingestion",
+    "typescript_nextjs_mobile": "UI rendering, Zod/request validation, API transport/BFF orchestration, display formatting, integer-paise money serialization helpers",
+    "postgresql_supabase": "ACID persistence, RLS tenant isolation, atomic RPCs, constraints, indexes, double-entry ledger invariants"
+  },
+  "items": [
+    {
+      "id": "DUP-001",
+      "domain": "Embedded TS Calculation Fallback Hub",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/modules/ (networth_engine.py, tax_engine.py, wealth_forecast_engine.py, health_score_engine.py, fixed_income_engine.py) & calculation_engine/intelligence/forecast_anomaly_engine.py",
+      "duplicate_paths": [
+        "src/lib/engine/embeddedEngine.ts"
+      ],
+      "symbols": [
+        "executeNetWorthTS",
+        "executeTaxRegimesTS",
+        "executeHealthScoreFallbackTS",
+        "executeCashflow306090TS",
+        "executeScenarioSimulateTS",
+        "executeCashRunwayTS",
+        "executeAnomalyDetectionTS"
+      ],
+      "responsibility": "Re-implements NetWorthEngine and TaxRegime comparison in TypeScript and re-exports sibling TS engines for calculation fallback and direct TS execution.",
+      "callers": [
+        "src/app/api/v1/calculations/[...path]/route.ts",
+        "src/components/TaxSection.tsx",
+        "src/lib/backend/emailAlerts.ts",
+        "src/mcp/tools/forecast.ts",
+        "src/mcp/tools/netWorth.ts"
+      ],
+      "replacement_strategy": "Remove executeEmbeddedFallback in /api/v1/calculations/[...path] (return fail-closed 503 SERVICE_UNAVAILABLE); migrate TaxSection, emailAlerts, and MCP tools to Python AFCE HTTP endpoints via pythonAfceClient.ts; migrate unit tests to test Python AFCE directly and remove embeddedEngine.ts.",
+      "migration_risk": "HIGH",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-002",
+      "domain": "Fixed Income (Bonds & FD)",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/modules/fixed_income_engine.py (FixedIncomeEngine)",
+      "duplicate_paths": [
+        "src/lib/engine/fixedIncomeEngine.ts"
+      ],
+      "symbols": [
+        "calculateAccruedInterestTS",
+        "solveBondYtmTS",
+        "compoundingPeriodsPerYear",
+        "calculateFdMaturityTS",
+        "calculateFdPrematureWithdrawalTS",
+        "executeFixedIncomeTS"
+      ],
+      "responsibility": "Duplicates bond accrued interest, YTM Newton-Raphson solver, Macaulay/modified duration, FD compounding, and FD premature withdrawal penalty calculations in TypeScript.",
+      "callers": [
+        "src/app/api/v1/calculations/[...path]/route.ts",
+        "src/app/api/v1/fixed-deposits/route.ts",
+        "src/app/api/v1/bonds/holdings/route.ts",
+        "src/app/api/v1/analytics/tax/route.ts"
+      ],
+      "replacement_strategy": "Extend Python FixedIncomeEngine (/calculations/fixed-income) with batch FD premature withdrawal and bond enrichment support; migrate fixed-deposits, bonds/holdings, and analytics/tax routes to call Python AFCE (fail-closed 503 when unavailable for compute endpoints); delete src/lib/engine/fixedIncomeEngine.ts.",
+      "migration_risk": "MEDIUM",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-003",
+      "domain": "Cash Runway & Spend Anomaly Detection",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/intelligence/forecast_anomaly_engine.py & api/index.py (/forecast/runway, /analytics/anomalies)",
+      "duplicate_paths": [
+        "src/lib/engine/forecastAnomalyEngine.ts"
+      ],
+      "symbols": [
+        "executeCashRunwayTS",
+        "executeAnomalyDetectionTS",
+        "medianNumTS"
+      ],
+      "responsibility": "Duplicates 12-month liquidity runway Monte Carlo/median burn and MAD statistical anomaly/duplicate transaction detection in TypeScript.",
+      "callers": [
+        "src/lib/engine/embeddedEngine.ts",
+        "src/lib/backend/emailAlerts.ts",
+        "src/mcp/tools/forecast.ts",
+        "src/app/api/v1/calculations/[...path]/route.ts"
+      ],
+      "replacement_strategy": "Route emailAlerts.ts to POST /analytics/anomalies and mcp/tools/forecast.ts to POST /forecast/runway in Python AFCE; delete src/lib/engine/forecastAnomalyEngine.ts.",
+      "migration_risk": "LOW",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-004",
+      "domain": "Financial Health Score",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/modules/health_score_engine.py (HealthScoreEngine)",
+      "duplicate_paths": [
+        "src/lib/engine/healthScoreEngine.ts"
+      ],
+      "symbols": [
+        "executeHealthScoreTS",
+        "HEALTH_COMPONENT_WEIGHTS"
+      ],
+      "responsibility": "Duplicates weighted composite Financial Health Score (savings rate, emergency runway, debt ratio, diversification, volatility, credit utilization) in TypeScript.",
+      "callers": [
+        "src/lib/engine/embeddedEngine.ts",
+        "src/utils/financialRag.ts"
+      ],
+      "replacement_strategy": "Route financialRag.ts to POST /calculations/health-score in Python AFCE (omitting unverified score when Python unavailable); delete src/lib/engine/healthScoreEngine.ts.",
+      "migration_risk": "LOW",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-005",
+      "domain": "Wealth Forecast & What-If Scenarios",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/modules/wealth_forecast_engine.py (WealthForecastEngine)",
+      "duplicate_paths": [
+        "src/lib/engine/wealthForecastEngine.ts"
+      ],
+      "symbols": [
+        "forecastCashflow306090TS",
+        "simulateWhatIfScenarioTS"
+      ],
+      "responsibility": "Duplicates 30/60/90-day cashflow forecasting and multi-year What-If scenario modeling (car/home purchase, market drawdown, salary shock, loan prepayment, extra SIP) in TypeScript.",
+      "callers": [
+        "src/lib/engine/embeddedEngine.ts",
+        "src/lib/backend/nlWhatIfEngine.ts",
+        "src/utils/financialRag.ts"
+      ],
+      "replacement_strategy": "Make runDeterministicNlWhatIf async calling Python POST /calculations/scenario-simulate; route financialRag.ts cashflow forecast to POST /calculations/forecast/cashflow; update /api/v1/ai/ask caller; delete src/lib/engine/wealthForecastEngine.ts.",
+      "migration_risk": "MEDIUM",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-006",
+      "domain": "Mutual Fund Overlap & Portfolio Benchmark Insights",
+      "classification": "PARTIAL_DUPLICATE_BRIDGE",
+      "canonical_owner": "calculation_engine/modules/portfolio_engine.py (PortfolioEngine)",
+      "duplicate_paths": [
+        "src/lib/engine/portfolioInsights.ts"
+      ],
+      "symbols": [
+        "analyzeMutualFundOverlap",
+        "comparePortfolioAgainstBenchmark",
+        "REFERENCE_BENCHMARKS"
+      ],
+      "responsibility": "Computes MF scheme token/AMC/category overlap matrix and static CAGR benchmark excess returns on client state in MutualFundsSection.",
+      "callers": [
+        "src/components/MutualFundsSection.tsx"
+      ],
+      "replacement_strategy": "Add canonical overlap & benchmark analysis to Python PortfolioEngine (/calculations/portfolio) and consume from MutualFundsSection; delete src/lib/engine/portfolioInsights.ts so src/lib/engine/ holds zero calculation engines.",
+      "migration_risk": "LOW",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-007",
+      "domain": "Mobile Offline AFCE Engine Mirror & Local Compound Estimate",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "Python AFCE via /api/v1/analytics, /api/v1/analytics/tax, /api/v1/calculations/* BFF endpoints",
+      "duplicate_paths": [
+        "mobile/src/engine/afceCore.ts",
+        "mobile/src/context/FinancialContext.tsx"
+      ],
+      "symbols": [
+        "calculateNetWorth",
+        "calculateGenuineCashFlow",
+        "calculateBudgetPacing",
+        "calculateTaxHarvesting",
+        "verifyStatementChecksum",
+        "forecastMilestones (LOCAL_COMPOUND fallback)"
+      ],
+      "responsibility": "Re-implements net worth, genuine cash flow, budget pacing, tax harvesting, statement checksum verification, and compound wealth forecast independently in React Native TypeScript.",
+      "callers": [
+        "mobile/src/context/FinancialContext.tsx",
+        "mobile/scripts/runMobileTests.mjs",
+        "mobile/scripts/verifyAfceEngine.js",
+        "tests/mobileAfceCore.test.ts",
+        "tests/goldenFinancialParity.test.ts",
+        "tests/productEvolution2027.test.ts"
+      ],
+      "replacement_strategy": "Serve complete net worth, cash flow, budget pacing, statement reconciliation checksum, tax analysis, and wealth forecast milestones from canonical BFF / Python AFCE APIs; surface explicit UNAVAILABLE / DEMO state instead of OFFLINE_AFCE / LOCAL_COMPOUND silent fallbacks; delete mobile/src/engine/afceCore.ts while retaining money.ts and currency.ts.",
+      "migration_risk": "HIGH",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-008",
+      "domain": "Forex Desk Portfolio Valuation & Partial-Exit Realized P&L",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/modules/forex_engine.py (to be created as authoritative Python AFCE module)",
+      "duplicate_paths": [
+        "src/utils/forexCalculations.ts"
+      ],
+      "symbols": [
+        "calculateForexRealizedPnl",
+        "resolveCombinedForexRealizedPnl",
+        "evaluateForexPortfolio",
+        "convertForexAmount",
+        "resolveRateToInr",
+        "getForexPipSize",
+        "normalizeForexPair"
+      ],
+      "responsibility": "Implements Forex MTM valuation, cross-rate INR conversion, fee currency normalization, and partial/full square-off realized P&L only in TypeScript with no Python AFCE counterpart; also previously omitted realized_pnl on OPEN positions with partial exits.",
+      "callers": [
+        "src/app/api/v1/forex/positions/route.ts",
+        "src/components/ForexSection.tsx"
+      ],
+      "replacement_strategy": "Fix OPEN partial-exit aggregation (completed); create canonical Python calculation_engine/modules/forex_engine.py + /calculations/forex route; route /api/v1/forex/positions valuation and square-off math through Python AFCE (fail-closed 503 if offline); retain only UI pair formatting/types for ForexSection.",
+      "migration_risk": "MEDIUM",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-009",
+      "domain": "F&O Quantitative Pricing, Charges, Strategy & Portfolio Valuation",
+      "classification": "TRUE_DUPLICATE_CONSOLIDATE",
+      "canonical_owner": "calculation_engine/modules/fno_engine.py (FnoQuantEngine)",
+      "duplicate_paths": [
+        "src/utils/fnoCalculations.ts",
+        "src/utils/fno/charges.ts",
+        "src/utils/fno/greeks.ts",
+        "src/utils/fno/portfolio.ts",
+        "src/utils/fno/strategy.ts"
+      ],
+      "symbols": [
+        "evaluateFnoPortfolio",
+        "resolveContractOrEstimatedFnoCharges",
+        "calculateNextExitExecutionMetrics",
+        "calculateIcaiFnoTurnover",
+        "analyzeFnoStrategy",
+        "calculateOptionGreeks",
+        "solveImpliedVolatility"
+      ],
+      "responsibility": "Duplicates BSM option Greeks, IV bisection/Newton solver, multi-leg payoff strategy analyzer, Zerodha statutory charges, ICAI 44AB turnover, and execution FIFO/WA reconciliation across 5 TypeScript files alongside Python fno_engine.py.",
+      "callers": [
+        "src/app/api/v1/fno/positions/route.ts",
+        "src/components/FnoSection.tsx"
+      ],
+      "replacement_strategy": "Delegate /api/v1/fno/positions GET valuation and POST entry/square-off charges & execution reconciliation to Python AFCE /calculations/fno; move interactive FnoSection evaluation to API response or explicit server action, keeping only shared F&O TS types and UI display helpers.",
+      "migration_risk": "HIGH",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-010",
+      "domain": "Direct Tax Calculations inside /api/v1/analytics/tax",
+      "classification": "PARTIAL_DUPLICATE_BRIDGE",
+      "canonical_owner": "calculation_engine/modules/tax_engine.py (TaxEngine) + tax_rules_policy.py",
+      "duplicate_paths": [
+        "src/app/api/v1/analytics/tax/route.ts",
+        "src/utils/taxRules.ts"
+      ],
+      "symbols": [
+        "calculateProgressiveSlabTax",
+        "FIFO capital gains & slab estimation in tax/route.ts"
+      ],
+      "responsibility": "tax/route.ts performs direct FIFO lot matching, capital gains classification, and slab/FD interest computation in TypeScript instead of calling Python TaxEngine; taxRules.ts holds both Zod/UI preset metadata and slab calculation math.",
+      "callers": [
+        "src/app/api/v1/analytics/tax/route.ts",
+        "src/components/TaxSection.tsx"
+      ],
+      "replacement_strategy": "Consolidate FD interest estimate onto Python FixedIncomeEngine and verify taxRules.ts remains solely schema/preset configuration synced with calculation_engine/config/tax_policy.json (removing unused slab math duplicates once no TS callers remain).",
+      "migration_risk": "HIGH",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "KEEP-001",
+      "domain": "Fixed-Point Money Formatting & Validation",
+      "classification": "LEGITIMATE_PLATFORM_CODE",
+      "canonical_owner": "Shared ROUND_HALF_UP contract (Python core/precision.py, Web src/utils/money.ts, Mobile mobile/src/engine/money.ts & currency.ts)",
+      "duplicate_paths": [
+        "src/utils/money.ts",
+        "mobile/src/engine/money.ts",
+        "mobile/src/engine/currency.ts"
+      ],
+      "symbols": [
+        "roundMoney",
+        "addMoney",
+        "subMoney",
+        "mulMoney",
+        "divMoney",
+        "formatINRFlex",
+        "formatIndianCurrency",
+        "parseDecimalToPaiseBigInt"
+      ],
+      "responsibility": "Platform-native UI currency formatting, strict monetary input validation, and API serialization.",
+      "callers": [
+        "Web UI components, Next.js API validators, Mobile UI components"
+      ],
+      "replacement_strategy": "Keep in TypeScript on Web and Mobile; verify parity via golden ROUND_HALF_UP test vectors.",
+      "migration_risk": "NONE",
+      "status": "RETAINED"
+    },
+    {
+      "id": "KEEP-002",
+      "domain": "Shared FX & Tax Config Policy Loaders",
+      "classification": "LEGITIMATE_PLATFORM_CODE",
+      "canonical_owner": "calculation_engine/config/fx_policy.json & calculation_engine/config/tax_policy.json",
+      "duplicate_paths": [
+        "src/utils/fxPolicy.ts",
+        "src/utils/taxRules.ts"
+      ],
+      "symbols": [
+        "FX_POLICY",
+        "resolveUsdInrFxTS",
+        "TaxRuleOverrideSchema",
+        "STATUTORY_TAX_PRESETS"
+      ],
+      "responsibility": "Loads canonical JSON configuration shared with Python for Zod validation, FX market valuation staleness flags, and Tax Rules settings UI.",
+      "callers": [
+        "src/lib/backend/marketValuation.ts",
+        "src/app/api/v1/analytics/tax/rules/route.ts",
+        "src/components/TaxSection.tsx"
+      ],
+      "replacement_strategy": "Move fxPolicy.ts to src/utils/fxPolicy.ts when retiring src/lib/engine/; remove duplicated calculation functions from taxRules.ts if unused while preserving Zod schemas and preset loaders.",
+      "migration_risk": "LOW",
+      "status": "RETAINED"
+    },
+    {
+      "id": "KEEP-003",
+      "domain": "Forex Atomic Database RPCs",
+      "classification": "LEGITIMATE_PLATFORM_CODE",
+      "canonical_owner": "PostgreSQL / Supabase (supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql)",
+      "duplicate_paths": [
+        "supabase/migrations/20261231000001_forex_atomic_rpcs.sql",
+        "supabase/migrations/20261231000002_harden_forex_rpc_service_role_only.sql"
+      ],
+      "symbols": [
+        "fn_create_forex_position_atomic",
+        "fn_square_off_forex_position_atomic"
+      ],
+      "responsibility": "ACID position creation/square-off + forex_trades ledger write under FOR UPDATE row lock.",
+      "callers": [
+        "src/app/api/v1/forex/positions/route.ts"
+      ],
+      "replacement_strategy": "Hardened in 20261231000002 to service_role-only execution + DB P&L mathematical invariants so authenticated clients cannot spoof P&L.",
+      "migration_risk": "LOW",
+      "status": "COMPLETED"
+    },
+    {
+      "id": "DUP-011",
+      "domain": "Overlapping Parity & Engine Test Suites",
+      "classification": "TEST_OVERLAP",
+      "canonical_owner": "tests/fixtures/cross_engine_golden_corpus.json + Python calculation_engine/testing/",
+      "duplicate_paths": [
+        "tests/crossLanguageEngineParity.test.ts",
+        "tests/crossEngineGoldenParity.test.ts",
+        "tests/goldenFinancialParity.test.ts",
+        "tests/mobileAfceCore.test.ts",
+        "tests/portfolioMetricsParity.test.ts",
+        "tests/institutionalEngines.test.ts"
+      ],
+      "symbols": [],
+      "responsibility": "Multiple suites specifically existed to compare the redundant TypeScript fallback engines (embeddedEngine.ts, afceCore.ts) against Python AFCE or golden vectors.",
+      "callers": [
+        "npm test",
+        "npm --prefix mobile run test",
+        "npm --prefix mobile run verify:afce"
+      ],
+      "replacement_strategy": "Migrate golden, tax, FD, networth, scenario, and F&O Vitest assertions to verify Python AFCE directly (plus Web/Mobile API contract & fail-closed 503 enforcement tests); remove obsolete TS fallback engine tests after verifying replacement coverage.",
+      "migration_risk": "MEDIUM",
+      "status": "COMPLETED"
+    }
+  ]
+}

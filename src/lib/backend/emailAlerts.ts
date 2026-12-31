@@ -5,7 +5,7 @@ import { getCurrentMonthYear, formatMonthDisplay } from "@/utils/monthUtils";
 import { buildCategoryCards, normalizeCategoryName } from "@/utils/budgetUtils";
 import { computeCreditCardMetrics } from "@/utils/creditCardMetrics";
 import { getUserAccountCreditMetaMap, mergeAccountRowWithCreditMeta } from "@/lib/backend/accountCreditMeta";
-import { executeAnomalyDetectionTS } from "@/lib/engine/embeddedEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import {
@@ -262,26 +262,48 @@ export async function collectUserFinancialAlerts(userId: string): Promise<Financ
       isOverBudget: c.isOverBudget,
     }));
 
-  // 4. Anomaly Spikes & Duplicate Charges
+  // 4. Anomaly Spikes & Duplicate Charges via canonical Python AFCE /analytics/anomalies
   const anomalyAlerts: AnomalyAlertItem[] = [];
   if (cleanExpenses.length >= 4) {
-    const anomalyRes = executeAnomalyDetectionTS({
-      transactions: cleanExpenses.slice(0, 150).map((e) => ({
-        id: e.id,
-        title: e.title,
-        amount: Math.max(0, getSignedNetExpenseAmount(e)),
-        date: e.expense_date,
-        category: e.category,
-      })),
+    const anomalyCall = await invokePythonAfce<{ items?: Array<Record<string, unknown>> }>({
+      path: "/api/py/analytics/anomalies",
+      userId,
+      method: "POST",
+      body: {
+        transactions: cleanExpenses.slice(0, 150).map((e) => ({
+          id: e.id,
+          title: e.title,
+          amount: Math.max(0, getSignedNetExpenseAmount(e)),
+          date: e.expense_date,
+          category: e.category,
+        })),
+      },
+      timeoutMs: 3500,
     });
-    for (const item of anomalyRes.items.slice(0, 5)) {
-      anomalyAlerts.push({
-        title: String(item.title || "Transaction"),
-        category: String(item.category || "Expense"),
-        amount: Number(item.amount || 0),
-        date: String(item.date || ""),
-        reason: String(item.anomaly_reason || "Unusual spend detected"),
-        anomalyType: String(item.anomaly_type || "spike"),
+    if (anomalyCall.ok && anomalyCall.data) {
+      const unwrapped = unwrapPythonAfceData<{ items?: Array<Record<string, unknown>> }>(
+        anomalyCall.data as Record<string, unknown>
+      );
+      const items = Array.isArray(unwrapped.items)
+        ? unwrapped.items
+        : Array.isArray((anomalyCall.data as { items?: Array<Record<string, unknown>> }).items)
+          ? (anomalyCall.data as { items: Array<Record<string, unknown>> }).items
+          : [];
+      for (const item of items.slice(0, 5)) {
+        anomalyAlerts.push({
+          title: String(item.title || "Transaction"),
+          category: String(item.category || "Expense"),
+          amount: Number(item.amount || 0),
+          date: String(item.date || ""),
+          reason: String(item.anomaly_reason || "Unusual spend detected"),
+          anomalyType: String(item.anomaly_type || "spike"),
+        });
+      }
+    } else {
+      logger.warn("Skipping anomaly alerts in digest: Python AFCE unavailable", "EmailAlerts", {
+        userId,
+        status: anomalyCall.status,
+        error: anomalyCall.error,
       });
     }
   }

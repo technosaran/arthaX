@@ -37,6 +37,7 @@ from ..modules.health_score_engine import HealthScoreEngine
 from ..modules.wealth_forecast_engine import WealthForecastEngine
 from ..modules.fixed_income_engine import FixedIncomeEngine
 from ..modules.wealth_modules_engine import WealthModulesEngine
+from ..modules.forex_engine import ForexEngine
 from ..bank_ingestion import parser_registry
 from ..bank_ingestion.gmail_service import GmailStatementIngestor
 from ..investment_ingestion import investment_parser_registry
@@ -66,6 +67,7 @@ health_score_engine = HealthScoreEngine()
 wealth_forecast_engine = WealthForecastEngine()
 fixed_income_engine = FixedIncomeEngine()
 wealth_modules_engine = WealthModulesEngine()
+forex_engine = ForexEngine()
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +99,7 @@ class BudgetCalculationRequest(CalculationBaseRequest):
 
 
 class NetWorthCalculationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
     accounts: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
     stocks: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
     mutual_funds: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
@@ -106,6 +109,7 @@ class NetWorthCalculationRequest(CalculationBaseRequest):
     usd_inr_rate: Optional[float] = None
     usd_inr_rate_source: Optional[str] = Field(None, max_length=64)
     usd_inr_rate_timestamp: Optional[str] = Field(None, max_length=64)
+    include_crypto_in_net_worth: Optional[bool] = True
 
 
 class InvestmentCalculationRequest(CalculationBaseRequest):
@@ -284,6 +288,14 @@ class FixedIncomeRequest(CalculationBaseRequest):
 class WealthModulesRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
     module: Optional[str] = "retirement"
+
+
+class ForexCalculationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    mode: Optional[str] = "evaluate"
+    positions: Optional[List[Dict[str, Any]]] = Field(None, max_length=5000)
+    quotes: Optional[Dict[str, Dict[str, Any]]] = None
+    square_off: Optional[Dict[str, Any]] = None
 
 
 class StatementParseRequest(CalculationBaseRequest):
@@ -485,6 +497,7 @@ def calculate_tax_regimes(
             home_loan_interest_24b=Decimal(str(payload.home_loan_interest_24b or 0)),
             hra_exemption=Decimal(str(payload.hra_exemption or 0)),
             other_deductions=Decimal(str(payload.other_deductions or 0)),
+            special_rate_income=Decimal(str(getattr(payload, "special_rate_income", 0) or 0)),
             assessment_year=payload.assessment_year,
             custom_rules=payload.custom_rules,
         )
@@ -667,6 +680,21 @@ def calculate_wealth_modules(
         raise HTTPException(status_code=422, detail=str(err))
 
 
+@router.post("/calculations/forex", dependencies=[Depends(rate_limit_dependency)])
+def calculate_forex(
+    payload: ForexCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return forex_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
 @public_router.get("/calculations/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def calculation_engine_health():
     engines = [
@@ -686,6 +714,7 @@ def calculation_engine_health():
         ("WealthForecastEngine", wealth_forecast_engine),
         ("FixedIncomeEngine", fixed_income_engine),
         ("WealthModulesEngine", wealth_modules_engine),
+        ("ForexEngine", forex_engine),
     ]
     loaded_modules = [name for name, inst in engines if inst is not None]
     fx_ready = True

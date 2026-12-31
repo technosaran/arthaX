@@ -3,14 +3,16 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  calculateForexRealizedPnl,
-  evaluateForexPortfolio,
   getForexPipSize,
   normalizeForexPair,
-  resolveRateToInr,
+  type ForexPortfolioSummary,
   type ForexPositionRecord,
   type ForexQuote,
 } from "@/utils/forexCalculations";
+import {
+  callPythonAfceAsgi,
+  callPythonAfceFn,
+} from "./helpers/pythonAfceTestBridge";
 
 const SAMPLE_QUOTES: Record<string, ForexQuote> = {
   "USD/INR": {
@@ -55,13 +57,18 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
     expect(getForexPipSize("USD")).toBe(0.0001);
   });
 
-  it("resolves direct and USD-triangulated INR conversion rates and computes LONG/SHORT P&L", () => {
-    expect(resolveRateToInr("INR", SAMPLE_QUOTES)).toBe(1);
-    expect(resolveRateToInr("USD", SAMPLE_QUOTES)).toBe(85);
-    expect(resolveRateToInr("EUR", SAMPLE_QUOTES)).toBeCloseTo(1.08 * 85, 4);
-    expect(resolveRateToInr("CHF", SAMPLE_QUOTES)).toBeNull();
+  it("resolves direct and USD-triangulated INR conversion rates and computes LONG/SHORT P&L via Python AFCE ForexEngine", async () => {
+    expect(await callPythonAfceFn("forex_rate_to_inr", { currency: "INR", quotes: SAMPLE_QUOTES })).toBe(1);
+    expect(await callPythonAfceFn("forex_rate_to_inr", { currency: "USD", quotes: SAMPLE_QUOTES })).toBe(85);
+    expect(Number(await callPythonAfceFn("forex_rate_to_inr", { currency: "EUR", quotes: SAMPLE_QUOTES }))).toBeCloseTo(1.08 * 85, 4);
+    expect(await callPythonAfceFn("forex_rate_to_inr", { currency: "CHF", quotes: SAMPLE_QUOTES })).toBeNull();
 
-    const longInr = calculateForexRealizedPnl({
+    const longInr = await callPythonAfceFn<{
+      grossPnlQuote: number;
+      pnlQuote: number;
+      pnlInr: number | null;
+      pipsDelta: number;
+    }>("forex_realized_pnl", {
       direction: "LONG",
       units: 1000,
       entryRate: 84.0,
@@ -75,7 +82,12 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
     expect(longInr.pnlInr).toBe(975);
     expect(longInr.pipsDelta).toBe(100);
 
-    const shortEurUsd = calculateForexRealizedPnl({
+    const shortEurUsd = await callPythonAfceFn<{
+      grossPnlQuote: number;
+      pnlQuote: number;
+      pnlInr: number | null;
+      pipsDelta: number;
+    }>("forex_realized_pnl", {
       direction: "SHORT",
       units: 10000,
       entryRate: 1.09,
@@ -90,7 +102,7 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
     expect(shortEurUsd.pipsDelta).toBe(100);
   });
 
-  it("evaluates open and closed Forex positions with live MTM, notional, and pair breakdown", () => {
+  it("evaluates open and closed Forex positions with live MTM, notional, and pair breakdown", async () => {
     const positions: ForexPositionRecord[] = [
       {
         id: "pos-1",
@@ -136,7 +148,10 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
       },
     ];
 
-    const { evaluated, summary } = evaluateForexPortfolio(positions, SAMPLE_QUOTES);
+    const { evaluated, summary } = await callPythonAfceFn<{
+      evaluated: Array<{ effectiveRate: number; rateSource: string; unrealizedPnlInr: number | null; notionalInr: number | null }>;
+      summary: ForexPortfolioSummary;
+    }>("forex_evaluate", { positions, quotes: SAMPLE_QUOTES });
     expect(evaluated[0].effectiveRate).toBe(85.0);
     expect(evaluated[0].rateSource).toBe("live");
     expect(evaluated[0].unrealizedPnlInr).toBe(1000);
@@ -153,6 +168,80 @@ describe("Forex Domain Calculations & Cross-Rate Valuation", () => {
       unrealizedPnlInr: 1000,
       positionsCount: 1,
     });
+  });
+
+  it("includes partial-exit realized P&L for OPEN positions without double-counting on CLOSED and flags missing FX", async () => {
+    const partialPositions: ForexPositionRecord[] = [
+      {
+        id: "open-partial-usd",
+        pair: "EUR/USD",
+        base_currency: "EUR",
+        quote_currency: "USD",
+        direction: "LONG",
+        market_type: "SPOT",
+        units: 6000,
+        entry_rate: 1.07,
+        current_rate: 1.08,
+        margin_used: 20000,
+        margin_currency: "INR",
+        broker: "IBKR",
+        status: "OPEN",
+        exit_rate: null,
+        exit_date: null,
+        realized_pnl: 50, // +50 USD = +4,250 INR from prior partial exit
+        realized_pnl_currency: "USD",
+        opened_at: "2026-12-01",
+        notes: "4000 units exited partially",
+      },
+      {
+        id: "closed-full-inr",
+        pair: "USD/INR",
+        base_currency: "USD",
+        quote_currency: "INR",
+        direction: "SHORT",
+        market_type: "SPOT",
+        units: 1000,
+        entry_rate: 86.0,
+        current_rate: 85.0,
+        margin_used: 15000,
+        margin_currency: "INR",
+        broker: "Zerodha CDS",
+        status: "CLOSED",
+        exit_rate: 85.0,
+        exit_date: "2026-12-22",
+        realized_pnl: 975,
+        realized_pnl_currency: "INR",
+        opened_at: "2026-12-03",
+        notes: null,
+      },
+    ];
+
+    const res = await callPythonAfceFn<{ summary: ForexPortfolioSummary }>("forex_evaluate", {
+      positions: partialPositions,
+      quotes: SAMPLE_QUOTES,
+    });
+    expect(res.summary.openCount).toBe(1);
+    expect(res.summary.closedCount).toBe(1);
+    // Unrealized on remaining 6000 EUR/USD: (1.08 - 1.07) * 6000 = 60 USD * 85 = 5,100 INR
+    expect(res.summary.totalUnrealizedPnlInr).toBe(5100);
+    // Realized combines OPEN partial (+4,250 INR) + CLOSED (+975 INR) = +5,225 INR
+    expect(res.summary.totalRealizedPnlInr).toBe(5225);
+    expect(res.summary.totalNetPnlInr).toBe(10325);
+    expect(res.summary.hasUnconvertedQuotes).toBe(false);
+
+    // Missing FX rate for partial exit realized_pnl_currency flags hasUnconvertedQuotes=true
+    const missingFxRes = await callPythonAfceFn<{ summary: ForexPortfolioSummary }>("forex_evaluate", {
+      positions: [
+        {
+          ...partialPositions[0],
+          realized_pnl: 100,
+          realized_pnl_currency: "CHF",
+        },
+      ],
+      quotes: SAMPLE_QUOTES,
+    });
+    expect(missingFxRes.summary.totalRealizedPnlInr).toBe(0);
+    expect(missingFxRes.summary.hasUnconvertedQuotes).toBe(true);
   });
 });
 
@@ -218,6 +307,21 @@ describe("Forex API Routes & Navigation Wiring", () => {
           fetchedCount: 0,
           anyFallback: false,
         }),
+      };
+    });
+    vi.doMock("@/lib/backend/pythonAfceClient", async () => {
+      const actual = await vi.importActual<typeof import("@/lib/backend/pythonAfceClient")>(
+        "@/lib/backend/pythonAfceClient"
+      );
+      return {
+        ...actual,
+        invokePythonAfce: vi.fn(async (params: { path: string; body?: Record<string, unknown>; userId?: string }) => ({
+          ok: true,
+          status: 200,
+          data: await callPythonAfceAsgi(params.path, params.body || {}, params.userId),
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: 1,
+        })),
       };
     });
     vi.doMock("@/utils/supabase/admin", () => ({

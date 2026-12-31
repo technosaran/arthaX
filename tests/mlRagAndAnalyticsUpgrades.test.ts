@@ -1,14 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
-import {
-  executeAnomalyDetectionTS,
-  executeCashRunwayTS,
-} from "@/lib/engine/embeddedEngine";
 import { resolvePythonExecutable } from "@/utils/pythonService";
 import { retrieveFinancialRagContext } from "@/utils/financialRag";
 import * as authHelper from "@/utils/auth";
 import * as aiAskRoute from "@/app/api/v1/ai/ask/route";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 describe("ML, Hybrid RAG & Analytics Upgrades", () => {
   it("retrieves Indian statutory tax rules and user chunks via Hybrid RAG", () => {
@@ -38,8 +35,11 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
     expect(ledgerRag.chunks.some((c) => c.id === "user-recent-expenses")).toBe(true);
   });
 
-  it("detects category-stratified spikes and duplicate charges in TS fallback", () => {
-    const res = executeAnomalyDetectionTS({
+  it("detects category-stratified spikes and duplicate charges via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      detection_mode: string;
+      items: Array<{ id: string }>;
+    }>("/api/py/analytics/anomalies", {
       transactions: [
         { id: "r1", title: "Rent", category: "Rent & Housing", amount: 25000, date: "2026-09-01" },
         { id: "r2", title: "Rent", category: "Rent & Housing", amount: 25000, date: "2026-10-01" },
@@ -62,8 +62,14 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
     expect(ids).not.toContain("r1");
   });
 
-  it("computes EWMA burn, net burn, and forecast insight in executeCashRunwayTS", () => {
-    const res = executeCashRunwayTS({
+  it("computes EWMA burn, net burn, and forecast insight via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      average_monthly_burn: number;
+      ewma_monthly_burn: number;
+      net_monthly_burn: number;
+      committed_burn_ratio: number;
+      forecast_insight: string;
+    }>("/api/py/forecast/runway", {
       liquid_cash: 400000,
       monthly_expenses: [40000, 45000, 55000, 60000],
       monthly_income: [80000, 80000, 80000, 80000],
@@ -242,14 +248,26 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
   });
 
   describe("Engine Parity & Regression Fixes", () => {
-    it("models positive income volatility in executeCashRunwayTS Monte Carlo", () => {
+    it("models positive income volatility in Python AFCE Cash Runway Monte Carlo", async () => {
       const monthly_expenses = [45000, 48000, 46000, 47000];
-      const noIncomeRunway = executeCashRunwayTS({
+      const noIncomeRunway = await callPythonAfceAsgi<{
+        monte_carlo?: {
+          models_income_volatility: boolean;
+          p50_median_months: number;
+          probability_depleted_12m: number;
+        };
+      }>("/api/py/forecast/runway", {
         liquid_cash: 250000,
         monthly_expenses,
         monthly_income: [],
       });
-      const positiveIncomeRunway = executeCashRunwayTS({
+      const positiveIncomeRunway = await callPythonAfceAsgi<{
+        monte_carlo?: {
+          models_income_volatility: boolean;
+          p50_median_months: number;
+          probability_depleted_12m: number;
+        };
+      }>("/api/py/forecast/runway", {
         liquid_cash: 250000,
         monthly_expenses,
         monthly_income: [35000, 38000, 36000, 37000],

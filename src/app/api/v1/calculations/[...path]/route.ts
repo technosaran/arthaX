@@ -3,32 +3,22 @@ import { z } from "zod";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, apiValidationError, extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare, createServiceDelegationToken, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
+import { constantTimeCompare, createServiceDelegationToken, isProductionOrPreviewEnv } from "@/utils/crypto";
 import {
   callPythonCalculationService,
   checkPythonServiceReadiness,
   DEFAULT_PYTHON_HEALTH_TIMEOUT_MS,
-  DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
   getPythonProtectionBypassHeaders,
   getPythonServiceUrl,
   getVercelPythonFallbackUrl,
 } from "@/utils/pythonService";
+import { getAdminApiKey, getInternalServiceKey } from "@/lib/backend/pythonAfceClient";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { recordCalculationTelemetry } from "@/utils/telemetry";
 import { emitDurableCalculationTelemetry } from "@/lib/backend/durableTelemetry";
 import { syncCashflowShortageNotifications } from "@/lib/backend/ledgerJournal";
-import {
-  executeAnomalyDetectionTS,
-  executeCashRunwayTS,
-  executeHealthScoreFallbackTS,
-  executeCashflow306090TS,
-  executeScenarioSimulateTS,
-  executeNetWorthTS,
-  executeTaxRegimesTS,
-} from "@/lib/engine/embeddedEngine";
-import { executeFixedIncomeTS } from "@/lib/engine/fixedIncomeEngine";
 
 const ALLOWED_CALCULATION_GET_ROUTES = new Set([
   "health",
@@ -41,33 +31,6 @@ const DIRECT_PYTHON_ROUTES = new Set([
   "analytics/anomalies",
   "analytics/recurring-predict",
 ]);
-
-const PYTHON_ONLY_POST_ROUTES = new Set([
-  "expenses",
-  "income",
-  "budget",
-  "reconciliation",
-  "investments",
-  "portfolio",
-  "portfolio-risk",
-  "debt",
-  "goals",
-  "fno",
-  "tax",
-  "wealth-forecast",
-  "wealth-modules",
-  "analytics/recurring-predict",
-]);
-
-const EMBEDDED_FALLBACK_MODULES = [
-  "NetWorthEngine",
-  "TaxRegimeEngine",
-  "CashRunwayEngine",
-  "AnomalyDetectionEngine",
-  "HealthScoreEngine",
-  "ScenarioSimulationEngine",
-  "FixedIncomeEngine",
-];
 
 const ALLOWED_CALCULATION_POST_ROUTES = new Set([
   "expenses",
@@ -83,6 +46,7 @@ const ALLOWED_CALCULATION_POST_ROUTES = new Set([
   "debt",
   "goals",
   "fno",
+  "forex",
   "health-score",
   "forecast/cashflow",
   "wealth-forecast",
@@ -131,37 +95,6 @@ function resolvePythonCalculationPath(subPath: string, queryString = ""): string
   return `/api/py/calculations/${subPath}${queryString}`;
 }
 
-function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>): unknown | null {
-  switch (subPath) {
-    case "networth":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeNetWorthTS(body as any);
-    case "tax/regimes":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeTaxRegimesTS(body as any);
-    case "forecast/runway":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeCashRunwayTS(body as any);
-    case "analytics/anomalies":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeAnomalyDetectionTS(body as any);
-    case "health-score":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeHealthScoreFallbackTS(body as any);
-    case "forecast/cashflow":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeCashflow306090TS(body as any);
-    case "scenario-simulate":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeScenarioSimulateTS(body as any);
-    case "fixed-income":
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return executeFixedIncomeTS(body as any);
-    default:
-      return null;
-  }
-}
-
 function validateCalcSubPath(segments: string[] | undefined): string | null {
   if (!segments || segments.length === 0) return "";
   for (const seg of segments) {
@@ -170,18 +103,6 @@ function validateCalcSubPath(segments: string[] | undefined): string | null {
     }
   }
   return segments.join("/");
-}
-
-function getInternalServiceKey(): string {
-  const key = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-  if (key && isProductionOrPreviewEnv() && isPlaceholderSecret(key)) return "";
-  return key;
-}
-
-function getAdminApiKey(): string {
-  const key = (process.env.ADMIN_API_KEY || "").trim();
-  if (key && isProductionOrPreviewEnv() && isPlaceholderSecret(key)) return "";
-  return key;
 }
 
 function isDeveloperOrAdmin(req: NextRequest, userId: string): boolean {
@@ -386,7 +307,7 @@ export async function GET(
       );
     }
 
-    logger.warn("Calculation engine health degraded or unreachable, reporting fallback readiness", "CalculationEngineBridge", {
+    logger.warn("Calculation engine health degraded or unreachable", "CalculationEngineBridge", {
       subPath,
       userId,
       status: readiness.status,
@@ -398,14 +319,14 @@ export async function GET(
 
     return NextResponse.json(
       {
-        success: true,
+        success: false,
         status: readiness.status === "unconfigured" ? "unconfigured" : "degraded",
         configured: readiness.configured,
         reachable: readiness.reachable,
         healthy: false,
         ready: false,
         python_status: readiness.status,
-        fallback_active: true,
+        fallback_active: false,
         python_engine: {
           status: readiness.status,
           configured: readiness.configured,
@@ -417,13 +338,11 @@ export async function GET(
           consecutive_failures: readiness.consecutiveFailures,
           ...(!isProd && readiness.error ? { error: readiness.error } : {}),
         },
-        engine: "ArthaX Financial Calculation Engine (AFCE - TypeScript Embedded Fallback)",
-        version: "2.0.0",
-        precision_engine: "TypeScript Integer-Paise Precision",
-        active_modules: EMBEDDED_FALLBACK_MODULES,
-        python_only_routes: Array.from(PYTHON_ONLY_POST_ROUTES),
-        _engine: "ts_embedded_fallback",
-        engine_provenance: "ts_embedded_fallback",
+        engine: "ArthaX Financial Calculation Engine (AFCE - Python Service Unavailable)",
+        version: "2.2.0",
+        authoritative_engine: "python_fastapi_afce",
+        _engine: "unavailable",
+        engine_provenance: "unavailable",
       },
       { headers: { "X-Request-Id": requestId } }
     );
@@ -558,14 +477,13 @@ export async function POST(
   const internalKey = getInternalServiceKey();
   const delegationToken = createServiceDelegationToken(userId);
 
-  const isFallbackCapable = !PYTHON_ONLY_POST_ROUTES.has(subPath);
   const calcStart = Date.now();
   let pyResult = await callPythonCalculationService({
     baseUrl,
     path: targetPath,
     method: "POST",
     body,
-    timeoutMs: isFallbackCapable ? DEFAULT_PYTHON_REQUEST_TIMEOUT_MS : 5000,
+    timeoutMs: 5000,
     maxRetries: 1,
     headers: {
       "X-Request-Id": requestId,
@@ -585,7 +503,7 @@ export async function POST(
       path: targetPath,
       method: "POST",
       body,
-      timeoutMs: isFallbackCapable ? DEFAULT_PYTHON_REQUEST_TIMEOUT_MS : 5000,
+      timeoutMs: 5000,
       maxRetries: 0,
       headers: {
         ...getPythonProtectionBypassHeaders(),
@@ -647,76 +565,15 @@ export async function POST(
     );
   }
 
-  // Python-only routes have no embedded TypeScript equivalent; fail cleanly with 503.
-  if (PYTHON_ONLY_POST_ROUTES.has(subPath)) {
-    recordCalculationTelemetry({
-      outcome: "failed_503",
-      durationMs: pyResult.latencyMs || Date.now() - calcStart,
-    });
-    emitDurableCalculationTelemetry("failed_503");
-    logger.warn("Python-only calculation route unavailable (no TS fallback)", "CalculationEngineBridge", {
-      subPath,
-      pythonOnly: true,
-      status: pyResult.status,
-      attempts: pyResult.attempts,
-      latencyMs: pyResult.latencyMs,
-      userId,
-      error: pyResult.error,
-    });
-    return apiError(
-      "Calculation engine is temporarily unavailable. Please try again shortly.",
-      "SERVICE_UNAVAILABLE",
-      503,
-      undefined,
-      req
-    );
-  }
-
-  try {
-    const fallbackResult = executeEmbeddedFallback(subPath, body);
-    if (fallbackResult !== null) {
-      recordCalculationTelemetry({
-        outcome: "ts_fallback",
-        durationMs: Date.now() - calcStart,
-      });
-      emitDurableCalculationTelemetry("ts_fallback");
-      logger.warn("Python engine unavailable or degraded, serving embedded TS fallback", "CalculationEngineBridge", {
-        subPath,
-        status: pyResult.status,
-        attempts: pyResult.attempts,
-        latencyMs: pyResult.latencyMs,
-        userId,
-        error: pyResult.error,
-      });
-      const formattedFallback = formatEngineResponse({
-        success: true,
-        result: fallbackResult,
-        ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
-        _engine: "ts_embedded_fallback",
-        engine_provenance: "ts_embedded_fallback",
-      });
-      if (subPath === "forecast/cashflow") {
-        const f = formattedFallback as Record<string, unknown>;
-        await syncCashflowShortageNotifications({
-          userId,
-          horizons: Array.isArray(f.horizons) ? (f.horizons as Array<{ horizon_days?: number; projected_cash_balance?: number; status?: string }>) : [],
-          shortfallWarnings: Array.isArray(f.shortfall_warnings) ? (f.shortfall_warnings as string[]) : [],
-          currency: typeof f.currency === "string" ? f.currency : "INR",
-        }).catch(() => {});
-      }
-      return NextResponse.json(
-        formattedFallback,
-        { headers: { "X-Request-Id": requestId } }
-      );
-    }
-  } catch (fallbackErr: unknown) {
-    logger.warn("Embedded TS fallback execution failed", "CalculationEngineBridge", {
-      subPath,
-      userId,
-      error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
-    });
-    return apiValidationError(undefined, "Invalid calculation payload.", req);
-  }
+  // Python AFCE is the sole canonical financial calculation authority; fail closed with 503 when unavailable.
+  logger.warn("Authoritative Python calculation route unavailable (fail-closed 503)", "CalculationEngineBridge", {
+    subPath,
+    status: pyResult.status,
+    attempts: pyResult.attempts,
+    latencyMs: pyResult.latencyMs,
+    userId,
+    error: pyResult.error,
+  });
 
   recordCalculationTelemetry({
     outcome: "failed_503",

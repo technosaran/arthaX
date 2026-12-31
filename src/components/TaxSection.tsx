@@ -37,7 +37,6 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import EntityLogo from "@/components/EntityLogo";
-import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 import { formatINRWhole } from "@/utils/money";
 import { formatDisplayDateTime } from "@/utils/monthUtils";
 import {
@@ -469,25 +468,11 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
     return () => clearTimeout(timer);
   }, [grossIncome, deduction80c, deduction80d, hraExemption, homeLoan24b, nps1b, nps2]);
 
-  const localRegimePreview = useMemo<TaxRegimeComparisonData>(
-    () =>
-      executeTaxRegimesTS({
-        gross_income: grossIncome,
-        assessment_year: assessmentYear,
-        custom_rules: activeOverride || undefined,
-        deductions_80c: deduction80c,
-        deductions_80d: deduction80d,
-        nps_80ccd_1b: nps1b,
-        nps_80ccd_2: nps2,
-        home_loan_interest_24b: homeLoan24b,
-        hra_exemption: hraExemption,
-      }),
-    [activeOverride, assessmentYear, deduction80c, deduction80d, grossIncome, homeLoan24b, hraExemption, nps1b, nps2]
-  );
-
   const {
-    data: remoteRegimeResult,
+    data: regimeResult,
     isFetching: isComparingRegimes,
+    isError: isRegimeError,
+    error: regimeErrorObj,
     refetch: runRegimeComparison,
   } = useQuery<TaxRegimeComparisonData>({
     queryKey: [
@@ -502,6 +487,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       debouncedRegimeInputs.nps2,
       activeOverride,
     ],
+    retry: 1,
     queryFn: async () => {
       const res = await fetch("/api/v1/calculations/tax/regimes", {
         method: "POST",
@@ -518,9 +504,23 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           hra_exemption: debouncedRegimeInputs.hraExemption,
         }),
       });
-      if (!res.ok) return localRegimePreview;
-      const json = await res.json();
-      return (json?.result ?? json?.data?.result ?? json?.data ?? localRegimePreview) as TaxRegimeComparisonData;
+      const json = await readJsonSafe<Record<string, unknown>>(res);
+      if (!res.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            json,
+            "Tax calculation engine (Python AFCE) is temporarily unavailable. Your entered values have been preserved."
+          )
+        );
+      }
+      const payload = (json?.result ??
+        (json?.data as Record<string, unknown> | undefined)?.result ??
+        json?.data ??
+        json) as TaxRegimeComparisonData | null;
+      if (!payload || !payload.newRegime || !payload.oldRegime) {
+        throw new Error("Invalid response received from Python AFCE tax calculation service.");
+      }
+      return payload;
     },
     enabled: activeSubTab === "overview",
     staleTime: 30 * 1000,
@@ -534,7 +534,6 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
     debouncedRegimeInputs.homeLoan24b !== homeLoan24b ||
     debouncedRegimeInputs.nps1b !== nps1b ||
     debouncedRegimeInputs.nps2 !== nps2;
-  const regimeResult = isDebouncingRegime ? localRegimePreview : (remoteRegimeResult ?? localRegimePreview);
 
   const handleSubTabChange = (tab: "harvesting" | "overview" | "rules") => {
     setManualTabState({ forInitialTab: initialTab, forNavSeq: navigationSeq, tab });
@@ -1503,6 +1502,29 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               ))}
             </div>
 
+            {isRegimeError ? (
+              <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-amber-200">
+                  <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-amber-300">Authoritative Tax Engine Unavailable</p>
+                    <p className="text-[11px] text-amber-200/80 mt-0.5">
+                      {regimeErrorObj instanceof Error
+                        ? regimeErrorObj.message
+                        : "Python AFCE tax calculation service is temporarily unavailable. Your entered figures are preserved."}
+                    </p>
+                  </div>
+                </div>
+                <Button variant="secondary" size="sm" onClick={() => void runRegimeComparison()}>
+                  Retry Calculation
+                </Button>
+              </div>
+            ) : !regimeResult || isDebouncingRegime ? (
+              <div className="p-4 rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-xs text-[var(--app-muted)] flex items-center justify-between">
+                <span>Computing authoritative Python AFCE tax regime comparison for {activePreset.label}...</span>
+                <span className="font-mono text-[11px]">Python AFCE</span>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-xs">
               {[
                 {
@@ -1563,6 +1585,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 </p>
               </div>
             </div>
+            )}
           </Card>
 
           {taxData?.dividendAndInterestSummary && (

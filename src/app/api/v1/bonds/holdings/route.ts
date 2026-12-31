@@ -4,7 +4,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
-import { calculateAccruedInterestTS, solveBondYtmTS } from "@/lib/engine/fixedIncomeEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { logger } from "@/utils/logger";
 import {
@@ -139,29 +139,17 @@ export const GET = createApiRoute({
       platform: string;
     }> = [];
 
-    for (const bond of holdings) {
+    const bondCalcs = holdings.map((bond) => {
       const qty = Number(bond.quantity) || 0;
       const faceVal = Number(bond.face_value) || 1000;
       const buyPrice = Number(bond.avg_buy_price) || faceVal;
       const curPrice = Number(bond.current_price) > 0 ? Number(bond.current_price) : buyPrice;
       const couponRate = Number(bond.coupon_rate) || 0;
-      const ytm = Number(bond.ytm) || couponRate;
-
-      const bondFaceTotal = mulMoney(qty, faceVal);
-      const bondInvested = Number(bond.invested_amount) > 0 ? Number(bond.invested_amount) : mulMoney(qty, buyPrice);
-      const bondCurrent = mulMoney(qty, curPrice);
-      const bondAnnualCoupon = divMoney(mulMoney(bondFaceTotal, couponRate), 100);
-
       const freqNum =
         bond.coupon_frequency === "MONTHLY" ? 12
         : bond.coupon_frequency === "QUARTERLY" ? 4
         : bond.coupon_frequency === "SEMI_ANNUAL" ? 2
         : 1;
-      const matDt = bond.maturity_date ? new Date(`${String(bond.maturity_date).slice(0, 10)}T00:00:00Z`) : null;
-      const yrsToMat = matDt && matDt > todayUtc ? Math.max(0.01, (matDt.getTime() - todayUtc.getTime()) / (365 * 86_400_000)) : 0;
-
-      let accruedInterest = 0;
-      let daysAccrued = 0;
       const rawLastCpn = (bond as Record<string, unknown>).last_coupon_date as string | null | undefined;
       let inferredLastCpn: Date | null = rawLastCpn ? new Date(`${String(rawLastCpn).slice(0, 10)}T00:00:00Z`) : null;
       if (!inferredLastCpn && bond.next_coupon_date && bond.coupon_frequency !== "CUMULATIVE_AT_MATURITY") {
@@ -173,24 +161,95 @@ export const GET = createApiRoute({
           if (prevDt < todayUtc) inferredLastCpn = prevDt;
         }
       }
-      if (inferredLastCpn && couponRate > 0 && qty > 0) {
-        const accRes = calculateAccruedInterestTS(faceVal, couponRate, inferredLastCpn, todayUtc, freqNum, "ACTUAL_ACTUAL");
-        accruedInterest = mulMoney(accRes.accrued_interest, qty);
-        daysAccrued = accRes.days_accrued;
+      return {
+        bond,
+        qty,
+        faceVal,
+        buyPrice,
+        curPrice,
+        couponRate,
+        freqNum,
+        lastCouponIso: inferredLastCpn ? inferredLastCpn.toISOString().slice(0, 10) : null,
+      };
+    });
+
+    const activeCalcEntries = bondCalcs.filter((c) => c.qty > 0);
+    const pyFiByIdx = new Map<number, {
+      accrued_interest_total?: number;
+      days_accrued?: number;
+      ytm_pct?: number | null;
+      macaulay_duration_years?: number | null;
+      modified_duration_years?: number | null;
+    }>();
+
+    if (activeCalcEntries.length > 0) {
+      const fiCall = await invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/fixed-income",
+        userId: userId!,
+        method: "POST",
+        body: {
+          currency: "INR",
+          as_of_date: todayIso,
+          instruments: activeCalcEntries.map((c, idx) => ({
+            name: String(c.bond.name || c.bond.isin || `Bond-${idx}`),
+            instrument_type: "BOND",
+            quantity: c.qty,
+            face_value: c.faceVal,
+            current_price: c.curPrice,
+            coupon_rate: c.couponRate,
+            coupon_frequency: c.freqNum,
+            maturity_date: c.bond.maturity_date ? String(c.bond.maturity_date).slice(0, 10) : null,
+            last_coupon_date: c.lastCouponIso,
+          })),
+        },
+        timeoutMs: 4500,
+      });
+
+      if (!fiCall.ok || !fiCall.data) {
+        return apiError(
+          "Fixed-income calculation engine (Python AFCE) is temporarily unavailable.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
       }
-      const ytmRes =
-        yrsToMat > 0 && curPrice > 0 && faceVal > 0
-          ? solveBondYtmTS(curPrice, faceVal, couponRate, yrsToMat, freqNum)
-          : { ytm_pct: null, macaulay_duration_years: null, modified_duration_years: null, status: "UNKNOWN" };
+      const fiData = unwrapPythonAfceData<{
+        instruments?: Array<{
+          accrued_interest_total?: number;
+          days_accrued?: number;
+          ytm_pct?: number | null;
+          macaulay_duration_years?: number | null;
+          modified_duration_years?: number | null;
+        }>;
+      }>(fiCall.data);
+      const list = Array.isArray(fiData.instruments) ? fiData.instruments : [];
+      activeCalcEntries.forEach((entry, idx) => {
+        if (list[idx]) pyFiByIdx.set(bondCalcs.indexOf(entry), list[idx]);
+      });
+    }
+
+    for (let i = 0; i < bondCalcs.length; i++) {
+      const { bond, qty, faceVal, buyPrice, curPrice, couponRate } = bondCalcs[i];
+      const ytm = Number(bond.ytm) || couponRate;
+
+      const bondFaceTotal = mulMoney(qty, faceVal);
+      const bondInvested = Number(bond.invested_amount) > 0 ? Number(bond.invested_amount) : mulMoney(qty, buyPrice);
+      const bondCurrent = mulMoney(qty, curPrice);
+      const bondAnnualCoupon = divMoney(mulMoney(bondFaceTotal, couponRate), 100);
+
+      const pyMetrics = pyFiByIdx.get(i);
+      const accruedInterest = Number(pyMetrics?.accrued_interest_total ?? 0);
+      const daysAccrued = Number(pyMetrics?.days_accrued ?? 0);
 
       totalAccruedInterest = addMoney(totalAccruedInterest, accruedInterest);
       enrichedHoldings.push({
         ...bond,
         accrued_interest: accruedInterest,
         days_accrued: daysAccrued,
-        ytm_computed: ytmRes.ytm_pct,
-        macaulay_duration_years: ytmRes.macaulay_duration_years,
-        modified_duration_years: ytmRes.modified_duration_years,
+        ytm_computed: pyMetrics?.ytm_pct ?? null,
+        macaulay_duration_years: pyMetrics?.macaulay_duration_years ?? null,
+        modified_duration_years: pyMetrics?.modified_duration_years ?? null,
       });
 
       totalInvested = addMoney(totalInvested, bondInvested);

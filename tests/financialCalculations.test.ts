@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
 import { subMoney } from "@/utils/money";
+import { callPythonAfceAsgiSync } from "./helpers/pythonAfceTestBridge";
 
 interface AccountItem {
   id: string;
@@ -10,13 +10,17 @@ interface AccountItem {
   classification?: "asset" | "liability";
 }
 
-// Net Worth computation backed by real production embeddedEngine
+// Net Worth computation backed by canonical Python AFCE NetWorthEngine
 function computeNetWorth(accounts: AccountItem[]): {
   totalAssets: number;
   totalLiabilities: number;
   netWorth: number;
 } {
-  const res = executeNetWorthTS({
+  const res = callPythonAfceAsgiSync<{
+    total_assets: string;
+    total_liabilities: string;
+    net_worth: string;
+  }>("/api/py/calculations/networth", {
     accounts: accounts.map((a) => ({
       id: a.id,
       name: a.name,

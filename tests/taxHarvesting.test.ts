@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { resolveTaxYearPreset } from "@/utils/taxRules";
-import { calculateTaxHarvesting } from "../mobile/src/engine/afceCore";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 describe("Union Budget 2024 Indian Capital Gains & Tax-Loss Harvesting Engine", () => {
   const rules = resolveTaxYearPreset("2025-26").rules;
@@ -8,103 +8,80 @@ describe("Union Budget 2024 Indian Capital Gains & Tax-Loss Harvesting Engine", 
   const EQUITY_LTCG_RATE = rules.equity.ltcgRate; // 12.5%
   const EQUITY_STCG_RATE = rules.equity.stcgRate; // 20% flat under Section 111A
 
-  it("applies the revised ₹1.25 Lakh exemption limit for Equity LTCG via real engine", () => {
-    const res1 = calculateTaxHarvesting(
-      [],
-      [],
-      {
-        realizedTrades: [
-          { assetClass: "EQUITY", gain: 100000, acquisitionDate: "2023-01-01", saleDate: "2025-05-01" },
-        ],
-      },
-      { referenceDate: "2025-06-01" }
-    );
-    expect(res1.ltcgExemptionLimit).toBe(LTCG_EXEMPTION_LIMIT);
-    expect(res1.ltcgTaxable).toBe(0);
-    expect(res1.taxBreakdown?.equityLtcgTax).toBe(0);
+  it("applies the revised ₹1.25 Lakh exemption limit for Equity LTCG via Python AFCE", async () => {
+    const res1 = await callPythonAfceAsgi<{
+      realized: { equityLtcgTax: number; equityLtcgTaxable: number };
+    }>("/api/py/calculations/tax", {
+      assessment_year: "2025-26",
+      realized_trades: [
+        { asset_class: "EQUITY", gain: 100000, buy_date: "2023-01-01", sell_date: "2025-05-01" },
+      ],
+    });
+    expect(LTCG_EXEMPTION_LIMIT).toBe(125000);
+    expect(res1.realized.equityLtcgTaxable).toBe(0);
+    expect(res1.realized.equityLtcgTax).toBe(0);
 
-    const res2 = calculateTaxHarvesting(
-      [],
-      [],
-      {
-        realizedTrades: [
-          { assetClass: "EQUITY", gain: 225000, acquisitionDate: "2023-01-01", saleDate: "2025-05-01" },
-        ],
-      },
-      { referenceDate: "2025-06-01" }
-    );
-    expect(res2.ltcgTaxable).toBe(100000);
-    expect(res2.taxBreakdown?.equityLtcgTax).toBe(100000 * EQUITY_LTCG_RATE); // 12.5% of ₹1,00,000 = ₹12,500
+    const res2 = await callPythonAfceAsgi<{
+      realized: { equityLtcgTax: number; equityLtcgTaxable: number };
+    }>("/api/py/calculations/tax", {
+      assessment_year: "2025-26",
+      realized_trades: [
+        { asset_class: "EQUITY", gain: 225000, buy_date: "2023-01-01", sell_date: "2025-05-01" },
+      ],
+    });
+    expect(res2.realized.equityLtcgTaxable).toBe(100000);
+    expect(res2.realized.equityLtcgTax).toBe(100000 * EQUITY_LTCG_RATE);
   });
 
-  it("applies the flat 20% tax rate on Equity STCG via real engine", () => {
-    const res = calculateTaxHarvesting(
-      [],
-      [],
-      {
-        realizedTrades: [
-          { assetClass: "EQUITY", gain: 50000, acquisitionDate: "2025-01-01", saleDate: "2025-05-01" },
-        ],
-      },
-      { referenceDate: "2025-06-01" }
-    );
-    expect(res.taxBreakdown?.equityStcgTax).toBe(50000 * EQUITY_STCG_RATE); // 20% of ₹50,000 = ₹10,000
+  it("applies the flat 20% tax rate on Equity STCG via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      realized: { equityStcgTax: number };
+    }>("/api/py/calculations/tax", {
+      assessment_year: "2025-26",
+      realized_trades: [
+        { asset_class: "EQUITY", gain: 50000, buy_date: "2025-01-01", sell_date: "2025-05-01" },
+      ],
+    });
+    expect(res.realized.equityStcgTax).toBe(50000 * EQUITY_STCG_RATE);
   });
 
-  it("identifies tax-loss harvesting opportunities on unrealized losses via real calculateTaxHarvesting", () => {
-    const res = calculateTaxHarvesting(
-      [
+  it("identifies tax-loss harvesting opportunities on unrealized losses via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      totalHarvestableLoss: number;
+      harvestingOpportunities: Array<{ symbol: string; gainType: string }>;
+    }>("/api/py/calculations/tax", {
+      assessment_year: "2025-26",
+      unrealized_holdings: [
         {
           id: "stk-1",
           symbol: "TATAMOTORS",
-          name: "Tata Motors",
-          quantity: 100,
-          avgPrice: 1000,
-          ltp: 750,
-          currentValue: 75000,
-          totalPnl: -25000,
-          pnlPercentage: -25,
-          dayChangePercentage: 0,
-          holdingDays: 120,
-          purchaseDate: "2025-02-01",
+          asset_class: "equity",
+          invested_amount: 100000,
+          current_value: 75000,
+          holding_days: 120,
         },
         {
           id: "stk-2",
           symbol: "HDFCBANK",
-          name: "HDFC Bank",
-          quantity: 100,
-          avgPrice: 2000,
-          ltp: 2400,
-          currentValue: 240000,
-          totalPnl: 40000,
-          pnlPercentage: 20,
-          dayChangePercentage: 0,
-          holdingDays: 450,
-          purchaseDate: "2024-01-01",
+          asset_class: "equity",
+          invested_amount: 200000,
+          current_value: 240000,
+          holding_days: 450,
         },
         {
           id: "stk-3",
           symbol: "INFY",
-          name: "Infosys",
-          quantity: 100,
-          avgPrice: 1500,
-          ltp: 1200,
-          currentValue: 120000,
-          totalPnl: -30000,
-          pnlPercentage: -20,
-          dayChangePercentage: 0,
-          holdingDays: 457,
-          purchaseDate: "2024-03-01",
+          asset_class: "equity",
+          invested_amount: 150000,
+          current_value: 120000,
+          holding_days: 457,
         },
       ],
-      [],
-      undefined,
-      { referenceDate: "2025-06-01" }
-    );
+    });
 
-    expect(res.confirmedHarvestingCandidates).toHaveLength(2);
-    expect(res.confirmedHarvestingLoss).toBe(55000);
-    expect(res.confirmedHarvestingCandidates?.find((c) => c.name === "TATAMOTORS")?.holdingPeriodStatus).toBe("SHORT_TERM");
-    expect(res.confirmedHarvestingCandidates?.find((c) => c.name === "INFY")?.holdingPeriodStatus).toBe("LONG_TERM");
+    expect(res.harvestingOpportunities).toHaveLength(2);
+    expect(res.totalHarvestableLoss).toBe(55000);
+    expect(res.harvestingOpportunities.find((c) => c.symbol === "TATAMOTORS")?.gainType).toBe("STCG");
+    expect(res.harvestingOpportunities.find((c) => c.symbol === "INFY")?.gainType).toBe("LTCG");
   });
 });

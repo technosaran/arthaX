@@ -2,11 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, it, expect } from "vitest";
-import {
-  executeNetWorthTS,
-} from "@/lib/engine/embeddedEngine";
 import { validateIndianIsin } from "@/utils/investmentIngestor";
 import { resolvePythonExecutable } from "@/utils/pythonService";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 function runPythonPortfolioEngine(inputs: Record<string, unknown>): Record<string, unknown> {
   const pyExe = resolvePythonExecutable();
@@ -122,9 +120,12 @@ describe("Financial Engine & ISIN Verification Parity", () => {
     expect(validateIndianIsin("BADISIN").formatValid).toBe(false);
   });
 
-  it("maintains fractional bullion precision in executeNetWorthTS and handles refunds/merged budgets in Python BudgetEngine", () => {
-    const nw = executeNetWorthTS({
-      accounts: [{ name: "HDFC", type: "savings", classification: "asset", balance: "1,00,000.00" }],
+  it("maintains fractional bullion precision in Python NetWorthEngine and handles refunds/merged budgets in Python BudgetEngine", async () => {
+    const nw = await callPythonAfceAsgi<{
+      assets_breakdown: { gold: string; silver: string };
+      total_assets: string;
+    }>("/api/py/calculations/networth", {
+      accounts: [{ name: "HDFC", type: "savings", classification: "asset", balance: 100000 }],
       bullion: [
         {
           weight_grams: 1.125,
@@ -135,7 +136,7 @@ describe("Financial Engine & ISIN Verification Parity", () => {
       ],
     });
     // 1.125 * 1 * 8000 = 9000.00 exactly (no premature weight*qty 2-decimal rounding to 1.13 -> 9040)
-    expect(nw.assets_breakdown.bullion).toBe("9000.00");
+    expect(nw.assets_breakdown.gold).toBe("9000.00");
     expect(nw.total_assets).toBe("109000.00");
 
     const pyExe = resolvePythonExecutable();

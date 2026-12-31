@@ -12,7 +12,7 @@ import {
   formatLastUpdatedStamp,
 } from "@/utils/monthUtils";
 import { getAccountAllocationLabel } from "@/utils/accountGuards";
-import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 import {
   formatPlainLanguageBannerReason,
   getBannerSnoozeKey,
@@ -229,7 +229,7 @@ describe("Portfolio Data Audit Remediation (H2, H10, M5, M9, Low)", () => {
   });
 
   describe("M5 & M9: Liability Credit Balance, Money Precision & Unified Dates", () => {
-    it("treats negative liability balances (credit card overpayments) as credit surplus instead of debt", () => {
+    it("treats negative liability balances (credit card overpayments) as credit surplus instead of debt", async () => {
       const accounts = [
         { name: "HDFC Savings", type: "Savings Account", classification: "asset", balance: 10000 },
         { name: "ICICI Credit Card", type: "Credit Card", classification: "liability", balance: -500 },
@@ -241,7 +241,11 @@ describe("Portfolio Data Audit Remediation (H2, H10, M5, M9, Low)", () => {
       expect(summary.totalLiabilities).toBe(2000);
       expect(summary.netAccountBalance).toBe(8500);
 
-      const engineRes = executeNetWorthTS({ accounts });
+      const engineRes = await callPythonAfceAsgi<{
+        total_liquid_accounts: string;
+        total_liabilities: string;
+        net_worth: string;
+      }>("/api/py/calculations/networth", { accounts });
       expect(Number(engineRes.total_liquid_accounts)).toBe(10500);
       expect(Number(engineRes.total_liabilities)).toBe(2000);
       expect(Number(engineRes.net_worth)).toBe(8500);

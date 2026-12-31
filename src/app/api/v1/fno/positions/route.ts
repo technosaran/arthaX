@@ -1,14 +1,17 @@
 import crypto from "crypto";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
+import type {
+  FnoExecutionRecordInput,
+  FnoPortfolioPositionInput,
+  OptionChainQuote,
+} from "@/utils/fno/types";
 import {
-  calculateNextExitExecutionMetrics,
-  evaluateFnoPortfolio,
-  resolveContractOrEstimatedFnoCharges,
-  type FnoExecutionRecordInput,
-  type FnoPortfolioPositionInput,
-  type OptionChainQuote,
-} from "@/utils/fnoCalculations";
+  mapPythonChargesToCamel,
+  mapPythonFnoPortfolioToCamel,
+  mapPythonNextExitToCamel,
+} from "@/lib/backend/fnoMapper";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import { addMoney, roundMoney } from "@/utils/money";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
@@ -175,13 +178,33 @@ export const GET = createApiRoute({
     const optionChain = parseOptionChainParam(url.searchParams.get("option_chain"));
     const costMethod = url.searchParams.get("cost_method") === "WEIGHTED_AVERAGE" ? "WEIGHTED_AVERAGE" : "FIFO";
 
-    const valuation = evaluateFnoPortfolio({
-      positions,
-      executions,
-      trades,
-      optionChain,
-      costMethod,
+    const fnoCall = await invokePythonAfce<Record<string, unknown>>({
+      path: "/api/py/calculations/fno",
+      userId: userId!,
+      method: "POST",
+      body: {
+        positions,
+        executions,
+        trades,
+        ...(optionChain ? { option_chain: optionChain } : {}),
+        cost_method: costMethod,
+        include_icai_audit: false,
+      },
+      timeoutMs: 4500,
     });
+
+    if (!fnoCall.ok || !fnoCall.data) {
+      return apiError(
+        "F&O calculation engine (Python AFCE) is temporarily unavailable.",
+        "SERVICE_UNAVAILABLE",
+        503,
+        undefined,
+        req
+      );
+    }
+
+    const unwrappedFno = unwrapPythonAfceData<{ portfolio_valuation?: Record<string, unknown> }>(fnoCall.data);
+    const valuation = mapPythonFnoPortfolioToCamel(unwrappedFno.portfolio_valuation || {});
 
     return apiSuccess(
       {
@@ -236,15 +259,45 @@ export const POST = createApiRoute({
       return apiError("Option contracts (CE/PE) require a valid strike price", "BAD_REQUEST", 400, undefined, req);
     }
 
-    // 1. Prioritize broker contract-note charges when provided; otherwise compute date-effective statutory fallback
-    const entryCharges = resolveContractOrEstimatedFnoCharges({
-      instrumentType: data.instrument_type,
-      side: data.side,
-      quantity: totalQuantity,
-      price: data.avg_price,
-      tradeDate: data.trade_date,
-      contractCharges: data,
+    // 1. Resolve broker contract-note or date-effective statutory charges via Python AFCE
+    const chargesCall = await invokePythonAfce<Record<string, unknown>>({
+      path: "/api/py/calculations/fno",
+      userId: userId!,
+      method: "POST",
+      body: {
+        charges: {
+          instrument_type: data.instrument_type,
+          side: data.side,
+          quantity: totalQuantity,
+          price: data.avg_price,
+          trade_date: data.trade_date,
+          brokerage: data.brokerage,
+          stt: data.stt,
+          exchange_charges: data.exchange_charges,
+          sebi_charges: data.sebi_charges,
+          stamp_duty: data.stamp_duty,
+          gst: data.gst,
+          total_charges: data.total_charges,
+          charges: data.charges,
+        },
+      },
+      timeoutMs: 4000,
     });
+
+    if (!chargesCall.ok || !chargesCall.data) {
+      return apiError(
+        "F&O calculation engine (Python AFCE) is temporarily unavailable.",
+        "SERVICE_UNAVAILABLE",
+        503,
+        undefined,
+        req
+      );
+    }
+
+    const entryCharges = mapPythonChargesToCamel(
+      unwrapPythonAfceData<{ zerodha_charges?: Record<string, unknown> }>(chargesCall.data)
+        .zerodha_charges || {}
+    );
 
     const suppliedMargin = data.broker_margin ?? data.user_margin ?? null;
     const isLongOption = data.instrument_type !== "FUT" && data.side === "BUY";
@@ -494,26 +547,48 @@ export const PUT = createApiRoute({
         execution_id?.trim() || `exit_${id}_${crypto.randomUUID()}`;
 
       const execTimestamp = executed_at || new Date().toISOString();
-      const exitCalc = calculateNextExitExecutionMetrics({
-        position: {
-          id: pos.id,
-          instrument_type: pos.instrument_type,
-          side: pos.side,
-          quantity: openQty,
-          original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
-          closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
-          avg_price: Number(pos.avg_price),
-          entry_date: pos.entry_date ?? null,
-          created_at: pos.created_at ?? null,
+      const nextExitCall = await invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/fno",
+        userId: userId!,
+        method: "POST",
+        body: {
+          next_exit: {
+            position: {
+              id: pos.id,
+              instrument_type: pos.instrument_type,
+              side: pos.side,
+              quantity: openQty,
+              original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
+              closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
+              avg_price: Number(pos.avg_price),
+              entry_date: pos.entry_date ?? null,
+              created_at: pos.created_at ?? null,
+            },
+            existing_executions: existingExecs,
+            exit_quantity: exitQty,
+            exit_price,
+            execution_id: effectiveExecId,
+            cost_method,
+            executed_at: parsedSquareOff.data.trade_date || execTimestamp,
+            contract_charges: parsedSquareOff.data,
+          },
         },
-        existingExecutions: existingExecs,
-        exitQuantity: exitQty,
-        exitPrice: exit_price,
-        executionId: effectiveExecId,
-        costMethod: cost_method,
-        executedAt: parsedSquareOff.data.trade_date || execTimestamp,
-        contractCharges: parsedSquareOff.data,
+        timeoutMs: 4000,
       });
+
+      if (!nextExitCall.ok || !nextExitCall.data) {
+        return apiError(
+          "F&O calculation engine (Python AFCE) is temporarily unavailable.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
+
+      const exitCalc = mapPythonNextExitToCamel(
+        unwrapPythonAfceData<{ next_exit?: Record<string, unknown> }>(nextExitCall.data).next_exit || {}
+      );
 
       if (exitCalc.isDuplicateExecutionId) {
         return apiSuccess(
@@ -825,14 +900,44 @@ export const PUT = createApiRoute({
       let grossPnl = 0;
       let netPnl = 0;
       let allocatedEntryCharges = 0;
-      let charges = resolveContractOrEstimatedFnoCharges({
-        instrumentType: pos.instrument_type,
-        side: execSide,
-        quantity: execQty,
-        price,
-        tradeDate: parsedExec.data.trade_date || execTimestamp,
-        contractCharges: parsedExec.data,
+      const execChargesCall = await invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/fno",
+        userId: userId!,
+        method: "POST",
+        body: {
+          charges: {
+            instrument_type: pos.instrument_type,
+            side: execSide,
+            quantity: execQty,
+            price,
+            trade_date: parsedExec.data.trade_date || execTimestamp,
+            brokerage: parsedExec.data.brokerage,
+            stt: parsedExec.data.stt,
+            exchange_charges: parsedExec.data.exchange_charges,
+            sebi_charges: parsedExec.data.sebi_charges,
+            stamp_duty: parsedExec.data.stamp_duty,
+            gst: parsedExec.data.gst,
+            total_charges: parsedExec.data.total_charges,
+            charges: parsedExec.data.charges,
+          },
+        },
+        timeoutMs: 4000,
       });
+
+      if (!execChargesCall.ok || !execChargesCall.data) {
+        return apiError(
+          "F&O calculation engine (Python AFCE) is temporarily unavailable.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
+
+      let charges = mapPythonChargesToCamel(
+        unwrapPythonAfceData<{ zerodha_charges?: Record<string, unknown> }>(execChargesCall.data)
+          .zerodha_charges || {}
+      );
       let newAvgPrice: number | null = null;
 
       if (isExit) {
@@ -843,26 +948,48 @@ export const PUT = createApiRoute({
           .eq("position_id", position_id)
           .order("executed_at", { ascending: true });
 
-        const exitCalc = calculateNextExitExecutionMetrics({
-          position: {
-            id: pos.id,
-            instrument_type: pos.instrument_type,
-            side: pos.side,
-            quantity: Number(pos.quantity),
-            original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
-            closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
-            avg_price: Number(pos.avg_price),
-            entry_date: pos.entry_date ?? null,
-            created_at: pos.created_at ?? null,
+        const execExitCall = await invokePythonAfce<Record<string, unknown>>({
+          path: "/api/py/calculations/fno",
+          userId: userId!,
+          method: "POST",
+          body: {
+            next_exit: {
+              position: {
+                id: pos.id,
+                instrument_type: pos.instrument_type,
+                side: pos.side,
+                quantity: Number(pos.quantity),
+                original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
+                closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
+                avg_price: Number(pos.avg_price),
+                entry_date: pos.entry_date ?? null,
+                created_at: pos.created_at ?? null,
+              },
+              existing_executions: Array.isArray(priorExecData) ? priorExecData : [],
+              exit_quantity: execQty,
+              exit_price: price,
+              execution_id,
+              cost_method,
+              executed_at: parsedExec.data.trade_date || execTimestamp,
+              contract_charges: parsedExec.data,
+            },
           },
-          existingExecutions: Array.isArray(priorExecData) ? (priorExecData as FnoExecutionRecordInput[]) : [],
-          exitQuantity: execQty,
-          exitPrice: price,
-          executionId: execution_id,
-          costMethod: cost_method,
-          executedAt: parsedExec.data.trade_date || execTimestamp,
-          contractCharges: parsedExec.data,
+          timeoutMs: 4000,
         });
+
+        if (!execExitCall.ok || !execExitCall.data) {
+          return apiError(
+            "F&O calculation engine (Python AFCE) is temporarily unavailable.",
+            "SERVICE_UNAVAILABLE",
+            503,
+            undefined,
+            req
+          );
+        }
+
+        const exitCalc = mapPythonNextExitToCamel(
+          unwrapPythonAfceData<{ next_exit?: Record<string, unknown> }>(execExitCall.data).next_exit || {}
+        );
 
         if (exitCalc.isDuplicateExecutionId) {
           return apiSuccess(

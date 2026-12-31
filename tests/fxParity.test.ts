@@ -3,10 +3,64 @@ import { NextRequest } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database.types";
 import fxPolicyJson from "../calculation_engine/config/fx_policy.json";
-import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
-import { FX_POLICY, resolveUsdInrFxTS } from "@/lib/engine/fxPolicy";
+import { FX_POLICY, resolveUsdInrFxTS } from "@/utils/fxPolicy";
 import { fetchLiveUsdInrRate } from "@/lib/backend/marketValuation";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
+
+vi.mock("@/lib/backend/pythonAfceClient", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/backend/pythonAfceClient")>(
+    "@/lib/backend/pythonAfceClient"
+  );
+  return {
+    ...actual,
+    invokePythonAfce: vi.fn(async (params: { path: string; body?: Record<string, unknown>; userId?: string }) => {
+      try {
+        const data = await callPythonAfceAsgi(params.path, params.body || {}, params.userId);
+        return {
+          ok: true,
+          status: 200,
+          data,
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: 1,
+        };
+      } catch (e) {
+        return {
+          ok: false,
+          status: 500,
+          code: "PYTHON_ERROR" as const,
+          error: e instanceof Error ? e.message : String(e),
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: 1,
+        };
+      }
+    }),
+  };
+});
+
 import { handleGetNetWorth } from "@/mcp/tools/netWorth";
+
+type PyNetWorthResp = {
+  net_worth: string;
+  assets_breakdown: { crypto_usd: string; crypto_inr: string };
+  valuation_metadata: {
+    pricing_fidelity: string;
+    fx_available: boolean;
+    fx_unavailable: boolean;
+    usd_inr_exchange_rate: string | null;
+    fx_valuation: {
+      rate: string | null;
+      available: boolean;
+      source: string;
+      is_stale: boolean;
+      fallback_policy: string;
+    };
+    valuation_warnings: string[];
+  };
+};
+
+async function runPyNetWorth(body: Record<string, unknown>): Promise<PyNetWorthResp> {
+  return callPythonAfceAsgi<PyNetWorthResp>("/api/py/calculations/networth", body);
+}
 
 describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
   afterEach(() => {
@@ -21,14 +75,15 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
     expect(FX_POLICY).toEqual(fxPolicyJson);
   });
 
-  it("marks FX unavailable and excludes crypto from INR totals when usd_inr_rate is missing or invalid", () => {
+  it("marks FX unavailable and excludes crypto from INR totals when usd_inr_rate is missing or invalid", async () => {
     const invalidInputs = [undefined, null, 0, -85, "", "NaN"];
 
     for (const badFx of invalidInputs) {
-      const res = executeNetWorthTS({
+      const parsedBad = typeof badFx === "number" ? badFx : Number.isFinite(Number(badFx)) && badFx !== "" ? Number(badFx) : undefined;
+      const res = await runPyNetWorth({
         accounts: [{ name: "Bank", balance: 10000, classification: "asset" }],
         crypto: [{ total_quantity: 0.1, current_price_usd: 90000, total_value_usd: 9000 }],
-        usd_inr_rate: badFx as number | string | null | undefined,
+        ...(parsedBad !== undefined ? { usd_inr_rate: parsedBad } : {}),
       });
 
       expect(res.assets_breakdown.crypto_usd).toBe("9000.00");
@@ -46,7 +101,7 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
       expect(res.valuation_metadata.valuation_warnings.length).toBeGreaterThanOrEqual(1);
     }
 
-    const explicitUnavailable = executeNetWorthTS({
+    const explicitUnavailable = await runPyNetWorth({
       accounts: [{ name: "Bank", balance: 5000, classification: "asset" }],
       crypto: [{ total_quantity: 1, total_value_usd: 2000 }],
       usd_inr_rate: 85.5,
@@ -57,8 +112,8 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
     expect(explicitUnavailable.net_worth).toBe("5000.00");
   });
 
-  it("keeps FULL_MARKET fidelity without warnings when no crypto is held and FX is unavailable", () => {
-    const res = executeNetWorthTS({
+  it("keeps FULL_MARKET fidelity without warnings when no crypto is held and FX is unavailable", async () => {
+    const res = await runPyNetWorth({
       accounts: [{ name: "Bank", balance: 25000, classification: "asset" }],
     });
     expect(res.valuation_metadata.pricing_fidelity).toBe("FULL_MARKET");
@@ -68,9 +123,9 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
     expect(res.valuation_metadata.valuation_warnings).toEqual([]);
   });
 
-  it("tracks fresh vs stale (>24h) vs malformed FX timestamps identically to Python", () => {
+  it("tracks fresh vs stale (>24h) vs malformed FX timestamps in Python AFCE", async () => {
     const freshTs = new Date().toISOString();
-    const fresh = executeNetWorthTS({
+    const fresh = await runPyNetWorth({
       accounts: [],
       crypto: [{ total_quantity: 1, total_value_usd: 1000 }],
       usd_inr_rate: 86,
@@ -85,7 +140,7 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
     expect(fresh.valuation_metadata.pricing_fidelity).toBe("FULL_MARKET");
 
     const staleTs = new Date(Date.now() - 72 * 3_600_000).toISOString();
-    const stale = executeNetWorthTS({
+    const stale = await runPyNetWorth({
       accounts: [],
       crypto: [{ total_quantity: 1, total_value_usd: 1000 }],
       usd_inr_rate: 86,

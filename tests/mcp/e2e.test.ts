@@ -21,6 +21,15 @@ vi.mock("../../src/mcp/db", () => ({
   }),
 }));
 
+vi.mock("../../src/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("../helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
+
 import { createMcpServer } from "../../src/mcp/server";
 
 describe("ArthaX MCP Server Protocol E2E", () => {

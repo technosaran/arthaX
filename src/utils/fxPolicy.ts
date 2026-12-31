@@ -1,10 +1,10 @@
 /**
- * Shared USD/INR FX Policy Loader & Resolver (TypeScript).
+ * Shared USD/INR FX Policy Loader & Resolver (TypeScript config wrapper).
  * Imports the single canonical config from calculation_engine/config/fx_policy.json
- * so TypeScript and Python engines enforce identical unavailable/staleness semantics.
+ * so TypeScript market valuation & Python NetWorthEngine share identical unavailable/staleness policy.
  */
 
-import fxPolicyConfig from "../../../calculation_engine/config/fx_policy.json";
+import fxPolicyConfig from "../../calculation_engine/config/fx_policy.json";
 
 export interface FxPolicyConfig {
   pair: string;
@@ -33,11 +33,6 @@ export interface FxResolutionTS {
   warning: string | null;
 }
 
-/**
- * Resolve USD/INR FX rate according to the shared fx_policy.json contract.
- * When no valid positive rate is supplied (or source is explicitly UNAVAILABLE),
- * marks FX as unavailable rather than substituting a stale hardcoded rate.
- */
 export function resolveUsdInrFxTS(
   rawFx: unknown,
   rawSource?: unknown,

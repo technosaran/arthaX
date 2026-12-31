@@ -7,7 +7,7 @@ import {
   analyzeTaxGainHarvesting,
   solveRegimeBreakevenDeductions,
 } from "@/utils/taxRules";
-import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 describe("TypeScript TaxRules Upgrades (Surcharge, Sec 234C, Tax-Gain Harvesting, Breakeven Solver)", () => {
   it("computes statutory surcharge tiers, 15% Equity 111A/112A cap, and marginal relief", () => {
@@ -157,9 +157,17 @@ describe("TypeScript TaxRules Upgrades (Surcharge, Sec 234C, Tax-Gain Harvesting
     expect(resOld.breakeven_total_deductions).toBeNull();
   });
 
-  it("includes special-rate STCG/LTCG in Sec 87A total-income threshold and excludes special-rate income from rebate parity", () => {
+  it("includes special-rate STCG/LTCG in Sec 87A total-income threshold and excludes special-rate income from rebate parity via Python AFCE", async () => {
+    type PyTaxSpecialRes = {
+      specialRateIncomeExcludedFrom87a?: number;
+      newRegime: {
+        baseIncomeTax: number;
+        section87aRebate: number;
+        taxAfterRebate: number;
+      };
+    };
     // Combined total income = 9L (normal) + 2L (STCG 111A) = 11L <= 12L -> full 30k rebate on normal slab tax
-    const under = executeTaxRegimesTS({
+    const under = await callPythonAfceAsgi<PyTaxSpecialRes>("/api/py/calculations/tax/regimes", {
       gross_income: 975_000,
       special_rate_income: 200_000,
       assessment_year: "2026-2027",
@@ -170,7 +178,7 @@ describe("TypeScript TaxRules Upgrades (Surcharge, Sec 234C, Tax-Gain Harvesting
     expect(under.newRegime.taxAfterRebate).toBe(0);
 
     // Combined total income = 10L (normal) + 3L (STCG 111A) = 13L > 12L -> zero 87A rebate on 40k normal tax
-    const over = executeTaxRegimesTS({
+    const over = await callPythonAfceAsgi<PyTaxSpecialRes>("/api/py/calculations/tax/regimes", {
       gross_income: 1_075_000,
       special_rate_income: 300_000,
       assessment_year: "2026-2027",

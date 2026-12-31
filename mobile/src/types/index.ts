@@ -227,3 +227,60 @@ export interface UserProfile {
   telegram_connected?: boolean;
   created_at: string;
 }
+
+export interface CashFlowMetrics {
+  genuineIncome: number;
+  genuineExpense: number;
+  netSurplus: number;
+  savingsRate: number;
+  internalTransfersTotal: number;
+  totalTransactionCount: number;
+}
+
+export interface BudgetPacingResult {
+  spent: number;
+  limit: number;
+  remaining: number;
+  utilizationPercentage: number;
+  daysPassedInMonth: number;
+  totalDaysInMonth: number;
+  expectedPacingPercentage: number;
+  status: 'SAFE' | 'ON_TRACK' | 'OVERPACING' | 'EXCEEDED';
+  alertMessage?: string;
+}
+
+export interface TaxHarvestingCandidate {
+  name: string;
+  unrealizedLoss: number;
+  applicableRule?: string;
+  eligible?: boolean;
+  requiresReview?: boolean;
+}
+
+export interface TaxHarvestingMetrics {
+  ruleVersion?: string;
+  offlineSubsetOnly?: boolean;
+  authoritativeSource?: string;
+  ltcgRealized: number;
+  ltcgExemptionLimit: number;
+  ltcgExemptionRemaining: number;
+  ltcgTaxable: number;
+  stcgRealized: number;
+  nonEquityRealizedGain?: number;
+  nonEquityLtcgRealized?: number;
+  cryptoVdaGain?: number;
+  estimatedTaxPayable: number;
+  taxLossHarvestingPotential: number;
+  confirmedHarvestingLoss?: number;
+  harvestingCandidates: TaxHarvestingCandidate[];
+}
+
+export interface ReconciliationChecksumResult {
+  openingBalance: number;
+  closingBalance: number;
+  totalCredits: number;
+  totalDebits: number;
+  expectedClosing: number;
+  variance: number;
+  isBalanced: boolean;
+}

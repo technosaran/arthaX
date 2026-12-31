@@ -7,10 +7,7 @@ import {
   retrieveFinancialRagContext,
   retrieveFinancialRagHybridAsync,
 } from "@/utils/financialRag";
-import {
-  executeAnomalyDetectionTS,
-  executeCashRunwayTS,
-} from "@/lib/engine/embeddedEngine";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 describe("Multimodal Online ML Transaction Classifier", () => {
   it("extracts text, amount tier, calendar window, and payment rail features", () => {
@@ -83,9 +80,12 @@ describe("Hybrid Synonym + Dense RAG Retrieval", () => {
   });
 });
 
-describe("Embedded Engine Holt Forecast & Per-Merchant Anomaly Baseline", () => {
-  it("computes Holt double exponential smoothing projection alongside EWMA", () => {
-    const res = executeCashRunwayTS({
+describe("Python AFCE Holt Forecast & Per-Merchant Anomaly Baseline", () => {
+  it("computes Holt double exponential smoothing projection alongside EWMA via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      holt_projected_burn: number;
+      burn_trend: string;
+    }>("/api/py/forecast/runway", {
       liquid_cash: 300000,
       monthly_expenses: [20000, 25000, 30000, 35000],
       monthly_income: [70000, 70000, 70000, 70000],
@@ -95,8 +95,10 @@ describe("Embedded Engine Holt Forecast & Per-Merchant Anomaly Baseline", () => 
     expect(res.burn_trend).toBe("increasing_burn");
   });
 
-  it("flags per-merchant spikes even when overall category contains legitimate high spends", () => {
-    const res = executeAnomalyDetectionTS({
+  it("flags per-merchant spikes even when overall category contains legitimate high spends via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      items: Array<{ id: string; anomaly_type: string; anomaly_reason?: string }>;
+    }>("/api/py/analytics/anomalies", {
       transactions: [
         // Legitimate high category spends inflate category median/IQR so category fence alone misses ₹1,950
         { id: "d1", title: "Fine Dine Bistro", category: "Food & Dining", amount: 2800, date: "2026-12-01" },

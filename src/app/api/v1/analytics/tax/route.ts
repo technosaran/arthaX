@@ -26,10 +26,7 @@ import {
   fetchLiveBullionRates,
   resolveStockUnitPrice,
 } from "@/lib/backend/marketValuation";
-import {
-  calculateFdMaturityTS,
-  compoundingPeriodsPerYear,
-} from "@/lib/engine/fixedIncomeEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import {
   assessMutualFundProvenance,
   MfProvenanceAssessment,
@@ -1347,7 +1344,7 @@ async function computeTaxAnalysis(
       lots.sort((a, b) => a.daysUntilLtcg - b.daysUntilLtcg);
       return lots.slice(0, 120);
     })(),
-    dividendAndInterestSummary: (() => {
+    dividendAndInterestSummary: await (async () => {
       let divInc = 0;
       let intInc = 0;
       for (const st of stockTxRes.data || []) {
@@ -1377,24 +1374,35 @@ async function computeTaxAnalysis(
         if (/\b(dividend|div)\b/.test(txt)) divInc = addMoney(divInc, amt);
         else if (/\b(interest|coupon|fd|rd)\b/.test(txt)) intInc = addMoney(intInc, amt);
       }
-      const fdEst = sumMoney(
-        fyFds
-          .filter((f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE")
-          .map(
-            (f) =>
-              calculateFdMaturityTS(
-                Number(f.principal_amount) || 0,
-                Number(f.interest_rate_pct) || 0,
-                365,
-                compoundingPeriodsPerYear(
-                  typeof f.compounding_frequency === "string" ? f.compounding_frequency : undefined
-                ),
-                null,
-                0,
-                String(f.payout_method || "CUMULATIVE")
-              ).interest_earned
-          )
-      );
+      const activeFds = fyFds.filter((f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE");
+      let fdEst = 0;
+      if (activeFds.length > 0) {
+        const fiCall = await invokePythonAfce<Record<string, unknown>>({
+          path: "/api/py/calculations/fixed-income",
+          userId,
+          method: "POST",
+          body: {
+            currency: "INR",
+            instruments: [],
+            fd_calculations: activeFds.map((f, idx) => ({
+              id: `tax_fd_${idx}`,
+              principal: Number(f.principal_amount) || 0,
+              annual_rate_pct: Number(f.interest_rate_pct) || 0,
+              tenure_days: 365,
+              compounding_frequency:
+                typeof f.compounding_frequency === "string" ? f.compounding_frequency : "QUARTERLY",
+              payout_method: String(f.payout_method || "CUMULATIVE"),
+            })),
+          },
+          timeoutMs: 3500,
+        });
+        if (fiCall.ok && fiCall.data) {
+          const fiData = unwrapPythonAfceData<{
+            fd_results?: Array<{ maturity?: { interest_earned?: number } }>;
+          }>(fiCall.data);
+          fdEst = sumMoney((fiData.fd_results || []).map((r) => roundMoney(Number(r.maturity?.interest_earned || 0))));
+        }
+      }
       const totalOther = addMoney(divInc, intInc);
       return {
         dividendIncomeFy: divInc,

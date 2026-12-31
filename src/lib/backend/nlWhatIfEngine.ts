@@ -1,4 +1,4 @@
-import { simulateWhatIfScenarioTS } from "@/lib/engine/wealthForecastEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import { roundMoney } from "@/utils/money";
 
 export interface ParsedWhatIfIntent {
@@ -332,9 +332,10 @@ export interface AuthoritativeBaselineInputs {
   missingInformation?: string[];
 }
 
-export function runDeterministicNlWhatIf(
+export async function runDeterministicNlWhatIf(
   parsed: ParsedWhatIfIntent,
-  baselineFinancials: AuthoritativeBaselineInputs
+  baselineFinancials: AuthoritativeBaselineInputs,
+  userId?: string
 ) {
   if (!parsed.isValid) {
     return {
@@ -389,20 +390,65 @@ export function runDeterministicNlWhatIf(
       ? Math.max(0, baselineFinancials.monthlyPlannedSip)
       : Math.max(0, baselineFinancials.monthlyIncome - baselineFinancials.monthlyExpense);
 
-  const sim = simulateWhatIfScenarioTS({
-    currency: "INR",
-    liquid_cash: baselineFinancials.liquidCash,
-    invested_market_assets: baselineFinancials.investedMarketAssets,
-    other_assets: baselineFinancials.otherAssets,
-    total_liabilities: baselineFinancials.totalLiabilities,
-    monthly_income: baselineFinancials.monthlyIncome,
-    monthly_expense: baselineFinancials.monthlyExpense,
-    monthly_investment: inferredMonthlySip,
-    ...(baselineFinancials.loanPrincipal ? { loan_principal: baselineFinancials.loanPrincipal } : {}),
-    ...(baselineFinancials.loanInterestRatePct ? { loan_interest_rate_pct: baselineFinancials.loanInterestRatePct } : {}),
-    ...(baselineFinancials.loanRemainingMonths ? { loan_remaining_months: baselineFinancials.loanRemainingMonths } : {}),
-    ...parsed.params,
+  const simCall = await invokePythonAfce<Record<string, unknown>>({
+    path: "/api/py/calculations/scenario-simulate",
+    userId,
+    method: "POST",
+    body: {
+      currency: "INR",
+      liquid_cash: baselineFinancials.liquidCash,
+      invested_market_assets: baselineFinancials.investedMarketAssets,
+      other_assets: baselineFinancials.otherAssets,
+      total_liabilities: baselineFinancials.totalLiabilities,
+      monthly_income: baselineFinancials.monthlyIncome,
+      monthly_expense: baselineFinancials.monthlyExpense,
+      monthly_investment: inferredMonthlySip,
+      ...(baselineFinancials.loanPrincipal ? { loan_principal: baselineFinancials.loanPrincipal } : {}),
+      ...(baselineFinancials.loanInterestRatePct ? { loan_interest_rate_pct: baselineFinancials.loanInterestRatePct } : {}),
+      ...(baselineFinancials.loanRemainingMonths ? { loan_remaining_months: baselineFinancials.loanRemainingMonths } : {}),
+      ...parsed.params,
+    },
+    timeoutMs: 4500,
   });
+
+  if (!simCall.ok || !simCall.data) {
+    return {
+      isValid: true,
+      engineUnavailable: true,
+      scenarioLabel: parsed.scenarioLabel,
+      classification: "SERVICE_UNAVAILABLE",
+      mutatedRecords: false,
+      personalizedBaselineAvailable: true,
+      missingInformation: missingInfo,
+      unparsedClauses: parsed.unparsedClauses || [],
+      assumptions: parsed.assumptions,
+      baseline: null,
+      simulated: null,
+      delta: null,
+      summaryText:
+        `What-If calculation engine (Python AFCE) is temporarily unavailable to simulate "${parsed.scenarioLabel}". ` +
+        `Your financial data and scenario inputs are preserved; please retry shortly.`,
+    };
+  }
+
+  const sim = unwrapPythonAfceData<{
+    scenario_classification: string;
+    baseline: { horizon_years: number; immediate_net_worth: number };
+    simulated: {
+      immediate_net_worth: number;
+      monthly_income?: number;
+      monthly_expense: number;
+      monthly_investment?: number;
+      liquid_cash_after_shock: number;
+      monthly_surplus: number;
+      emergency_runway_months: number | null;
+      cash_shortfall_requiring_liquidation: number;
+    };
+    delta: { immediate_net_worth_delta: number; horizon_net_worth_delta: number };
+    scenario_bands?: unknown;
+    sensitivity_matrix?: unknown;
+    loan_prepayment_impact?: unknown;
+  }>(simCall.data);
 
   const purchasedAssetInitial = parsed.params.purchased_asset_initial_value || 0;
   const transactionCosts = parsed.params.purchase_transaction_costs || 0;

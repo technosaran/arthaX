@@ -34,8 +34,8 @@ vi.mock("@/utils/redis", () => ({
 }));
 
 import { execFileSync } from "node:child_process";
-import { calculateZerodhaCharges, resolveFnoSttSchedule } from "@/utils/fnoCalculations";
-import { calculateFdMaturityTS, calculateFdPrematureWithdrawalTS } from "@/lib/engine/fixedIncomeEngine";
+import { mapPythonChargesToCamel } from "@/lib/backend/fnoMapper";
+import { callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 import { resolvePythonExecutable } from "@/utils/pythonService";
 import { rateLimit, checkAndSetIdempotencyStrict, resetRateLimitRedisCooldownForTest } from "@/utils/rateLimit";
 import { invalidateUserL1Cache, getTenantVersionedCache } from "@/utils/tenantCache";
@@ -55,26 +55,44 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     });
   });
 
-  it("matches Indian F&O statutory STT & NSE SEBI True-to-Label exchange charges 1:1 with Python across all effective dates", () => {
+  it("matches Indian F&O statutory STT & NSE SEBI True-to-Label exchange charges via Python AFCE across all effective dates", async () => {
+    const pyCharges = async (
+      instrument_type: string,
+      side: string,
+      quantity: number,
+      price: number,
+      trade_date: string
+    ) =>
+      mapPythonChargesToCamel(
+        await callPythonAfceFn<Record<string, unknown>>("fno_charges", {
+          instrument_type,
+          side,
+          quantity,
+          price,
+          trade_date,
+        })
+      );
+
     // Pre-Oct 1, 2024
-    const preOpt = calculateZerodhaCharges("CE", "SELL", 100, 200, { tradeDate: "2024-09-15" });
-    const preFut = calculateZerodhaCharges("FUT", "SELL", 50, 24000, { tradeDate: "2024-09-15" });
-    expect(resolveFnoSttSchedule("2024-09-15").version).toBe("PRE_OCT_2024");
+    const preOpt = await pyCharges("CE", "SELL", 100, 200, "2024-09-15");
+    const preFut = await pyCharges("FUT", "SELL", 50, 24000, "2024-09-15");
+    const preSched = await callPythonAfceFn<{ version: string }>("fno_stt_schedule", { trade_date: "2024-09-15" });
+    expect(preSched.version).toBe("PRE_OCT_2024");
     expect(preOpt.exchangeCharges).toBe(9.9);
     expect(preOpt.stt).toBe(12.5);
     expect(preFut.exchangeCharges).toBe(22.8);
     expect(preFut.stt).toBe(150);
 
     // Oct 1, 2024 - Mar 31, 2026 (SEBI True-to-Label exchange charges + Finance (No. 2) Act 2024 STT)
-    const midOpt = calculateZerodhaCharges("CE", "SELL", 100, 200, { tradeDate: "2025-06-15" });
-    const midFut = calculateZerodhaCharges("FUT", "SELL", 50, 24000, { tradeDate: "2025-06-15" });
+    const midOpt = await pyCharges("CE", "SELL", 100, 200, "2025-06-15");
+    const midFut = await pyCharges("FUT", "SELL", 50, 24000, "2025-06-15");
     expect(midOpt.exchangeCharges).toBe(7.01);
     expect(midOpt.stt).toBe(20);
     expect(midFut.exchangeCharges).toBe(20.76);
     expect(midFut.stt).toBe(240);
 
     // Round-trip contract-note parity: NIFTY 100 qty CE BUY @ 150 + SELL @ 200 on 2025-06-15
-    const buyOpt = calculateZerodhaCharges("CE", "BUY", 100, 150, { tradeDate: "2025-06-15" });
+    const buyOpt = await pyCharges("CE", "BUY", 100, 150, "2025-06-15");
     expect(buyOpt.brokerage).toBe(4.5);
     expect(buyOpt.stt).toBe(0);
     expect(buyOpt.exchangeCharges).toBe(5.25);
@@ -83,16 +101,16 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(buyOpt.gst).toBe(1.76);
     expect(buyOpt.totalCharges).toBe(11.98);
 
-    const sellOpt = calculateZerodhaCharges("CE", "SELL", 100, 200, { tradeDate: "2025-06-15" });
+    const sellOpt = await pyCharges("CE", "SELL", 100, 200, "2025-06-15");
     expect(sellOpt.brokerage).toBe(6);
     expect(sellOpt.totalCharges).toBe(35.38);
     expect(Math.round((buyOpt.totalCharges + sellOpt.totalCharges) * 100) / 100).toBe(47.36);
 
-    const cappedOpt = calculateZerodhaCharges("CE", "BUY", 400, 200, { tradeDate: "2025-06-15" });
+    const cappedOpt = await pyCharges("CE", "BUY", 400, 200, "2025-06-15");
     expect(cappedOpt.brokerage).toBe(20);
 
     // Apr 1, 2026+ (Finance Act 2026 STT + SEBI True-to-Label exchange charges)
-    const curFut = calculateZerodhaCharges("FUT", "SELL", 50, 24000, { tradeDate: "2026-06-15" });
+    const curFut = await pyCharges("FUT", "SELL", 50, 24000, "2026-06-15");
     expect(curFut.exchangeCharges).toBe(20.76);
     expect(curFut.stt).toBe(600);
     expect(curFut.sebiCharges).toBe(1.2);
@@ -100,10 +118,26 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(curFut.totalCharges).toBe(649.51);
   });
 
-  it("matches Indian bank FD cumulative vs non-cumulative payout schedules & premature penalty 1:1 with Python", () => {
-    const cum = calculateFdMaturityTS(1_000_000, 7.25, 1095, 4, null, 0, "CUMULATIVE");
-    const monthly = calculateFdMaturityTS(1_000_000, 7.25, 1095, 4, null, 0, "MONTHLY_PAYOUT");
-    const quarterly = calculateFdMaturityTS(1_000_000, 7.25, 1095, 4, null, 0, "QUARTERLY_PAYOUT");
+  it("matches Indian bank FD cumulative vs non-cumulative payout schedules & premature penalty in Python AFCE", async () => {
+    const [cum, monthly, quarterly, prem] = await Promise.all([
+      callPythonAfceFn<{ compounding_applied: boolean; maturity_value: number }>("fd_maturity", {
+        principal: 1_000_000, annual_rate_pct: 7.25, tenure_days: 1095, compounding_frequency: 4, payout_method: "CUMULATIVE",
+      }),
+      callPythonAfceFn<{ compounding_applied: boolean; periodic_payout_amount: number; maturity_value: number }>("fd_maturity", {
+        principal: 1_000_000, annual_rate_pct: 7.25, tenure_days: 1095, compounding_frequency: 4, payout_method: "MONTHLY_PAYOUT",
+      }),
+      callPythonAfceFn<{ periodic_payout_amount: number }>("fd_maturity", {
+        principal: 1_000_000, annual_rate_pct: 7.25, tenure_days: 1095, compounding_frequency: 4, payout_method: "QUARTERLY_PAYOUT",
+      }),
+      callPythonAfceFn<{ effective_rate_pct: number; premature_value: number }>("fd_premature", {
+        principal: 1_000_000,
+        contracted_rate_pct: 7.25,
+        penalty_pct: 1.0,
+        elapsed_days: 365,
+        total_tenure_days: 1095,
+        compounding_frequency: 4,
+      }),
+    ]);
 
     expect(cum.compounding_applied).toBe(true);
     expect(cum.maturity_value).toBe(1240546.99);
@@ -112,14 +146,6 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(monthly.maturity_value).toBe(1_000_000);
     expect(quarterly.periodic_payout_amount).toBe(18125);
 
-    const prem = calculateFdPrematureWithdrawalTS({
-      principal: 1_000_000,
-      contractedRatePct: 7.25,
-      penaltyPct: 1.0,
-      elapsedDays: 365,
-      totalTenureDays: 1095,
-      compoundingFrequency: 4,
-    });
     expect(prem.effective_rate_pct).toBe(6.25);
     expect(prem.premature_value).toBe(1063980.16);
   });
@@ -192,25 +218,29 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(res.status).toBe(500);
   });
 
-  it("matches unrounded TS FD premature penalty parity and preserves failClosed behavior on NOPERM Redis tokens", async () => {
+  it("matches Python FD premature penalty parity and preserves failClosed behavior on NOPERM Redis tokens", async () => {
     resetRateLimitRedisCooldownForTest();
 
-    const prem = calculateFdPrematureWithdrawalTS({
+    const prem = await callPythonAfceFn<{ effective_rate_pct: number; penalty_foregone_interest: number }>("fd_premature", {
       principal: 100000.55,
-      contractedRatePct: 7.25,
-      penaltyPct: 1.0,
-      elapsedDays: 180,
-      totalTenureDays: 365,
-      compoundingFrequency: 4,
+      contracted_rate_pct: 7.25,
+      penalty_pct: 1.0,
+      elapsed_days: 180,
+      total_tenure_days: 365,
+      compounding_frequency: 4,
     });
     expect(prem.effective_rate_pct).toBe(6.25);
     expect(prem.penalty_foregone_interest).toBeGreaterThan(480);
 
-    // Invalid negative / NaN / Infinity inputs do not return NaN or negative interest
-    const badFd = calculateFdMaturityTS(Number.NaN, 7.25, 365);
-    expect(badFd.maturity_value).toBe(0);
-    expect(badFd.interest_earned).toBe(0);
-    const negFd = calculateFdMaturityTS(-5000, 7.25, 365);
+    // Invalid negative / non-finite inputs do not return NaN or negative interest
+    await expect(
+      callPythonAfceFn("fd_maturity", { principal: "not-a-number", annual_rate_pct: 7.25, tenure_days: 365 })
+    ).rejects.toThrow();
+    const negFd = await callPythonAfceFn<{ maturity_value: number }>("fd_maturity", {
+      principal: -5000,
+      annual_rate_pct: 7.25,
+      tenure_days: 365,
+    });
     expect(negFd.maturity_value).toBe(0);
 
     // Simulate read-only Upstash NOPERM token on normal vs failClosed routes

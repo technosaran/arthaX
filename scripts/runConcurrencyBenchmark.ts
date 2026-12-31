@@ -2,9 +2,9 @@
  * ArthaX Controlled Concurrency & Latency Benchmark
  *
  * Benchmarks realistic concurrency tiers (10, 100, 1,000 operations) across:
- *   1. TypeScript Embedded Financial Calculation Engine (Portfolio Metrics + Net Worth + Tax + F&O)
+ *   1. TypeScript Integer-Paise Money Primitives (`roundMoney`, `addMoney`, `mulMoney`)
  *   2. PostgreSQL (PGlite WASM) Atomic RPC & Deduplication Outbox Consistency
- *   3. Python FastAPI ASGI Service (`api.index:app` via httpx.ASGITransport)
+ *   3. Python FastAPI ASGI Service (`api.index:app` via httpx.ASGITransport) — authoritative AFCE
  *   4. Bounded Live Hosted Production Read-Only Health Burst (10 & 50 concurrent GETs; never floods prod)
  *
  * Usage:
@@ -16,11 +16,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { PGlite } from "@electric-sql/pglite";
-import {
-  executeNetWorthTS,
-  executeTaxRegimesTS,
-} from "../src/lib/engine/embeddedEngine";
-import { calculateZerodhaCharges } from "../src/utils/fnoCalculations";
+import { addMoney, mulMoney, roundMoney } from "../src/utils/money";
 
 interface LatencySummary {
   label: string;
@@ -71,7 +67,7 @@ function summarize(
   };
 }
 
-async function benchTypeScriptEngines(tier: number): Promise<LatencySummary> {
+async function benchTypeScriptPrimitives(tier: number): Promise<LatencySummary> {
   const latencies: number[] = [];
   let failed = 0;
   let allValid = true;
@@ -81,24 +77,10 @@ async function benchTypeScriptEngines(tier: number): Promise<LatencySummary> {
     Array.from({ length: tier }, async (_, idx) => {
       const s = performance.now();
       try {
-        const netWorth = executeNetWorthTS({
-          accounts: [{ id: "a1", name: "HDFC", type: "Bank", classification: "asset", balance: 250000 }],
-          stocks: [{ quantity: 50, current_price: 1650 + (idx % 20), avg_buy_price: 1400 }],
-        });
-        const tax = executeTaxRegimesTS({
-          gross_income: 1275000 + (idx % 5) * 10000,
-          special_rate_income: 100000,
-          assessment_year: "2026-2027",
-        });
-        const charges = calculateZerodhaCharges("FUT", "SELL", 75, 24500, {
-          tradeDate: "2026-06-15",
-        });
+        const total = addMoney(250000, mulMoney(50, 1650 + (idx % 20)));
+        const rounded = roundMoney(total * 1.005);
 
-        if (
-          Number(netWorth.net_worth) <= 0 ||
-          tax.newRegime.totalTax < 0 ||
-          charges.totalCharges <= 0
-        ) {
+        if (total <= 0 || rounded <= 0) {
           allValid = false;
         }
         latencies.push(performance.now() - s);
@@ -108,7 +90,7 @@ async function benchTypeScriptEngines(tier: number): Promise<LatencySummary> {
     })
   );
 
-  return summarize("ts_embedded_engines", tier, latencies, failed, performance.now() - t0, allValid);
+  return summarize("ts_money_primitives", tier, latencies, failed, performance.now() - t0, allValid);
 }
 
 async function benchPostgresPglite(tier: number): Promise<LatencySummary> {
@@ -471,7 +453,7 @@ async function main() {
   const results: LatencySummary[] = [];
 
   for (const t of tiers) {
-    results.push(await benchTypeScriptEngines(t));
+    results.push(await benchTypeScriptPrimitives(t));
   }
   for (const t of tiers) {
     results.push(await benchPostgresPglite(t));

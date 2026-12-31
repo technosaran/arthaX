@@ -131,6 +131,7 @@ export interface MobileAnalyticsSummaryResponse {
     totalLiabilities?: number;
     netWorth?: number;
     breakdown?: {
+      liquidCash?: number;
       stocks?: number;
       mutualFunds?: number;
       bonds?: number;
@@ -138,11 +139,36 @@ export interface MobileAnalyticsSummaryResponse {
       totalInvestments?: number;
     };
   };
+  debtAndCreditSummary?: {
+    monthlyEmiObligations?: number;
+    activeLoansCount?: number;
+    loansOutstanding?: number;
+    creditLimit?: number;
+    creditUsed?: number;
+    creditUtilizationPct?: number | null;
+  };
   monthlyCashFlow?: {
     totalIncome?: number;
     totalExpense?: number;
     netSavings?: number;
     savingsRatePercent?: number;
+    internalTransfersTotal?: number;
+    transactionCount?: number;
+  };
+  velocity?: {
+    daysInMonth?: number;
+    dayOfMonth?: number;
+  };
+  budgetPacing?: {
+    spent?: number;
+    limit?: number;
+    remaining?: number;
+    utilizationPercentage?: number;
+    daysPassedInMonth?: number;
+    totalDaysInMonth?: number;
+    expectedPacingPercentage?: number;
+    status?: 'SAFE' | 'ON_TRACK' | 'OVERPACING' | 'EXCEEDED';
+    alertMessage?: string;
   };
   valuationMetadata?: {
     isPartialFallback?: boolean;

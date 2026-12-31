@@ -56,14 +56,14 @@ try {
     'src/api/envGuard.ts',
     'src/api/webApiClientCore.ts',
     'src/engine/money.ts',
-    'src/engine/afceCore.ts',
+    'src/engine/currency.ts',
     'src/types/index.ts',
   ]);
 
   const envGuard = loadCompiled('api/envGuard.js');
   const webApiCore = loadCompiled('api/webApiClientCore.js');
   const money = loadCompiled('engine/money.js');
-  const afceCore = loadCompiled('engine/afceCore.js');
+  const currency = loadCompiled('engine/currency.js');
 
   let passed = 0;
   async function runCase(name, fn) {
@@ -148,44 +148,14 @@ try {
     assert.match(calls[10].url, /\/api\/v1\/forex\/rates\?pairs=USD%2FINR%2CEUR%2FUSD$/);
   });
 
-  await runCase('money & afceCore enforce integer-paise precision and net worth liability/overdraft math', () => {
+  await runCase('money & currency enforce integer-paise precision and BFF formatting without duplicate calculation engine', () => {
     assert.equal(money.addMoney(0.1, 0.2), 0.3);
     assert.equal(money.fromCents(money.toCents('1.005')), 1.01);
     assert.equal(money.fromCents(money.toCents('-1.005')), -1.01);
-
-    const nw = afceCore.calculateNetWorth(
-      [
-        {
-          id: 'a1',
-          user_id: 'u1',
-          name: 'HDFC',
-          institution: 'HDFC',
-          type: 'SAVINGS',
-          current_balance: 100000,
-          currency: 'INR',
-          is_active: true,
-          updated_at: '2026-12-29',
-        },
-        {
-          id: 'c1',
-          user_id: 'u1',
-          name: 'Card',
-          institution: 'Axis',
-          type: 'CREDIT_CARD',
-          current_balance: 25000,
-          currency: 'INR',
-          is_active: true,
-          updated_at: '2026-12-29',
-        },
-      ],
-      [],
-      [],
-      [],
-      []
-    );
-    assert.equal(nw.totalAssets, 100000);
-    assert.equal(nw.totalLiabilities, 25000);
-    assert.equal(nw.netWorth, 75000);
+    assert.equal(currency.formatIndianCurrency(125000), '₹ 1,25,000');
+    const ctxSrc = fs.readFileSync(path.join(mobileRoot, 'src/context/FinancialContext.tsx'), 'utf8');
+    assert.doesNotMatch(ctxSrc, /afceCore/);
+    assert.doesNotMatch(ctxSrc, /LOCAL_COMPOUND|OFFLINE_AFCE/);
   });
 
   await runCase('supabase.ts & AuthContext.tsx preserve SecureStore fail-closed & AppState session recovery contracts', () => {

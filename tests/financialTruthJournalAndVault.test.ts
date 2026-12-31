@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
 import path from "node:path";
 import { detectAndParseWhatIfQuery, runDeterministicNlWhatIf } from "@/lib/backend/nlWhatIfEngine";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 const mocks = vi.hoisted(() => ({
   getAuthenticatedUser: vi.fn(),
@@ -93,6 +94,15 @@ vi.mock("@/utils/gemini", () => ({
   stripUnsafeHtmlAndNormalizePlainText: (s: string) => s,
 }));
 
+vi.mock("@/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("./helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
+
 vi.mock("@/utils/financialRag", () => ({
   // Intentionally return non-numeric text so /api/v1/ai/ask proves it does not regex-scrape RAG strings
   buildLiveUserRagContext: vi.fn().mockResolvedValue({
@@ -172,10 +182,10 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       hasCashflowData: true,
     };
 
-    it("models full cash car purchase without falsely destroying 100% of owned asset net worth", () => {
+    it("models full cash car purchase without falsely destroying 100% of owned asset net worth", async () => {
       const parsed = detectAndParseWhatIfQuery("What happens to my net worth if I buy a car worth ₹10 lakh?");
       expect(parsed.isValid).toBe(true);
-      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+      const sim = await runDeterministicNlWhatIf(parsed, baseAuthoritative);
 
       // Baseline NW = 40L. Full cash ₹10L car + 8% txn cost (₹80k) = ₹10.8L cash out, +₹10L owned car asset -> immediate delta = -₹80,000!
       expect(sim.baseline?.immediate_net_worth).toBe(4000000);
@@ -186,12 +196,12 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       expect(sim.accountingBreakdown?.purchasedAssetHorizonValue).toBeLessThan(1000000); // -15%/yr depreciation
     });
 
-    it("models partial financing car purchase (down payment + loan liability + EMI + depreciation)", () => {
+    it("models partial financing car purchase (down payment + loan liability + EMI + depreciation)", async () => {
       const parsed = detectAndParseWhatIfQuery(
         "What happens to my net worth if I purchase a car worth ₹10 lakh with a ₹3 lakh down payment?"
       );
       expect(parsed.isValid).toBe(true);
-      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+      const sim = await runDeterministicNlWhatIf(parsed, baseAuthoritative);
 
       expect(sim.accountingBreakdown?.upfrontCashOutflow).toBe(380000);
       expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(700000);
@@ -200,23 +210,23 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       expect(sim.delta?.immediate_net_worth_delta).toBe(-80000);
     });
 
-    it("models fully financed car purchase (zero down payment, 100% loan)", () => {
+    it("models fully financed car purchase (zero down payment, 100% loan)", async () => {
       const parsed = detectAndParseWhatIfQuery(
         "What if I buy a car worth ₹10 lakh fully financed?"
       );
       expect(parsed.isValid).toBe(true);
-      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+      const sim = await runDeterministicNlWhatIf(parsed, baseAuthoritative);
       expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(1000000);
       expect(sim.accountingBreakdown?.upfrontCashOutflow).toBe(80000); // only 8% RTO/registration
       expect(sim.delta?.immediate_net_worth_delta).toBe(-80000);
     });
 
-    it("models home purchase with stamp duty, loan EMI, and asset valuation", () => {
+    it("models home purchase with stamp duty, loan EMI, and asset valuation", async () => {
       const parsed = detectAndParseWhatIfQuery(
         "What happens if I buy a home worth ₹80 lakh with a ₹20 lakh down payment?"
       );
       expect(parsed.isValid).toBe(true);
-      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+      const sim = await runDeterministicNlWhatIf(parsed, baseAuthoritative);
       expect(sim.accountingBreakdown?.purchasedAssetInitialValue).toBe(8000000);
       expect(sim.accountingBreakdown?.transactionCosts).toBe(480000); // 6% stamp duty
       expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(6000000);
@@ -224,20 +234,20 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       expect(sim.accountingBreakdown?.purchasedAssetHorizonValue).toBeGreaterThan(8000000); // +4% p.a. growth
     });
 
-    it("models market decline, salary disruption, missing data, and rejects invalid/negative/extreme inputs", () => {
-      const mkt = runDeterministicNlWhatIf(
+    it("models market decline, salary disruption, missing data, and rejects invalid/negative/extreme inputs", async () => {
+      const mkt = await runDeterministicNlWhatIf(
         detectAndParseWhatIfQuery("What happens if my portfolio falls by 20%?"),
         baseAuthoritative
       );
       expect(mkt.delta?.immediate_net_worth_delta).toBe(-300000);
 
-      const sal = runDeterministicNlWhatIf(
+      const sal = await runDeterministicNlWhatIf(
         detectAndParseWhatIfQuery("What if salary drops by 30%?"),
         baseAuthoritative
       );
       expect(sal.simulated?.monthly_income).toBe(140000);
 
-      const missing = runDeterministicNlWhatIf(
+      const missing = await runDeterministicNlWhatIf(
         detectAndParseWhatIfQuery("What if my portfolio falls by 20%?"),
         { ...baseAuthoritative, hasAccountsData: false, hasCashflowData: false }
       );
@@ -610,10 +620,22 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
 
   describe("5. What-If Cashflow Deficit Burn, Logger PII Redaction & Vault Security", () => {
     it("accurately models EMI > savings, EMI > disposable income deficit burn, salary SIP coupling, and scenario bands", async () => {
-      const { simulateWhatIfScenarioTS } = await import("@/lib/engine/wealthForecastEngine");
-
       // EMI > disposable income: income 100k, expense 70k, savings 30k, new car loan 35L @9.5% 60m (~73.5k/mo EMI -> -43.5k/mo deficit)
-      const deficitSim = simulateWhatIfScenarioTS({
+      const deficitSim = await callPythonAfceAsgi<{
+        simulated: {
+          cumulative_cashflow_deficit: number;
+          cashflow_exhaustion_month: number;
+          effective_monthly_sip: number;
+        };
+        scenario_bands: {
+          optimistic: { projected_horizon_net_worth: number };
+          pessimistic: { projected_horizon_net_worth: number };
+        };
+        sensitivity_matrix: {
+          return_rate: Array<unknown>;
+          loan_rate: Array<unknown>;
+        };
+      }>("/api/py/calculations/scenario-simulate", {
         liquid_cash: 200000,
         invested_market_assets: 500000,
         other_assets: 0,
@@ -639,7 +661,10 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       expect(deficitSim.sensitivity_matrix.loan_rate).toHaveLength(3);
 
       // Salary hike couples into disposable cashflow & SIP capacity
-      const raiseSim = simulateWhatIfScenarioTS({
+      const raiseSim = await callPythonAfceAsgi<{
+        simulated: { effective_monthly_sip: number };
+        delta: { horizon_net_worth_delta: number };
+      }>("/api/py/calculations/scenario-simulate", {
         liquid_cash: 100000,
         invested_market_assets: 100000,
         monthly_income: 100000,

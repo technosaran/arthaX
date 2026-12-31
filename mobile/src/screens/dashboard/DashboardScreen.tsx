@@ -131,7 +131,7 @@ export const DashboardScreen = ({ navigation }: any) => {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={16} color="#34d399" />
               <Text style={{ fontSize: 12, color: '#94a3b8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6 }}>
-                Net Worth ({netWorthSource === 'LIVE_BFF' ? 'Live BFF' : netWorthSource === 'DEMO' ? 'Demo' : 'Offline AFCE'})
+                Net Worth ({netWorthSource === 'LIVE_BFF' ? 'Live BFF' : netWorthSource === 'DEMO' ? 'Demo' : 'Service Unavailable'})
               </Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(16, 185, 129, 0.2)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>

@@ -18,11 +18,29 @@ import {
   Trash2,
   TrendingUp,
 } from "lucide-react";
-import {
-  analyzeMutualFundOverlap,
-  comparePortfolioAgainstBenchmark,
-  REFERENCE_BENCHMARKS,
-} from "@/lib/engine/portfolioInsights";
+
+const REFERENCE_BENCHMARKS = [
+  { id: "NIFTY_50_TRI", name: "Nifty 50 TRI (Long-term Reference)", annualCagrPct: 12.5 },
+  { id: "CRISIL_GILT", name: "CRISIL 10Y Gilt Index Reference", annualCagrPct: 7.2 },
+  { id: "IN_INFLATION", name: "Indian CPI Inflation Reference", annualCagrPct: 6.0 },
+] as const;
+
+interface MutualFundOverlapReport {
+  fundCount: number;
+  pairs: Array<{ schemeA: string; schemeB: string; overlapScorePct: number; reason: string }>;
+  redundantPairCount: number;
+  amcConcentration: Array<{ amc: string; weightPct: number; value: number }>;
+  categoryConcentration: Array<{ category: string; weightPct: number; value: number }>;
+}
+
+interface BenchmarkComparisonResult {
+  portfolioReturnPct: number;
+  benchmarkName: string;
+  benchmarkReferenceAnnualPct: number;
+  excessReturnPct: number;
+  outperforming: boolean;
+  disclaimer: string;
+}
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -113,6 +131,8 @@ export interface PortfolioQuantMetrics {
     effective_number_of_bets: number;
     concentration_tier: string;
   };
+  mf_overlap?: MutualFundOverlapReport;
+  benchmark_comparison?: BenchmarkComparisonResult;
 }
 
 export interface MutualFundTransaction {
@@ -517,6 +537,21 @@ export default function MutualFundsSection() {
               holdings: enrichedHoldings,
               transactions,
               currency: "INR",
+              mf_funds: holdings
+                .filter((h) => Number(h.units) > 0 && h.scheme_name)
+                .map((h) => {
+                  const liveNav = quotes[h.scheme_code]?.currentNav || Number(h.current_nav) || Number(h.avg_nav) || 0;
+                  return {
+                    id: h.id,
+                    scheme_name: h.scheme_name,
+                    scheme_code: h.scheme_code,
+                    amc_name: h.fund_house,
+                    category: h.category,
+                    invested_amount: Number(h.invested_amount || 0),
+                    current_value: Number(h.units || 0) * liveNav,
+                  };
+                }),
+              benchmark_id: selectedBenchmark,
             }),
           });
           if (res.ok && !cancelled) {
@@ -539,7 +574,7 @@ export default function MutualFundsSection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [holdings, quotes, transactions]);
+  }, [holdings, quotes, transactions, selectedBenchmark]);
 
   const openEditMfModal = (h: MutualFundHolding) => {
     setEditingMf(h);
@@ -1587,27 +1622,21 @@ export default function MutualFundsSection() {
           {(() => {
             const activeMfs = holdings.filter((h) => Number(h.units) > 0);
             if (activeMfs.length === 0) return null;
-            const overlap = analyzeMutualFundOverlap(
-              activeMfs.map((h) => {
-                const live = quotes[h.scheme_code]?.currentNav || Number(h.current_nav) || Number(h.avg_nav) || 0;
-                return {
-                  id: h.id,
-                  scheme_name: h.scheme_name,
-                  scheme_code: h.scheme_code,
-                  amc_name: h.fund_house,
-                  category: h.category,
-                  invested_amount: Number(h.invested_amount || 0),
-                  current_value: Number(h.units || 0) * live,
-                };
-              })
-            );
-            const portReturnPct =
-              quantMetrics?.xirr_percent !== undefined && quantMetrics?.xirr_percent !== null
-                ? Number(quantMetrics.xirr_percent)
-                : Number(portfolioStats.totalPnLPercentDefined || 0);
-            const benchRes = comparePortfolioAgainstBenchmark(portReturnPct, selectedBenchmark);
+            const overlap = quantMetrics?.mf_overlap;
+            const benchRes = quantMetrics?.benchmark_comparison;
+            if (!overlap && !benchRes) {
+              return (
+                <div
+                  className="rounded-2xl border border-[var(--app-border)] p-4 text-xs text-[var(--app-muted)]"
+                  style={{ backgroundColor: "var(--app-card)" }}
+                >
+                  Portfolio overlap &amp; benchmark analytics are computed by Python AFCE and are currently unavailable.
+                </div>
+              );
+            }
             return (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {overlap && (
                 <div
                   className="rounded-2xl border border-[var(--app-border)] p-5 shadow-xs space-y-3"
                   style={{ backgroundColor: "var(--app-card)" }}
@@ -1641,7 +1670,9 @@ export default function MutualFundsSection() {
                     </div>
                   )}
                 </div>
+                )}
 
+                {benchRes && (
                 <div
                   className="rounded-2xl border border-[var(--app-border)] p-5 shadow-xs space-y-3"
                   style={{ backgroundColor: "var(--app-card)" }}
@@ -1680,6 +1711,7 @@ export default function MutualFundsSection() {
                   </div>
                   <p className="text-[10px] text-[var(--app-muted)]">{benchRes.disclaimer}</p>
                 </div>
+                )}
               </div>
             );
           })()}

@@ -5,11 +5,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { roundMoney, sumMoney } from "@/utils/money";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import {
-  calculateFdMaturityTS,
-  calculateFdPrematureWithdrawalTS,
-  compoundingPeriodsPerYear,
-} from "@/lib/engine/fixedIncomeEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
@@ -38,57 +34,129 @@ const UpdateFdSchema = CreateFdSchema.partial().extend({
   id: z.string().uuid(),
 });
 
-function enrichFdRow(fd: Record<string, unknown>) {
+interface PythonFdResult {
+  id?: string;
+  maturity: {
+    maturity_value: number;
+    interest_earned: number;
+    periodic_payout_amount?: number;
+    total_payout_received?: number;
+  };
+  premature: {
+    effective_rate_pct: number;
+    premature_value: number;
+    interest_earned: number;
+    full_maturity_value: number;
+    penalty_foregone_interest: number;
+  } | null;
+}
+
+function buildFdCalcInput(fd: Record<string, unknown>, id: string) {
   const principal = Number(fd.principal_amount ?? 0) || 0;
   const rate = Number(fd.interest_rate_pct ?? 0) || 0;
   const penalty = Number(fd.premature_penalty_pct ?? 1) || 0;
   const startMs = Date.parse(String(fd.start_date || ""));
   const matMs = Date.parse(String(fd.maturity_date || ""));
   const nowMs = Date.now();
-
   const totalDays =
     Number.isFinite(startMs) && Number.isFinite(matMs) && matMs > startMs
       ? Math.max(1, Math.round((matMs - startMs) / 86_400_000))
       : 365;
-  const elapsedDays =
-    Number.isFinite(startMs)
-      ? Math.max(0, Math.min(totalDays, Math.round((nowMs - startMs) / 86_400_000)))
-      : 0;
+  const elapsedDays = Number.isFinite(startMs)
+    ? Math.max(0, Math.min(totalDays, Math.round((nowMs - startMs) / 86_400_000)))
+    : 0;
   const daysToMaturity = Number.isFinite(matMs) ? Math.round((matMs - nowMs) / 86_400_000) : null;
-  const periods = compoundingPeriodsPerYear(String(fd.compounding_frequency || "QUARTERLY"));
   const payoutMethod = String(fd.payout_method || "CUMULATIVE").toUpperCase();
-
-  const matProj = calculateFdMaturityTS(principal, rate, totalDays, periods, null, 0, payoutMethod);
-  const premature = calculateFdPrematureWithdrawalTS({
-    principal,
-    contractedRatePct: rate,
-    penaltyPct: penalty,
-    elapsedDays,
-    totalTenureDays: totalDays,
-    compoundingFrequency: periods,
-    payoutMethod,
-  });
-
-  const storedMatAmt = Number(fd.maturity_amount ?? 0) || 0;
-  const effectiveMaturityAmt = storedMatAmt > 0 ? storedMatAmt : matProj.maturity_value;
-  const projectedInterest =
-    payoutMethod === "CUMULATIVE"
-      ? roundMoney(Math.max(0, effectiveMaturityAmt - principal))
-      : matProj.interest_earned;
+  const compounding = String(fd.compounding_frequency || "QUARTERLY").toUpperCase();
 
   return {
-    ...fd,
-    computed_maturity_amount: effectiveMaturityAmt,
-    projected_interest_earned: projectedInterest,
-    periodic_payout_amount: matProj.periodic_payout_amount ?? 0,
-    compounding_applied: payoutMethod === "CUMULATIVE",
-    current_accrued_value:
-      payoutMethod === "CUMULATIVE" && elapsedDays > 0
-        ? calculateFdMaturityTS(principal, rate, elapsedDays, periods, null, 0, "CUMULATIVE").maturity_value
-        : roundMoney(principal),
-    days_to_maturity: daysToMaturity,
-    premature_withdrawal_estimate: premature,
+    daysToMaturity,
+    elapsedDays,
+    payoutMethod,
+    principal,
+    input: {
+      id,
+      principal,
+      annual_rate_pct: rate,
+      tenure_days: totalDays,
+      compounding_frequency: compounding,
+      payout_method: payoutMethod,
+      premature_penalty_pct: penalty,
+      elapsed_days: elapsedDays,
+    },
   };
+}
+
+async function computeFdsWithPythonAfce(
+  rows: Array<Record<string, unknown>>,
+  userId: string
+): Promise<{ ok: true; enriched: Array<Record<string, unknown>> } | { ok: false; error: string }> {
+  if (rows.length === 0) return { ok: true, enriched: [] };
+
+  const specs = rows.map((row, idx) => buildFdCalcInput(row, String(row.id || idx)));
+  const fiCall = await invokePythonAfce<Record<string, unknown>>({
+    path: "/api/py/calculations/fixed-income",
+    userId,
+    method: "POST",
+    body: {
+      currency: "INR",
+      instruments: [],
+      fd_calculations: specs.flatMap((s) => {
+        const list = [s.input];
+        if (s.payoutMethod === "CUMULATIVE" && s.elapsedDays > 0) {
+          list.push({
+            ...s.input,
+            id: `${s.input.id}:accrued`,
+            tenure_days: s.elapsedDays,
+            elapsed_days: s.elapsedDays,
+          });
+        }
+        return list;
+      }),
+    },
+    timeoutMs: 4500,
+  });
+
+  if (!fiCall.ok || !fiCall.data) {
+    return { ok: false, error: fiCall.error || "Fixed-income calculation engine (Python AFCE) is unavailable." };
+  }
+
+  const unwrapped = unwrapPythonAfceData<{ fd_results?: PythonFdResult[] }>(fiCall.data);
+  const byId = new Map<string, PythonFdResult>();
+  for (const r of unwrapped.fd_results || []) {
+    if (r.id) byId.set(String(r.id), r);
+  }
+
+  const enriched = rows.map((fd, idx) => {
+    const spec = specs[idx];
+    const mainRes = byId.get(spec.input.id);
+    if (!mainRes) {
+      throw new Error(`Missing Python AFCE result for FD ${spec.input.id}`);
+    }
+    const accruedRes = byId.get(`${spec.input.id}:accrued`);
+    const storedMatAmt = Number(fd.maturity_amount ?? 0) || 0;
+    const effectiveMaturityAmt = storedMatAmt > 0 ? storedMatAmt : mainRes.maturity.maturity_value;
+    const projectedInterest =
+      spec.payoutMethod === "CUMULATIVE"
+        ? roundMoney(Math.max(0, effectiveMaturityAmt - spec.principal))
+        : mainRes.maturity.interest_earned;
+
+    return {
+      ...fd,
+      computed_maturity_amount: effectiveMaturityAmt,
+      projected_interest_earned: projectedInterest,
+      periodic_payout_amount: mainRes.maturity.periodic_payout_amount ?? 0,
+      compounding_applied: spec.payoutMethod === "CUMULATIVE",
+      current_accrued_value:
+        spec.payoutMethod === "CUMULATIVE" && spec.elapsedDays > 0 && accruedRes
+          ? accruedRes.maturity.maturity_value
+          : roundMoney(spec.principal),
+      days_to_maturity: spec.daysToMaturity,
+      premature_withdrawal_estimate: mainRes.premature,
+    };
+  });
+
+  return { ok: true, enriched };
 }
 
 export const GET = createApiRoute({
@@ -110,7 +178,7 @@ export const GET = createApiRoute({
       bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
       async (): Promise<
         | { ok: true; payload: Record<string, unknown> }
-        | { ok: false; errorStatus: 500 | 503; code: "SCHEMA_MIGRATION_PENDING" | "DATABASE_ERROR"; message: string }
+        | { ok: false; errorStatus: 500 | 503; code: "SCHEMA_MIGRATION_PENDING" | "DATABASE_ERROR" | "SERVICE_UNAVAILABLE"; message: string }
       > => {
         const { data, error } = await supabaseAdmin
           .from("fixed_deposits")
@@ -135,9 +203,21 @@ export const GET = createApiRoute({
           };
         }
 
-        const enriched = (data || []).map((row) => enrichFdRow(row as Record<string, unknown>));
+        const fdCalcRes = await computeFdsWithPythonAfce(
+          (data || []) as Array<Record<string, unknown>>,
+          userId!
+        );
+        if (!fdCalcRes.ok) {
+          return {
+            ok: false,
+            errorStatus: 503,
+            code: "SERVICE_UNAVAILABLE",
+            message: "Fixed-income calculation engine (Python AFCE) is temporarily unavailable.",
+          };
+        }
+        const enriched = fdCalcRes.enriched;
         const active = enriched.filter(
-          (f) => String((f as Record<string, unknown>).status || "ACTIVE") === "ACTIVE"
+          (f) => String(f.status || "ACTIVE") === "ACTIVE"
         );
 
         return {
@@ -145,17 +225,17 @@ export const GET = createApiRoute({
           payload: {
             fixedDeposits: enriched,
             summary: {
-              totalPrincipal: sumMoney(active.map((f) => roundMoney(Number((f as Record<string, unknown>).principal_amount) || 0))),
+              totalPrincipal: sumMoney(active.map((f) => roundMoney(Number(f.principal_amount) || 0))),
               unlinkedPrincipal: sumMoney(
                 active
-                  .filter((f) => !(f as Record<string, unknown>).linked_account_id)
-                  .map((f) => roundMoney(Number((f as Record<string, unknown>).principal_amount) || 0))
+                  .filter((f) => !f.linked_account_id)
+                  .map((f) => roundMoney(Number(f.principal_amount) || 0))
               ),
-              totalAccruedValue: sumMoney(active.map((f) => roundMoney(f.current_accrued_value || 0))),
-              totalMaturityValue: sumMoney(active.map((f) => roundMoney(f.computed_maturity_amount || 0))),
+              totalAccruedValue: sumMoney(active.map((f) => roundMoney(Number(f.current_accrued_value || 0)))),
+              totalMaturityValue: sumMoney(active.map((f) => roundMoney(Number(f.computed_maturity_amount || 0)))),
               activeCount: active.length,
               maturingWithin60d: active.filter(
-                (f) => f.days_to_maturity !== null && f.days_to_maturity >= 0 && f.days_to_maturity <= 60
+                (f) => typeof f.days_to_maturity === "number" && f.days_to_maturity >= 0 && f.days_to_maturity <= 60
               ).length,
             },
           },
@@ -205,17 +285,43 @@ export const POST = createApiRoute({
       1,
       Math.round((Date.parse(body.maturity_date) - Date.parse(body.start_date)) / 86_400_000)
     );
-    const computedMaturity =
-      body.maturity_amount ??
-      calculateFdMaturityTS(
-        body.principal_amount,
-        body.interest_rate_pct,
-        totalDays,
-        compoundingPeriodsPerYear(body.compounding_frequency),
-        null,
-        0,
-        body.payout_method
-      ).maturity_value;
+    let computedMaturity = body.maturity_amount;
+    if (computedMaturity === undefined || computedMaturity === null) {
+      const matCall = await invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/fixed-income",
+        userId: userId!,
+        method: "POST",
+        body: {
+          currency: "INR",
+          instruments: [],
+          fd_calculations: [
+            {
+              id: "new_fd",
+              principal: body.principal_amount,
+              annual_rate_pct: body.interest_rate_pct,
+              tenure_days: totalDays,
+              compounding_frequency: body.compounding_frequency,
+              payout_method: body.payout_method,
+            },
+          ],
+        },
+        timeoutMs: 4000,
+      });
+      if (!matCall.ok || !matCall.data) {
+        return apiError(
+          "Fixed-income calculation engine (Python AFCE) is temporarily unavailable.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
+      const unwrapped = unwrapPythonAfceData<{ fd_results?: PythonFdResult[] }>(matCall.data);
+      computedMaturity = unwrapped.fd_results?.[0]?.maturity?.maturity_value;
+      if (computedMaturity === undefined) {
+        return apiError("Failed to compute FD maturity via Python AFCE.", "SERVICE_UNAVAILABLE", 503, undefined, req);
+      }
+    }
 
     const { data, error } = await supabaseAdmin
       .from("fixed_deposits")
@@ -232,7 +338,9 @@ export const POST = createApiRoute({
     }
 
     await invalidateUserCaches(userId!, ["FIXED_DEPOSITS", "ANALYTICS", "PORTFOLIO"]);
-    return apiSuccess({ item: enrichFdRow(data as Record<string, unknown>) }, undefined, 201, req);
+    const enrichedRes = await computeFdsWithPythonAfce([data as Record<string, unknown>], userId!);
+    const item = enrichedRes.ok ? enrichedRes.enriched[0] : data;
+    return apiSuccess({ item }, undefined, 201, req);
   },
 });
 
@@ -288,17 +396,39 @@ export const PATCH = createApiRoute({
         1,
         Math.round((Date.parse(nextMaturityDate) - Date.parse(nextStartDate)) / 86_400_000)
       );
-      resolvedMaturityAmount = calculateFdMaturityTS(
-        Number(updates.principal_amount ?? existing.principal_amount ?? 0),
-        Number(updates.interest_rate_pct ?? existing.interest_rate_pct ?? 0),
-        totalDays,
-        compoundingPeriodsPerYear(
-          String(updates.compounding_frequency ?? existing.compounding_frequency ?? "QUARTERLY")
-        ),
-        null,
-        0,
-        String(updates.payout_method ?? existing.payout_method ?? "CUMULATIVE")
-      ).maturity_value;
+      const patchCall = await invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/fixed-income",
+        userId: userId!,
+        method: "POST",
+        body: {
+          currency: "INR",
+          instruments: [],
+          fd_calculations: [
+            {
+              id: "patch_fd",
+              principal: Number(updates.principal_amount ?? existing.principal_amount ?? 0),
+              annual_rate_pct: Number(updates.interest_rate_pct ?? existing.interest_rate_pct ?? 0),
+              tenure_days: totalDays,
+              compounding_frequency: String(
+                updates.compounding_frequency ?? existing.compounding_frequency ?? "QUARTERLY"
+              ),
+              payout_method: String(updates.payout_method ?? existing.payout_method ?? "CUMULATIVE"),
+            },
+          ],
+        },
+        timeoutMs: 4000,
+      });
+      if (!patchCall.ok || !patchCall.data) {
+        return apiError(
+          "Fixed-income calculation engine (Python AFCE) is temporarily unavailable.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
+      const unwrapped = unwrapPythonAfceData<{ fd_results?: PythonFdResult[] }>(patchCall.data);
+      resolvedMaturityAmount = unwrapped.fd_results?.[0]?.maturity?.maturity_value;
     }
 
     const { data, error } = await supabaseAdmin
@@ -321,7 +451,9 @@ export const PATCH = createApiRoute({
     }
 
     await invalidateUserCaches(userId!, ["FIXED_DEPOSITS", "ANALYTICS", "PORTFOLIO"]);
-    return apiSuccess({ item: enrichFdRow(data as Record<string, unknown>) }, undefined, 200, req);
+    const enrichedRes = await computeFdsWithPythonAfce([data as Record<string, unknown>], userId!);
+    const item = enrichedRes.ok ? enrichedRes.enriched[0] : data;
+    return apiSuccess({ item }, undefined, 200, req);
   },
 });
 

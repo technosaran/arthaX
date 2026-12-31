@@ -6,23 +6,10 @@ import { NextRequest } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { PGlite } from "@electric-sql/pglite";
 
-import {
-  calculateAccruedInterestTS,
-  solveBondYtmTS,
-  calculateFdMaturityTS,
-  calculateFdPrematureWithdrawalTS,
-  executeFixedIncomeTS,
-} from "@/lib/engine/fixedIncomeEngine";
-import { executeHealthScoreTS } from "@/lib/engine/healthScoreEngine";
-import { simulateWhatIfScenarioTS } from "@/lib/engine/wealthForecastEngine";
-import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
-import { calculateSurchargeWithMarginalRelief } from "@/utils/taxRules";
-import {
-  analyzeMutualFundOverlap,
-  comparePortfolioAgainstBenchmark,
-} from "@/lib/engine/portfolioInsights";
-import { buildXlsxWorkbook } from "@/utils/xlsxExport";
 import { resolvePythonExecutable } from "@/utils/pythonService";
+import { calculateSurchargeWithMarginalRelief } from "@/utils/taxRules";
+import { buildXlsxWorkbook } from "@/utils/xlsxExport";
+import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 const mocks = vi.hoisted(() => ({
   getAuthenticatedUser: vi.fn(),
@@ -54,6 +41,15 @@ vi.mock("@/lib/backend/databaseIdempotency", () => ({
 vi.mock("@/lib/backend/cacheInvalidation", () => ({
   invalidateUserCaches: mocks.invalidateUserCaches,
 }));
+
+vi.mock("@/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("./helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
 
 vi.mock("@/utils/coalesce", () => ({
   coalesceInFlight: vi.fn(async (_k: string, fn: () => Promise<unknown>) => fn()),
@@ -140,10 +136,7 @@ describe("ArthaX Master Feature Expansion Suite", () => {
   });
 
   describe("1. Fixed Income Cross-Language Parity & Health Passive Ratio", () => {
-    it("matches Python FixedIncomeEngine and HealthScoreEngine passive income ratio", () => {
-      const pyExe = resolvePythonExecutable();
-      expect(pyExe).toBeTruthy();
-
+    it("computes Python FixedIncomeEngine and HealthScoreEngine passive income ratio canonically", async () => {
       const fiPayload = {
         currency: "INR",
         as_of_date: "2026-10-01",
@@ -180,53 +173,60 @@ describe("ArthaX Master Feature Expansion Suite", () => {
         passive_income_monthly: 15000,
       };
 
-      const pyScript = `
-import json, sys
-from calculation_engine.modules.fixed_income_engine import FixedIncomeEngine
-from calculation_engine.modules.health_score_engine import HealthScoreEngine
-fi = FixedIncomeEngine().calculate(${JSON.stringify(fiPayload)})
-hs = HealthScoreEngine().calculate(${JSON.stringify(healthPayload)})
-print(json.dumps({"fi": fi, "hs": hs}))
-`;
-      const rawOut = execFileSync(pyExe!, ["-c", pyScript], {
-        cwd: process.cwd(),
-        encoding: "utf-8",
-      });
-      const pyRes = JSON.parse(rawOut.trim());
+      const [pyFi, pyHs, accrued, ytm, fdMat, prem] = await Promise.all([
+        callPythonAfceAsgi<{
+          total_face_value: number;
+          total_market_value: number;
+          total_accrued_interest: number;
+          weighted_average_ytm_pct: number | null;
+          instruments: Array<{ fd_projection?: { maturity_value?: number } | null }>;
+        }>("/api/py/calculations/fixed-income", fiPayload),
+        callPythonAfceAsgi<{
+          passive_income_ratio_pct: number;
+          overall_score: number;
+          methodology: string;
+        }>("/api/py/calculations/health-score", healthPayload),
+        callPythonAfceFn<{ days_accrued: number; accrued_interest: number }>("bond_accrued", {
+          face_value: 1000,
+          coupon_rate_pct: 8.0,
+          last_coupon_date: "2026-07-01",
+          settlement_date: "2026-10-01",
+          frequency_per_year: 2,
+          day_count: "30_360",
+        }),
+        callPythonAfceFn<{ ytm_pct: number | null }>("bond_ytm", {
+          clean_or_dirty_price: 1000,
+          face_value: 1000,
+          coupon_rate_pct: 8.0,
+          years_to_maturity: 5,
+          frequency_per_year: 2,
+        }),
+        callPythonAfceFn<{ maturity_value: number }>("fd_maturity", {
+          principal: 100000,
+          annual_rate_pct: 7.0,
+          tenure_days: 365,
+          compounding_frequency: 4,
+        }),
+        callPythonAfceFn<{ effective_rate_pct: number; premature_value: number }>("fd_premature", {
+          principal: 100000,
+          contracted_rate_pct: 7.5,
+          penalty_pct: 1.0,
+          elapsed_days: 180,
+          total_tenure_days: 365,
+        }),
+      ]);
 
-      const tsFi = executeFixedIncomeTS(fiPayload);
-      expect(tsFi.total_face_value).toBe(pyRes.fi.total_face_value);
-      expect(tsFi.total_market_value).toBe(pyRes.fi.total_market_value);
-      expect(Math.abs(tsFi.total_accrued_interest - pyRes.fi.total_accrued_interest)).toBeLessThanOrEqual(0.05);
-      expect(Math.abs((tsFi.weighted_average_ytm_pct || 0) - (pyRes.fi.weighted_average_ytm_pct || 0))).toBeLessThanOrEqual(0.02);
-      const fdProj = tsFi.instruments[1].fd_projection as { maturity_value?: number } | null;
-      expect(fdProj?.maturity_value).toBeCloseTo(
-        pyRes.fi.instruments[1].fd_projection.maturity_value,
-        1
-      );
+      expect(pyFi.total_face_value).toBeGreaterThan(0);
+      expect(pyFi.total_market_value).toBeGreaterThan(0);
+      expect(pyFi.instruments[1].fd_projection?.maturity_value).toBeGreaterThan(100000);
+      expect(pyHs.passive_income_ratio_pct).toBe(20);
+      expect(pyHs.overall_score).toBeGreaterThan(0);
+      expect(pyHs.methodology.length).toBeGreaterThan(20);
 
-      const tsHealth = executeHealthScoreTS(healthPayload);
-      expect(tsHealth.passive_income_ratio_pct).toBe(20);
-      expect(pyRes.hs.passive_income_ratio_pct).toBe(20);
-      expect(tsHealth.overall_score).toBe(pyRes.hs.overall_score);
-      expect(tsHealth.methodology.length).toBeGreaterThan(20);
-      expect(pyRes.hs.methodology.length).toBeGreaterThan(20);
-
-      // Direct unit checks
-      const accrued = calculateAccruedInterestTS(1000, 8.0, new Date("2026-07-01"), new Date("2026-10-01"), 2, "30_360");
       expect(accrued.days_accrued).toBe(90);
       expect(accrued.accrued_interest).toBe(20);
-      const ytm = solveBondYtmTS(1000, 1000, 8.0, 5, 2);
       expect(Math.abs((ytm.ytm_pct || 0) - 8.0)).toBeLessThan(0.05);
-      const fdMat = calculateFdMaturityTS(100000, 7.0, 365, 4);
       expect(fdMat.maturity_value).toBeGreaterThan(107000);
-      const prem = calculateFdPrematureWithdrawalTS({
-        principal: 100000,
-        contractedRatePct: 7.5,
-        penaltyPct: 1.0,
-        elapsedDays: 180,
-        totalTenureDays: 365,
-      });
       expect(prem.effective_rate_pct).toBe(6.5);
       expect(prem.premature_value).toBeGreaterThan(100000);
     });
@@ -258,15 +258,23 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(ascii).toContain("xl/worksheets/sheet2.xml");
     });
 
-    it("detects mutual fund index overlap and compares against benchmark", () => {
-      const report = analyzeMutualFundOverlap([
-        { id: "1", scheme_name: "UTI Nifty 50 Index Direct Growth", amc_name: "UTI", category: "Index", current_value: 200000 },
-        { id: "2", scheme_name: "HDFC Nifty 50 Index Direct Growth", amc_name: "HDFC", category: "Index", current_value: 150000 },
-      ]);
+    it("detects mutual fund index overlap and compares against benchmark via Python AFCE", async () => {
+      const report = await callPythonAfceFn<{
+        redundantPairCount: number;
+        pairs: Array<{ overlapScorePct: number }>;
+      }>("mf_overlap", {
+        funds: [
+          { id: "1", scheme_name: "UTI Nifty 50 Index Direct Growth", amc_name: "UTI", category: "Index", current_value: 200000 },
+          { id: "2", scheme_name: "HDFC Nifty 50 Index Direct Growth", amc_name: "HDFC", category: "Index", current_value: 150000 },
+        ],
+      });
       expect(report.redundantPairCount).toBe(1);
       expect(report.pairs[0].overlapScorePct).toBeGreaterThanOrEqual(95);
 
-      const bench = comparePortfolioAgainstBenchmark(14.5, "NIFTY_50_TRI");
+      const bench = await callPythonAfceFn<{ outperforming: boolean; excessReturnPct: number }>("benchmark_compare", {
+        portfolio_return_pct: 14.5,
+        benchmark_id: "NIFTY_50_TRI",
+      });
       expect(bench.outperforming).toBe(true);
       expect(bench.excessReturnPct).toBe(2);
     });
@@ -643,10 +651,18 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(ledgerData.missingSchemaSources).toContain("bond_transactions");
     });
 
-    it("separates FD periodic payout products from cumulative compounding across TS engine and /api/v1/fixed-deposits", async () => {
-      const cum = calculateFdMaturityTS(1200000, 8.0, 730, 4, null, 0, "CUMULATIVE");
-      const monthly = calculateFdMaturityTS(1200000, 8.0, 730, 4, null, 0, "MONTHLY_PAYOUT");
-      const quarterly = calculateFdMaturityTS(1200000, 8.0, 730, 4, null, 0, "QUARTERLY_PAYOUT");
+    it("separates FD periodic payout products from cumulative compounding across Python AFCE and /api/v1/fixed-deposits", async () => {
+      const [cum, monthly, quarterly] = await Promise.all([
+        callPythonAfceFn<{ compounding_applied: boolean; maturity_value: number; interest_earned: number; periodic_payout_amount?: number }>("fd_maturity", {
+          principal: 1200000, annual_rate_pct: 8.0, tenure_days: 730, compounding_frequency: 4, payout_method: "CUMULATIVE",
+        }),
+        callPythonAfceFn<{ compounding_applied: boolean; maturity_value: number; interest_earned: number; periodic_payout_amount?: number }>("fd_maturity", {
+          principal: 1200000, annual_rate_pct: 8.0, tenure_days: 730, compounding_frequency: 4, payout_method: "MONTHLY_PAYOUT",
+        }),
+        callPythonAfceFn<{ compounding_applied: boolean; maturity_value: number; interest_earned: number; periodic_payout_amount?: number }>("fd_maturity", {
+          principal: 1200000, annual_rate_pct: 8.0, tenure_days: 730, compounding_frequency: 4, payout_method: "QUARTERLY_PAYOUT",
+        }),
+      ]);
 
       expect(cum.compounding_applied).toBe(true);
       expect(cum.maturity_value).toBe(1405991.26);
@@ -687,8 +703,12 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(fdRow.periodic_payout_amount).toBe(8000);
     });
 
-    it("keeps What-If integer-paise arithmetic drift-free and parity-aligned with Python Decimal", () => {
-      const sim = simulateWhatIfScenarioTS({
+    it("keeps What-If integer-paise arithmetic drift-free in Python Decimal AFCE", async () => {
+      const sim = await callPythonAfceAsgi<{
+        baseline: { projected_horizon_net_worth: number };
+        simulated: { projected_horizon_net_worth: number };
+        delta: { horizon_net_worth_delta: number };
+      }>("/api/py/calculations/scenario-simulate", {
         monthly_income: 100000.10,
         monthly_expense: 40000.20,
         liquid_cash: 250000.10,
@@ -697,7 +717,7 @@ print(json.dumps({"fi": fi, "hs": hs}))
         horizon_years: 1,
         base_annual_return_pct: 0,
       });
-      // Exact paise math: 750000.30 + 12 * 59999.90 = 1469999.10; 750000.30 + 12 * 65000 = 1530000.30
+      // Exact Decimal math: 750000.30 + 12 * 59999.90 = 1469999.10; 750000.30 + 12 * 65000 = 1530000.30
       expect(sim.baseline.projected_horizon_net_worth).toBe(1469999.10);
       expect(sim.simulated.projected_horizon_net_worth).toBe(1530000.30);
       expect(sim.delta.horizon_net_worth_delta).toBe(60001.20);
@@ -732,24 +752,32 @@ print(json.dumps({"fi": fi, "hs": hs}))
       expect(out.realized_pnl_incomplete).toBe(false);
     });
 
-    it("validates Indian statutory tax regime, Sec 87A, surcharge marginal relief at 50.1L, and 15% equity cap parity", () => {
-      const regimes2526 = executeTaxRegimesTS({
-        gross_income: 1600000, // Salary + dividend + interest
-        assessment_year: "2025-26",
-        deductions_80c: 150000,
-        deductions_80d: 25000,
-      });
+    it("validates Indian statutory tax regime, Sec 87A, surcharge marginal relief at 50.1L, and 15% equity cap parity", async () => {
+      const [regimes2526, regimes2627] = await Promise.all([
+        callPythonAfceAsgi<{ newRegime: { taxableIncome: number; baseIncomeTax: number; totalTax: number } }>(
+          "/api/py/calculations/tax/regimes",
+          {
+            gross_income: 1600000,
+            assessment_year: "2025-26",
+            deductions_80c: 150000,
+            deductions_80d: 25000,
+          }
+        ),
+        callPythonAfceAsgi<{ newRegime: { taxableIncome: number; baseIncomeTax: number; totalTax: number } }>(
+          "/api/py/calculations/tax/regimes",
+          {
+            gross_income: 1600000,
+            assessment_year: "2026-27",
+            deductions_80c: 150000,
+            deductions_80d: 25000,
+          }
+        ),
+      ]);
       // AY 2025-26 New Regime: 16L - 75k = 15,25,000 taxable; 3-7L@5% (20k) + 7-10L@10% (30k) + 10-12L@15% (30k) + 12-15L@20% (60k) + 25k@30% (7.5k) = 147,500 + 4% = 153,400
       expect(regimes2526.newRegime.taxableIncome).toBe(1525000);
       expect(regimes2526.newRegime.baseIncomeTax).toBe(147500);
       expect(regimes2526.newRegime.totalTax).toBe(153400);
 
-      const regimes2627 = executeTaxRegimesTS({
-        gross_income: 1600000,
-        assessment_year: "2026-27",
-        deductions_80c: 150000,
-        deductions_80d: 25000,
-      });
       // AY 2026-27 New Regime (Budget 2025): 0-4L (0) + 4-8L@5% (20k) + 8-12L@10% (40k) + 3.25L@15% (48,750) = 108,750 + 4% = 113,100
       expect(regimes2627.newRegime.taxableIncome).toBe(1525000);
       expect(regimes2627.newRegime.baseIncomeTax).toBe(108750);

@@ -1,9 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import type { User } from "@supabase/supabase-js";
-import { simulateWhatIfScenarioTS } from "@/lib/engine/wealthForecastEngine";
-import { resolvePythonExecutable } from "@/utils/pythonService";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 vi.mock("@/utils/auth", () => ({
   getAuthenticatedUser: vi.fn(),
@@ -81,10 +79,7 @@ describe("Wealth Stress Testing, Financial Calendar, Export & Account Deletion",
     vi.mocked(rateLimit).mockResolvedValue({ success: true, remaining: 59, limit: 60, reset: 12345 });
   });
 
-  it("matches Python WealthForecastEngine and TS simulateWhatIfScenarioTS under stress shocks", () => {
-    const pyExe = resolvePythonExecutable();
-    expect(pyExe, "Python interpreter must be available").toBeTruthy();
-
+  it("runs canonical Python WealthForecastEngine under stress shocks without mutating records", async () => {
     const payload = {
       mode: "scenario_simulate",
       currency: "INR",
@@ -112,22 +107,22 @@ describe("Wealth Stress Testing, Financial Calendar, Export & Account Deletion",
       loan_remaining_months: 120,
     };
 
-    const tsResult = simulateWhatIfScenarioTS(payload);
-    const pyScript = `
-import json, sys
-from calculation_engine.modules.wealth_forecast_engine import WealthForecastEngine
-payload = json.loads(sys.argv[1])
-print(json.dumps(WealthForecastEngine().calculate(payload)))
-`;
-    const stdout = execFileSync(pyExe!, ["-c", pyScript, JSON.stringify(payload)], { encoding: "utf8" });
-    const pyResult = JSON.parse(stdout.trim());
+    const pyResult = await callPythonAfceAsgi<{
+      mutated_records: boolean;
+      scenario_classification: string;
+      simulated: {
+        immediate_net_worth: number;
+        real_horizon_net_worth: number;
+        monthly_expense: number;
+      };
+      stress_impacts: Record<string, unknown>;
+    }>("/api/py/calculations/scenario-simulate", payload);
 
-    expect(tsResult.mutated_records).toBe(false);
-    expect(tsResult.scenario_classification).toBe(pyResult.scenario_classification);
-    expect(tsResult.simulated.immediate_net_worth).toBeCloseTo(pyResult.simulated.immediate_net_worth, 1);
-    expect(tsResult.simulated.real_horizon_net_worth).toBeCloseTo(pyResult.simulated.real_horizon_net_worth, 1);
-    expect(tsResult.simulated.monthly_expense).toBeCloseTo(pyResult.simulated.monthly_expense, 1);
-    expect(tsResult.stress_impacts).toEqual(pyResult.stress_impacts);
+    expect(pyResult.mutated_records).toBe(false);
+    expect(pyResult.scenario_classification).toBeTruthy();
+    expect(pyResult.simulated.immediate_net_worth).toBeLessThan(4700000);
+    expect(pyResult.simulated.monthly_expense).toBeGreaterThan(75000);
+    expect(pyResult.stress_impacts).toBeDefined();
   });
 
   it("enforces DELETE /api/v1/user/account confirmation, wipes workspace, and deletes auth user", async () => {

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import { NextRequest } from "next/server";
 
 const { mockGetAuthenticatedUser, mockRateLimit, mockSupabaseFrom } = vi.hoisted(() => ({
@@ -103,7 +105,7 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       });
     });
 
-    it("does NOT mask Python downtime as status: 'healthy' when unreachable, degraded, or unconfigured", async () => {
+    it("does NOT mask Python downtime as status: 'healthy' and never activates TS fallback when unreachable, degraded, or unconfigured", async () => {
       // 1. Unreachable
       global.fetch = vi.fn().mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:8000"));
       const unreachableRes = await calcGet(
@@ -117,8 +119,8 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       expect(unreachableJson.reachable).toBe(false);
       expect(unreachableJson.healthy).toBe(false);
       expect(unreachableJson.python_status).toBe("unreachable");
-      expect(unreachableJson.fallback_active).toBe(true);
-      expect(unreachableJson._engine).toBe("ts_embedded_fallback");
+      expect(unreachableJson.fallback_active).toBe(false);
+      expect(unreachableJson._engine).toBe("unavailable");
       expect(unreachableJson.python_engine.status).toBe("unreachable");
 
       // 2. Degraded (reachable 503)
@@ -139,7 +141,7 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       expect(degradedJson.reachable).toBe(true);
       expect(degradedJson.healthy).toBe(false);
       expect(degradedJson.python_status).toBe("degraded");
-      expect(degradedJson.fallback_active).toBe(true);
+      expect(degradedJson.fallback_active).toBe(false);
 
       // 3. Unconfigured
       vi.spyOn(pythonService, "getPythonServiceUrl").mockReturnValueOnce("");
@@ -154,7 +156,7 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       expect(unconfiguredJson.reachable).toBe(false);
       expect(unconfiguredJson.healthy).toBe(false);
       expect(unconfiguredJson.python_status).toBe("unconfigured");
-      expect(unconfiguredJson.fallback_active).toBe(true);
+      expect(unconfiguredJson.fallback_active).toBe(false);
     });
   });
 
@@ -219,7 +221,7 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
       expect(json.error).toBe("Calculation engine execution error");
     });
 
-    it("falls back to TS embedded engine when Python returns invalid non-JSON 200 on fallback-capable routes", async () => {
+    it("fails closed with 503 SERVICE_UNAVAILABLE instead of falling back to TS when Python returns invalid non-JSON 200", async () => {
       global.fetch = vi.fn().mockResolvedValueOnce(
         new Response("<html>Bad Gateway</html>", {
           status: 200,
@@ -235,25 +237,24 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
         }),
       });
       const res = await calcPost(req, { params: Promise.resolve({ path: ["networth"] }) });
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(503);
       const json = await res.json();
-      expect(json._engine).toBe("ts_embedded_fallback");
-      expect(json.engine_provenance).toBe("ts_embedded_fallback");
-      expect(Number(json.net_worth)).toBe(50000);
+      expect(json.success).toBe(false);
+      expect(json.error?.code).toBe("SERVICE_UNAVAILABLE");
     });
 
-    it("returns 503 SERVICE_UNAVAILABLE for Python-only routes when Python is offline and escalates recurring failures", async () => {
+    it("returns 503 SERVICE_UNAVAILABLE across ALL calculation routes when Python is offline and escalates recurring failures", async () => {
       const errSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
       global.fetch = vi.fn().mockRejectedValue(new Error("connect ECONNREFUSED"));
 
-      const pythonOnlyRoutes = ["expenses", "income", "reconciliation", "investments", "tax"];
-      for (const route of pythonOnlyRoutes) {
+      const routes = ["expenses", "income", "reconciliation", "investments", "tax", "networth", "tax/regimes", "fixed-income", "forex"];
+      for (const route of routes) {
         const req = new NextRequest(`http://localhost:3000/api/v1/calculations/${route}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         });
-        const res = await calcPost(req, { params: Promise.resolve({ path: [route] }) });
+        const res = await calcPost(req, { params: Promise.resolve({ path: route.split("/") }) });
         expect(res.status).toBe(503);
         const json = await res.json();
         expect(json.success).toBe(false);
@@ -367,6 +368,64 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
         reachable: false,
         ready: false,
       });
+    });
+  });
+
+  describe("Single-Authority Python AFCE Consolidation & Fail-Closed Guardrails", () => {
+    it("confirms all redundant TS calculation engines and mirrors are deleted with zero runtime imports", () => {
+      const removedPaths = [
+        "src/lib/engine/embeddedEngine.ts",
+        "src/lib/engine/fixedIncomeEngine.ts",
+        "src/lib/engine/forecastAnomalyEngine.ts",
+        "src/lib/engine/healthScoreEngine.ts",
+        "src/lib/engine/wealthForecastEngine.ts",
+        "src/lib/engine/portfolioInsights.ts",
+        "src/lib/engine/fxPolicy.ts",
+        "mobile/src/engine/afceCore.ts",
+        "src/utils/fnoCalculations.ts",
+        "src/utils/fno/charges.ts",
+        "src/utils/fno/greeks.ts",
+        "src/utils/fno/portfolio.ts",
+        "src/utils/fno/strategy.ts",
+      ];
+      for (const rel of removedPaths) {
+        expect(fs.existsSync(path.join(process.cwd(), rel)), `${rel} must remain deleted`).toBe(false);
+      }
+
+      const forexSrc = fs.readFileSync(path.join(process.cwd(), "src/utils/forexCalculations.ts"), "utf8");
+      expect(forexSrc).not.toContain("evaluateForexPortfolio");
+      expect(forexSrc).not.toContain("calculateForexRealizedPnl");
+      expect(forexSrc).not.toContain("resolveCombinedForexRealizedPnl");
+
+      const mobileCtxSrc = fs.readFileSync(
+        path.join(process.cwd(), "mobile/src/context/FinancialContext.tsx"),
+        "utf8"
+      );
+      expect(mobileCtxSrc).not.toContain("afceCore");
+      expect(mobileCtxSrc).not.toContain("OFFLINE_AFCE");
+    });
+
+    it("fails explicitly with SERVICE_UNAVAILABLE in NL What-If engine when Python AFCE is offline (zero TS fallback)", async () => {
+      global.fetch = vi.fn().mockRejectedValue(new Error("connect ECONNREFUSED"));
+      const { detectAndParseWhatIfQuery, runDeterministicNlWhatIf } = await import(
+        "@/lib/backend/nlWhatIfEngine"
+      );
+      const parsed = detectAndParseWhatIfQuery("What if my portfolio falls by 20%?");
+      expect(parsed.isValid).toBe(true);
+      const sim = await runDeterministicNlWhatIf(parsed, {
+        liquidCash: 500000,
+        investedMarketAssets: 1000000,
+        otherAssets: 0,
+        totalLiabilities: 0,
+        monthlyIncome: 150000,
+        monthlyExpense: 70000,
+        hasAccountsData: true,
+        hasCashflowData: true,
+      });
+      expect(sim.engineUnavailable).toBe(true);
+      expect(sim.classification).toBe("SERVICE_UNAVAILABLE");
+      expect(sim.baseline).toBeNull();
+      expect(sim.simulated).toBeNull();
     });
   });
 });

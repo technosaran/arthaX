@@ -366,7 +366,7 @@ export const POST = createApiRoute({
     let liveSummary = "";
     let ragContext = "";
     let sources: Array<{ id: string; title: string; source: string; score: number }> = [];
-    let simulationResult: ReturnType<typeof runDeterministicNlWhatIf> | null = null;
+    let simulationResult: Awaited<ReturnType<typeof runDeterministicNlWhatIf>> | null = null;
 
     const whatIfIntent = detectAndParseWhatIfQuery(question);
 
@@ -395,7 +395,7 @@ export const POST = createApiRoute({
       }
 
       if (whatIfIntent.isWhatIf && baselineFinancials) {
-        simulationResult = runDeterministicNlWhatIf(whatIfIntent, baselineFinancials);
+        simulationResult = await runDeterministicNlWhatIf(whatIfIntent, baselineFinancials, userId!);
       }
 
       liveSummary = simulationResult
@@ -413,17 +413,21 @@ export const POST = createApiRoute({
         score: c.score,
       }));
       if (whatIfIntent.isWhatIf) {
-        simulationResult = runDeterministicNlWhatIf(whatIfIntent, {
-          liquidCash: 0,
-          investedMarketAssets: 0,
-          otherAssets: 0,
-          totalLiabilities: 0,
-          monthlyIncome: 0,
-          monthlyExpense: 0,
-          hasAccountsData: false,
-          hasCashflowData: false,
-          missingInformation: ["Live context disabled (includeLiveContext=false)."],
-        });
+        simulationResult = await runDeterministicNlWhatIf(
+          whatIfIntent,
+          {
+            liquidCash: 0,
+            investedMarketAssets: 0,
+            otherAssets: 0,
+            totalLiabilities: 0,
+            monthlyIncome: 0,
+            monthlyExpense: 0,
+            hasAccountsData: false,
+            hasCashflowData: false,
+            missingInformation: ["Live context disabled (includeLiveContext=false)."],
+          },
+          userId!
+        );
         liveSummary = simulationResult.summaryText;
       }
     }

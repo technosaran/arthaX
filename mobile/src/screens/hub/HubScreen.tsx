@@ -409,13 +409,15 @@ export const HubScreen = () => {
               1 / 3 / 5 / 10-Yr Forecast
             </Text>
             <Badge
-              label={forecastSource === 'SERVER_AFCE' ? 'AFCE Model' : 'Compound Est.'}
-              variant="primary"
+              label={forecastSource === 'SERVER_AFCE' ? 'AFCE Model' : forecastSource === 'DEMO' ? 'Demo' : 'AFCE Unavailable'}
+              variant={forecastSource === 'UNAVAILABLE' ? 'warning' : 'primary'}
               size="sm"
             />
           </View>
           <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 12 }}>
-            Assumption: 12% nominal return / 6% inflation on current surplus. Not guaranteed.
+            {forecastSource === 'UNAVAILABLE'
+              ? 'Python AFCE forecast service is temporarily unavailable. Connect to server to load authoritative projections.'
+              : 'Assumption: 12% nominal return / 6% inflation on current surplus. Not guaranteed.'}
           </Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {forecastMilestones.map((m) => (

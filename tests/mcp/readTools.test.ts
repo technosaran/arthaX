@@ -1,6 +1,16 @@
 import { describe, it, expect, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../src/types/database.types";
+
+vi.mock("../../src/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("../helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
+
 import { handleGetNetWorth } from "../../src/mcp/tools/netWorth";
 import { handleListAccounts } from "../../src/mcp/tools/accounts";
 import { handleGetHoldings } from "../../src/mcp/tools/holdings";

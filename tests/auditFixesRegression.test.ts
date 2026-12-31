@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import { calculateCryptoValuations, BinanceTicker } from "@/utils/binance";
-import { calculateZerodhaCharges, calculatePCR } from "@/utils/fnoCalculations";
+import { callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => {
   beforeEach(() => {
@@ -36,15 +36,24 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
     expect(ldbtc?.totalValueUsd).toBe(8000);
   });
 
-  it("guards negative/non-finite inputs in calculateZerodhaCharges and calculatePCR", () => {
-    const invalid = calculateZerodhaCharges("CE", "BUY", -10, 100);
-    expect(invalid.totalCharges).toBe(0);
-    expect(invalid.turnover).toBe(0);
+  it("guards negative/non-finite inputs in Python AFCE calculate_zerodha_charges", async () => {
+    const invalid = await callPythonAfceFn<{ total_charges: string; turnover: string }>("fno_charges", {
+      instrument_type: "CE",
+      side: "BUY",
+      quantity: -10,
+      price: 100,
+    });
+    expect(Number(invalid.total_charges)).toBe(0);
+    expect(Number(invalid.turnover)).toBe(0);
 
-    const nanRes = calculateZerodhaCharges("FUT", "SELL", Number.NaN, 1000);
-    expect(nanRes.totalCharges).toBe(0);
-
-    expect(calculatePCR(0, 1000)).toBe(1);
+    await expect(
+      callPythonAfceFn("fno_charges", {
+        instrument_type: "FUT",
+        side: "SELL",
+        quantity: "bad-input",
+        price: 1000,
+      })
+    ).rejects.toThrow();
   });
 
   it("analytics GET excludes family-tagged expenses & matches alias budget categories to BudgetEngine", async () => {

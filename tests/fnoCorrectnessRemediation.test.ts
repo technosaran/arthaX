@@ -4,11 +4,10 @@ import { PGlite } from "@electric-sql/pglite";
 import fs from "fs";
 import path from "path";
 import {
-  calculateNextExitExecutionMetrics,
-  calculateOptionGreeks,
-  evaluateFnoPortfolio,
-  reconcilePositionExecutions,
-} from "@/utils/fnoCalculations";
+  mapPythonFnoPortfolioToCamel,
+  mapPythonNextExitToCamel,
+} from "@/lib/backend/fnoMapper";
+import { callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 const mockAuthUser = vi.fn();
 const mockInvalidateCaches = vi.fn();
@@ -35,6 +34,15 @@ vi.mock("@/lib/backend/accountOwnership", () => ({
   verifyUserAccountOwnership: (...args: unknown[]) => mockVerifyAccount(...args),
 }));
 
+vi.mock("@/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("./helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
+
 vi.mock("@/utils/supabase/admin", () => ({
   supabaseAdmin: {
     from: mockSupabaseFrom,
@@ -52,8 +60,8 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
     mockInvalidateCaches.mockResolvedValue(undefined);
   });
 
-  it("removes hardcoded Greeks and ₹1.1L/lot margin assumptions across portfolio valuation", () => {
-    const res = evaluateFnoPortfolio({
+  it("removes hardcoded Greeks and ₹1.1L/lot margin assumptions across portfolio valuation", async () => {
+    const resRaw = await callPythonAfceFn<Record<string, unknown>>("fno_evaluate", {
       positions: [
         {
           id: "pos-short-ce",
@@ -84,8 +92,9 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
           status: "OPEN",
         },
       ],
-      valuationDate: "2026-12-17",
+      valuation_date: "2026-12-17",
     });
+    const res = mapPythonFnoPortfolioToCamel(resRaw);
 
     // Short CE has NO broker/user margin -> never fabricates 2 * 110000 = 220000
     const shortCe = res.positions.find((p) => p.positionId === "pos-short-ce")!;
@@ -119,43 +128,52 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
     expect(res.summary.theoreticalBsmGreeks.netDelta).toBeNull();
   });
 
-  it("uses broker-reported or user-supplied margin and distinguishes theoretical BSM vs broker Greeks", () => {
+  it("uses broker-reported or user-supplied margin and distinguishes theoretical BSM vs broker Greeks", async () => {
     const expiry = "2027-01-28";
     const valuationDate = "2026-12-17";
     const days = 42;
-    const expectedBsm = calculateOptionGreeks(24000, 24000, days / 365, 0.065, 0.18, "CE");
-
-    const res = evaluateFnoPortfolio({
-      positions: [
-        {
-          id: "pos-1",
-          symbol: "NIFTY",
-          instrument_type: "CE",
-          strike_price: 24000,
-          expiry_date: expiry,
-          side: "SELL",
-          lot_size: 25,
-          lots: 2,
-          quantity: 50,
-          avg_price: 220,
-          ltp: expectedBsm.theoreticalPrice,
-          status: "OPEN",
-          broker_margin: 185400,
-          margin_source: "BROKER_REPORTED",
-          underlying_spot: 24000,
-          implied_volatility: 0.18,
-          broker_greeks: {
-            delta: 0.54,
-            gamma: 0.0011,
-            theta_per_day: -14.2,
-            vega_per_1pct: 9.5,
-            rho: 3.8,
-            source: "ZERODHA_KITE",
-          },
-        },
-      ],
-      valuationDate,
+    const expectedBsm = await callPythonAfceFn<{ theoretical_price: number; delta: number }>("fno_greeks", {
+      spot: 24000,
+      strike: 24000,
+      time_to_expiry_years: days / 365,
+      risk_free_rate: 0.065,
+      volatility: 0.18,
+      option_type: "CE",
     });
+
+    const res = mapPythonFnoPortfolioToCamel(
+      await callPythonAfceFn<Record<string, unknown>>("fno_evaluate", {
+        positions: [
+          {
+            id: "pos-1",
+            symbol: "NIFTY",
+            instrument_type: "CE",
+            strike_price: 24000,
+            expiry_date: expiry,
+            side: "SELL",
+            lot_size: 25,
+            lots: 2,
+            quantity: 50,
+            avg_price: 220,
+            ltp: expectedBsm.theoretical_price,
+            status: "OPEN",
+            broker_margin: 185400,
+            margin_source: "BROKER_REPORTED",
+            underlying_spot: 24000,
+            implied_volatility: 0.18,
+            broker_greeks: {
+              delta: 0.54,
+              gamma: 0.0011,
+              theta_per_day: -14.2,
+              vega_per_1pct: 9.5,
+              rho: 3.8,
+              source: "ZERODHA_KITE",
+            },
+          },
+        ],
+        valuation_date: valuationDate,
+      })
+    );
 
     const p = res.positions[0];
     expect(p.capitalDeployed).toBe(185400);
@@ -175,7 +193,7 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
     expect(res.summary.brokerReportedGreeks.sources).toEqual(["ZERODHA_KITE"]);
   });
 
-  it("reconciles realized P&L across partial exits, multiple entries (FIFO & weighted average), and deduplicates execution_id", () => {
+  it("reconciles realized P&L across partial exits, multiple entries (FIFO & weighted average), and deduplicates execution_id", async () => {
     const executions = [
       {
         execution_id: "ex-1",
@@ -229,77 +247,76 @@ describe("Section 1 — F&O Financial Correctness Remediation", () => {
       },
     ];
 
-    const fifo = reconcilePositionExecutions({
-      positionId: "pos-1",
-      positionSide: "BUY",
-      instrumentType: "CE",
+    const fifoRaw = await callPythonAfceFn<Record<string, unknown>>("fno_reconcile", {
+      position_id: "pos-1",
+      position_side: "BUY",
+      instrument_type: "CE",
       executions,
-      costMethod: "FIFO",
+      cost_method: "FIFO",
     });
 
-    expect(fifo.duplicateExecutionCount).toBe(1);
-    expect(fifo.duplicateExecutionIds).toEqual(["ex-1"]);
-    expect(fifo.openQuantity).toBe(25);
-    expect(fifo.closedQuantity).toBe(75);
-    expect(fifo.status).toBe("OPEN");
-    expect(fifo.avgEntryPrice).toBe(140); // remaining 25 are from second lot @ 140
-    // Lot 1 (50 @ 100, ch 20): 25 exited @ 160 => gross 1500, ch alloc 10; 25 exited @ 180 => gross 2000, ch alloc 10
-    // Lot 2 (50 @ 140, ch 20): 25 exited @ 180 => gross 1000, ch alloc 10
-    // Gross = 4500; Exit brokerage = 20 + 20 = 40; Alloc entry = 30 => Net = 4430
-    expect(fifo.grossRealizedPnl).toBe(4500);
-    expect(fifo.netRealizedPnl).toBe(4430);
-    expect(fifo.remainingUnallocatedEntryCharges).toBe(10);
+    expect(fifoRaw.duplicate_execution_count).toBe(1);
+    expect(fifoRaw.duplicate_execution_ids).toEqual(["ex-1"]);
+    expect(fifoRaw.open_quantity).toBe(25);
+    expect(fifoRaw.closed_quantity).toBe(75);
+    expect(fifoRaw.status).toBe("OPEN");
+    expect(fifoRaw.avg_entry_price).toBe(140);
+    expect(Number(fifoRaw.gross_realized_pnl)).toBe(4500);
+    expect(Number(fifoRaw.net_realized_pnl)).toBe(4430);
+    expect(Number(fifoRaw.remaining_unallocated_entry_charges)).toBe(10);
 
-    const wavg = reconcilePositionExecutions({
-      positionId: "pos-1",
-      positionSide: "BUY",
-      instrumentType: "CE",
+    const wavgRaw = await callPythonAfceFn<Record<string, unknown>>("fno_reconcile", {
+      position_id: "pos-1",
+      position_side: "BUY",
+      instrument_type: "CE",
       executions,
-      costMethod: "WEIGHTED_AVERAGE",
+      cost_method: "WEIGHTED_AVERAGE",
     });
-    // Avg cost across 100 qty = (50*100 + 50*140)/100 = 120
-    // 25 @ 160 => 1000; 50 @ 180 => 3000 => Gross = 4000
-    expect(wavg.avgEntryPrice).toBe(120);
-    expect(wavg.grossRealizedPnl).toBe(4000);
-    expect(wavg.openQuantity).toBe(25);
+    expect(wavgRaw.avg_entry_price).toBe(120);
+    expect(Number(wavgRaw.gross_realized_pnl)).toBe(4000);
+    expect(wavgRaw.open_quantity).toBe(25);
 
-    const nextExit = calculateNextExitExecutionMetrics({
-      position: {
-        id: "pos-1",
-        instrument_type: "CE",
-        side: "BUY",
-        quantity: 25,
-        original_quantity: 100,
-        closed_quantity: 75,
-        avg_price: 120,
-      },
-      existingExecutions: executions,
-      exitQuantity: 25,
-      exitPrice: 200,
-      executionId: "ex-3", // duplicate must short-circuit
-    });
+    const nextExit = mapPythonNextExitToCamel(
+      await callPythonAfceFn<Record<string, unknown>>("fno_next_exit", {
+        position: {
+          id: "pos-1",
+          instrument_type: "CE",
+          side: "BUY",
+          quantity: 25,
+          original_quantity: 100,
+          closed_quantity: 75,
+          avg_price: 120,
+        },
+        existing_executions: executions,
+        exit_quantity: 25,
+        exit_price: 200,
+        execution_id: "ex-3",
+      })
+    );
     expect(nextExit.isDuplicateExecutionId).toBe(true);
   });
 
-  it("supports fnoCalculations portfolio_valuation & execution_reconciliation parity", () => {
-    const pv = evaluateFnoPortfolio({
-      positions: [
-        {
-          id: "p1",
-          symbol: "NIFTY",
-          instrument_type: "FUT",
-          expiry_date: "2027-01-28",
-          side: "SELL",
-          lot_size: 25,
-          lots: 1,
-          quantity: 25,
-          avg_price: 24000,
-          ltp: 23900,
-          status: "OPEN",
-        },
-      ],
-      valuationDate: "2026-12-17",
-    });
+  it("supports Python F&O portfolio_valuation & execution_reconciliation parity", async () => {
+    const pv = mapPythonFnoPortfolioToCamel(
+      await callPythonAfceFn<Record<string, unknown>>("fno_evaluate", {
+        positions: [
+          {
+            id: "p1",
+            symbol: "NIFTY",
+            instrument_type: "FUT",
+            expiry_date: "2027-01-28",
+            side: "SELL",
+            lot_size: 25,
+            lots: 1,
+            quantity: 25,
+            avg_price: 24000,
+            ltp: 23900,
+            status: "OPEN",
+          },
+        ],
+        valuation_date: "2026-12-17",
+      })
+    );
     expect(pv.summary.marginStatus).toBe("UNAVAILABLE");
     expect(pv.summary.totalCapitalDeployed).toBeNull();
     expect(pv.summary.totalUnrealizedPnL).toBe(2500);

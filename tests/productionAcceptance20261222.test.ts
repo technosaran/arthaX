@@ -4,9 +4,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import type { User } from "@supabase/supabase-js";
 
-import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
-import { calculateFdMaturityTS, solveBondYtmTS } from "@/lib/engine/fixedIncomeEngine";
 import { summarizeAccountBalances } from "@/utils/money";
+import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 const TEST_USER_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_ACCOUNT_ID = "99999999-9999-4999-8999-999999999999";
@@ -45,6 +44,15 @@ vi.mock("@/lib/backend/databaseIdempotency", () => ({
 vi.mock("@/lib/backend/cacheInvalidation", () => ({
   invalidateUserCaches: mocks.invalidateUserCaches,
 }));
+
+vi.mock("@/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("./helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
 
 vi.mock("@/lib/backend/storageCleanup", () => ({
   bestEffortRevokeExternalIntegrations: mocks.bestEffortRevokeExternalIntegrations,
@@ -243,7 +251,15 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
       })
     );
     expect(postRes.status).toBe(201);
-    const expectedNonCumulative = calculateFdMaturityTS(100000, 8, 365, 4, null, 0, "QUARTERLY_PAYOUT").maturity_value;
+    const expectedNonCumulative = (
+      await callPythonAfceFn<{ maturity_value: number }>("fd_maturity", {
+        principal: 100000,
+        annual_rate_pct: 8,
+        tenure_days: 365,
+        compounding_frequency: 4,
+        payout_method: "QUARTERLY_PAYOUT",
+      })
+    ).maturity_value;
     expect(insertedRows[0]?.maturity_amount).toBe(expectedNonCumulative);
     expect(insertedRows[0]?.maturity_amount).toBe(100000);
 
@@ -286,9 +302,16 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
     );
     expect(ratePatch.status).toBe(200);
     const rateJson = await ratePatch.json();
-    expect(rateJson.data.item.maturity_amount).toBe(
-      calculateFdMaturityTS(100000, 9, 365, 4, null, 0, "CUMULATIVE").maturity_value
-    );
+    const expectedRateMat = (
+      await callPythonAfceFn<{ maturity_value: number }>("fd_maturity", {
+        principal: 100000,
+        annual_rate_pct: 9,
+        tenure_days: 365,
+        compounding_frequency: 4,
+        payout_method: "CUMULATIVE",
+      })
+    ).maturity_value;
+    expect(rateJson.data.item.maturity_amount).toBe(expectedRateMat);
   });
 
   it("blocks cross-tenant linked_loan_id and linked_insurance_id in PATCH /api/v1/vehicles", async () => {
@@ -493,15 +516,24 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
     expect(json.data.simulation.baseline.immediate_net_worth).toBe(851000);
   });
 
-  it("reports NOT_CONVERGED when Bond YTM target price is unreachable and aligns credit-named account liability across TS engines", () => {
-    const unreachable = solveBondYtmTS(1, 100000, 10, 5, 2);
+  it("reports NOT_CONVERGED when Bond YTM target price is unreachable and aligns credit-named account liability in Python AFCE", async () => {
+    const unreachable = await callPythonAfceFn<{ status: string }>("bond_ytm", {
+      clean_or_dirty_price: 1,
+      face_value: 100000,
+      coupon_rate_pct: 10,
+      years_to_maturity: 5,
+      frequency_per_year: 2,
+    });
     expect(unreachable.status).toBe("NOT_CONVERGED");
 
     const accounts = [
       { id: "a1", name: "HDFC Savings", type: "bank", classification: "", balance: 100000 },
       { id: "a2", name: "HDFC Credit Card", type: "bank", classification: "", balance: 25000 },
     ];
-    const netWorthOut = executeNetWorthTS({ accounts });
+    const netWorthOut = await callPythonAfceAsgi<{ total_assets: string; total_liabilities: string }>(
+      "/api/py/calculations/networth",
+      { accounts }
+    );
     const summaryOut = summarizeAccountBalances(accounts);
     expect(netWorthOut.total_assets).toBe("100000.00");
     expect(netWorthOut.total_liabilities).toBe("25000.00");

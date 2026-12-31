@@ -10,8 +10,7 @@ import {
   getSignedNetExpenseAmount,
   parseExpenseSemantics,
 } from "@/utils/transactionSemantics";
-import { executeHealthScoreTS } from "@/lib/engine/healthScoreEngine";
-import { forecastCashflow306090TS } from "@/lib/engine/wealthForecastEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 
 export interface RagDocumentChunk {
   id: string;
@@ -1002,29 +1001,65 @@ export async function buildLiveUserRagContext(
         ? sleeveVals.reduce((s, v) => s + ((v / invSum) * 100) ** 2, 0)
         : null;
 
-    const healthScore = executeHealthScoreTS({
-      monthly_income: totalIncome > 0 ? totalIncome : null,
-      monthly_expense: totalExpense > 0 ? totalExpense : avgMonthlySpend > 0 ? avgMonthlySpend : null,
-      liquid_cash: liquidCashTotal,
-      total_assets: totalAssetsEst > 0 ? totalAssetsEst : null,
-      total_liabilities: totalLiabilitiesVal,
-      hhi_score: hhiApprox !== null ? Math.round(hhiApprox) : null,
-      asset_sleeves_count: sleevesCount > 0 ? sleevesCount : null,
-      monthly_expense_history: monthlyExpenseVals.length >= 3 ? monthlyExpenseVals : null,
-      credit_limit: totalCreditLimit > 0 ? totalCreditLimit : null,
-      credit_used: totalCreditLimit > 0 ? totalCreditUsed : null,
-    });
+    const [healthCall, cashflowCall] = await Promise.all([
+      invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/health-score",
+        userId,
+        method: "POST",
+        body: {
+          ...(totalIncome > 0 ? { monthly_income: totalIncome } : {}),
+          ...(totalExpense > 0 || avgMonthlySpend > 0
+            ? { monthly_expense: totalExpense > 0 ? totalExpense : avgMonthlySpend }
+            : {}),
+          liquid_cash: liquidCashTotal,
+          ...(totalAssetsEst > 0 ? { total_assets: totalAssetsEst } : {}),
+          total_liabilities: totalLiabilitiesVal,
+          ...(hhiApprox !== null ? { hhi_score: Math.round(hhiApprox) } : {}),
+          ...(sleevesCount > 0 ? { asset_sleeves_count: sleevesCount } : {}),
+          ...(monthlyExpenseVals.length >= 3 ? { monthly_expense_history: monthlyExpenseVals } : {}),
+          ...(totalCreditLimit > 0 ? { credit_limit: totalCreditLimit, credit_used: totalCreditUsed } : {}),
+        },
+        timeoutMs: 3500,
+      }),
+      invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/forecast/cashflow",
+        userId,
+        method: "POST",
+        body: {
+          liquid_cash: liquidCashTotal,
+          expected_monthly_income: totalIncome,
+          predicted_variable_monthly_spend: avgMonthlySpend,
+          upcoming_bills_30d: totalCreditUsed,
+        },
+        timeoutMs: 3500,
+      }),
+    ]);
 
-    const cashflowForecast = forecastCashflow306090TS({
-      liquid_cash: liquidCashTotal,
-      expected_monthly_income: totalIncome,
-      predicted_variable_monthly_spend: avgMonthlySpend,
-      upcoming_bills_30d: totalCreditUsed,
-    });
+    const healthScore = healthCall.ok && healthCall.data
+      ? unwrapPythonAfceData<{
+          overall_score?: number | null;
+          grade?: string;
+          data_completeness_pct?: number;
+          positive_drivers?: string[];
+          negative_drivers?: string[];
+        }>(healthCall.data)
+      : null;
 
-    const h30 = cashflowForecast.horizons[0];
-    const h60 = cashflowForecast.horizons[1];
-    const h90 = cashflowForecast.horizons[2];
+    const cashflowForecast = cashflowCall.ok && cashflowCall.data
+      ? unwrapPythonAfceData<{
+          horizons?: Array<{ projected_cash_balance?: number }>;
+          shortfall_warnings?: string[];
+        }>(cashflowCall.data)
+      : null;
+
+    const horizons = Array.isArray(cashflowForecast?.horizons) ? cashflowForecast!.horizons : [];
+    const h30 = horizons[0];
+    const h60 = horizons[1];
+    const h90 = horizons[2];
+
+    const drivers = healthScore
+      ? [...(healthScore.positive_drivers || []), ...(healthScore.negative_drivers || [])].slice(0, 4)
+      : [];
 
     userChunks.push({
       id: "user-health-and-forecast",
@@ -1032,8 +1067,12 @@ export async function buildLiveUserRagContext(
       title: "Verified Net Worth, Financial Health Score & 30/60/90 Cash Forecast",
       content:
         `[FACT] Liquid Cash: ₹${Math.round(liquidCashTotal).toLocaleString("en-IN")}, Total Assets (est. INR ex-crypto): ₹${Math.round(totalAssetsEst).toLocaleString("en-IN")}, Liabilities: ₹${Math.round(totalLiabilitiesVal).toLocaleString("en-IN")}, Net Worth: ₹${Math.round(netWorthEst).toLocaleString("en-IN")}. ` +
-        `[FACT] Financial Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade}, completeness ${healthScore.data_completeness_pct}%). Drivers: ${healthScore.positive_drivers.concat(healthScore.negative_drivers).slice(0, 4).join("; ") || "Insufficient history"}. ` +
-        `[PREDICTION] 30/60/90-day projected cash balance: 30d ₹${Math.round(h30?.projected_cash_balance || 0).toLocaleString("en-IN")}, 60d ₹${Math.round(h60?.projected_cash_balance || 0).toLocaleString("en-IN")}, 90d ₹${Math.round(h90?.projected_cash_balance || 0).toLocaleString("en-IN")}.`,
+        (healthScore
+          ? `[FACT] Financial Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade ?? "N/A"}, completeness ${healthScore.data_completeness_pct ?? 0}%). Drivers: ${drivers.join("; ") || "Insufficient history"}. `
+          : `[UNAVAILABLE] Financial Health Score calculation engine (Python AFCE) is temporarily unavailable. `) +
+        (cashflowForecast && horizons.length >= 3
+          ? `[PREDICTION] 30/60/90-day projected cash balance: 30d ₹${Math.round(Number(h30?.projected_cash_balance || 0)).toLocaleString("en-IN")}, 60d ₹${Math.round(Number(h60?.projected_cash_balance || 0)).toLocaleString("en-IN")}, 90d ₹${Math.round(Number(h90?.projected_cash_balance || 0)).toLocaleString("en-IN")}.`
+          : `[UNAVAILABLE] 30/60/90-day cashflow forecast calculation engine (Python AFCE) is temporarily unavailable.`),
       tags: ["net", "worth", "health", "score", "forecast", "runway", "cashflow", "30", "60", "90", "fall", "20%", "shock", "obligations"],
     });
 
@@ -1056,7 +1095,7 @@ export async function buildLiveUserRagContext(
     if (hhiApprox !== null && hhiApprox > 2500) {
       automatedInsights.push(`[ESTIMATE] Portfolio concentration warning (HHI ${Math.round(hhiApprox)} > 2500).`);
     }
-    if (cashflowForecast.shortfall_warnings.length > 0) {
+    if (cashflowForecast?.shortfall_warnings && cashflowForecast.shortfall_warnings.length > 0) {
       automatedInsights.push(`[PREDICTION] ${cashflowForecast.shortfall_warnings[0]}`);
     }
     if (automatedInsights.length > 0) {
@@ -1072,7 +1111,9 @@ export async function buildLiveUserRagContext(
     const rag = await retrieveFinancialRagHybridAsync(query, userChunks, 5);
     const liveSummary = [
       `[FACT] Net Worth (INR ex-crypto): ₹${Math.round(netWorthEst).toLocaleString("en-IN")}`,
-      `Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade})`,
+      healthScore
+        ? `Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade ?? "N/A"})`
+        : "Health Score: Unavailable (Python AFCE offline)",
       `Month (${currentMonth}) Income: ₹${Math.round(totalIncome).toLocaleString("en-IN")}`,
       `Net Expense: ₹${Math.round(totalExpense).toLocaleString("en-IN")}`,
       topCats.length > 0 ? `Top Categories: ${topCats.slice(0, 3).join(", ")}` : "",

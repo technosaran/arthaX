@@ -1533,6 +1533,150 @@ def reconcile_position_executions(
     }
 
 
+def calculate_next_exit_execution_metrics(
+    position: Dict[str, Any],
+    existing_executions: List[Dict[str, Any]],
+    exit_quantity: float,
+    exit_price: float,
+    execution_id: Optional[str] = None,
+    cost_method: str = "FIFO",
+    executed_at: Optional[str] = None,
+    contract_charges: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Computes realized P&L and proportional entry-charge allocation for a prospective
+    exit / partial-exit execution using canonical reconcile_position_executions.
+    """
+    inst = _validate_instrument_type(position.get("instrument_type") or "")
+    pos_side = _validate_side(position.get("side") or "")
+    exit_side = "SELL" if pos_side == "BUY" else "BUY"
+    exit_qty = float(exit_quantity)
+    exit_px = float(exit_price)
+
+    raw_charges = resolve_contract_or_estimated_fno_charges(
+        inst,
+        exit_side,
+        exit_qty,
+        exit_px,
+        contract_charges=contract_charges,
+        trade_date=executed_at,
+    )
+    exit_charges = {
+        k: (str(v) if isinstance(v, Decimal) else v)
+        for k, v in raw_charges.items()
+    }
+
+    norm_exec_id = str(execution_id).strip() if execution_id else ""
+    if norm_exec_id and any(
+        str(e.get("execution_id") or "").strip() == norm_exec_id
+        for e in existing_executions
+    ):
+        return {
+            "is_duplicate_execution_id": True,
+            "exit_side": exit_side,
+            "exit_charges": exit_charges,
+            "allocated_entry_charges": "0.00",
+            "gross_pnl": "0.00",
+            "net_pnl": "0.00",
+            "remaining_quantity": float(position.get("quantity") or 0),
+            "is_full_close": False,
+            "exceeds_open_quantity": False,
+        }
+
+    has_entry_exec = any(
+        str(e.get("action") or "").strip().upper() in ("ENTRY", "ADD")
+        for e in existing_executions
+    )
+    orig_raw = position.get("original_quantity")
+    pos_qty = float(position.get("quantity") or 0)
+    closed_qty = float(position.get("closed_quantity") or 0)
+    seeded_original_qty = (
+        float(orig_raw)
+        if orig_raw is not None and float(orig_raw) > 0
+        else round(pos_qty + closed_qty, 4)
+    )
+    seed_entry_lot = None
+    if not has_entry_exec:
+        avg_p = float(position.get("avg_price") or 0)
+        entry_ch = calculate_zerodha_charges(
+            inst,
+            pos_side,
+            seeded_original_qty,
+            avg_p,
+            trade_date=position.get("entry_date") or position.get("created_at"),
+        )["total_charges"]
+        seed_entry_lot = {
+            "quantity": seeded_original_qty,
+            "avg_price": avg_p,
+            "entry_charges": str(entry_ch),
+        }
+
+    before_state = reconcile_position_executions(
+        executions=existing_executions,
+        position_id=str(position.get("id") or ""),
+        position_side=pos_side,
+        instrument_type=inst,
+        cost_method=cost_method,
+        auto_compute_charges=True,
+        seed_entry_lot=seed_entry_lot,
+    )
+    current_open_qty = (
+        before_state["open_quantity"] if before_state["open_quantity"] > 0 else pos_qty
+    )
+    if exit_qty > current_open_qty + 1e-6:
+        return {
+            "is_duplicate_execution_id": False,
+            "exit_side": exit_side,
+            "exit_charges": exit_charges,
+            "allocated_entry_charges": "0.00",
+            "gross_pnl": "0.00",
+            "net_pnl": "0.00",
+            "remaining_quantity": current_open_qty,
+            "is_full_close": False,
+            "exceeds_open_quantity": True,
+        }
+
+    is_full = abs(current_open_qty - exit_qty) <= 1e-6
+    synthetic_exec = {
+        "execution_id": norm_exec_id or "__pending_exit__",
+        "position_id": str(position.get("id") or ""),
+        "instrument_type": inst,
+        "side": exit_side,
+        "action": "EXIT" if is_full else "PARTIAL_EXIT",
+        "quantity": exit_qty,
+        "price": exit_px,
+        "brokerage": exit_charges["brokerage"],
+        "exchange_charges": exit_charges["exchange_charges"],
+        "sebi_charges": exit_charges["sebi_charges"],
+        "stamp_duty": exit_charges["stamp_duty"],
+        "gst": exit_charges["gst"],
+        "stt": exit_charges["stt"],
+        "executed_at": executed_at or datetime.now(timezone.utc).isoformat(),
+    }
+    after_state = reconcile_position_executions(
+        executions=[*existing_executions, synthetic_exec],
+        position_id=str(position.get("id") or ""),
+        position_side=pos_side,
+        instrument_type=inst,
+        cost_method=cost_method,
+        auto_compute_charges=True,
+        seed_entry_lot=seed_entry_lot,
+    )
+    latest = after_state["executions"][-1]
+    remaining_quantity = round(max(0.0, current_open_qty - exit_qty), 4)
+    return {
+        "is_duplicate_execution_id": False,
+        "exit_side": exit_side,
+        "exit_charges": exit_charges,
+        "allocated_entry_charges": latest["allocated_entry_charges"],
+        "gross_pnl": latest["gross_pnl"],
+        "net_pnl": latest["net_pnl"],
+        "remaining_quantity": remaining_quantity,
+        "is_full_close": remaining_quantity <= 1e-6,
+        "exceeds_open_quantity": False,
+    }
+
+
 def evaluate_fno_portfolio(
     positions: List[Dict[str, Any]],
     executions: Optional[List[Dict[str, Any]]] = None,
@@ -2256,6 +2400,19 @@ class FnoQuantEngine(BaseCalculator):
                 k: (str(v) if isinstance(v, Decimal) else v)
                 for k, v in resolved_ch.items()
             }
+
+        if "next_exit" in inputs and inputs["next_exit"] is not None:
+            ne = inputs["next_exit"]
+            result["next_exit"] = calculate_next_exit_execution_metrics(
+                position=ne["position"],
+                existing_executions=ne.get("existing_executions") or [],
+                exit_quantity=ne["exit_quantity"],
+                exit_price=ne["exit_price"],
+                execution_id=ne.get("execution_id"),
+                cost_method=ne.get("cost_method", "FIFO"),
+                executed_at=ne.get("executed_at"),
+                contract_charges=ne.get("contract_charges"),
+            )
 
         if not result:
             raise InvalidFinancialDataError(

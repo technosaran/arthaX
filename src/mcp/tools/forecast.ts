@@ -5,7 +5,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
-import { executeCashRunwayTS } from "../../lib/engine/embeddedEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "../../lib/backend/pythonAfceClient";
 import { getCurrentMonthYear, computePrevMonth, getLocalDateString } from "../../utils/monthUtils";
 import { addMoney, roundMoney, subMoney } from "../../utils/money";
 import { getSignedNetExpenseAmount, parseExpenseSemantics } from "../../utils/transactionSemantics";
@@ -113,10 +113,20 @@ export async function handleGetCashFlowForecast(
     }));
 
   const expenseSeries = monthlyHistory.map((m) => m.expense);
-  const runway = executeCashRunwayTS({
-    liquid_cash: Math.max(0, liquidCash),
-    monthly_expenses: expenseSeries.length > 0 ? expenseSeries : [0],
+  const runwayRes = await invokePythonAfce<Record<string, unknown>>({
+    path: "/api/py/forecast/runway",
+    userId,
+    method: "POST",
+    body: {
+      liquid_cash: Math.max(0, liquidCash),
+      monthly_expenses: expenseSeries.length > 0 ? expenseSeries : [0],
+    },
+    timeoutMs: 4000,
   });
+  const runway = runwayRes.ok && runwayRes.data ? unwrapPythonAfceData(runwayRes.data) : null;
+  if (!runway) {
+    throw new Error("Cash flow runway engine (Python AFCE) is temporarily unavailable.");
+  }
 
   const activeRules = recurringRes.error ? [] : recurringRes.data || [];
   const freqMonthlyFactor = (freq: string): number => {

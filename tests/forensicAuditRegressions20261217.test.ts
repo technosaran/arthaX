@@ -5,8 +5,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { evaluateTransferEvidence } from "@/utils/transfers";
 import { inferExpenseCategory, parseExpenseMessage } from "@/utils/expenseParser";
 import { deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
-import { analyzeFnoStrategy, calculateIcaiFnoTurnover, evaluateFnoPortfolio } from "@/utils/fnoCalculations";
-import { calculateNetWorth } from "../mobile/src/engine/afceCore";
+import { mapPythonFnoPortfolioToCamel } from "@/lib/backend/fnoMapper";
+import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 describe("Forensic Audit Regressions (2026-12-17)", () => {
   it("rejects transfer pairs when both non-empty references disagree", () => {
@@ -73,73 +73,74 @@ describe("Forensic Audit Regressions (2026-12-17)", () => {
     expect(deleteSpy).not.toHaveBeenCalled();
   });
 
-  it("enforces TS F&O turnover, negative R:R, and break-even closed position fidelity", () => {
-    expect(() =>
-      calculateIcaiFnoTurnover([
-        { instrument_type: "CE", side: "SELL", quantity: 0, entry_price: 0, pnl: 500 },
-      ])
-    ).toThrow();
+  it("enforces Python AFCE F&O turnover, negative R:R, and break-even closed position fidelity", async () => {
+    await expect(
+      callPythonAfceFn("fno_icai", {
+        trades: [{ instrument_type: "CE", side: "SELL", quantity: 0, entry_price: 0, pnl: 500 }],
+      })
+    ).rejects.toThrow();
 
-    expect(() =>
-      calculateIcaiFnoTurnover([
-        { instrument_type: "INVALID" as unknown as "CE", side: "BUY", quantity: 50, entry_price: 100, exit_price: 120 },
-      ])
-    ).toThrow();
+    await expect(
+      callPythonAfceFn("fno_icai", {
+        trades: [{ instrument_type: "INVALID", side: "BUY", quantity: 50, entry_price: 100, exit_price: 120 }],
+      })
+    ).rejects.toThrow();
 
-    const evalRes = evaluateFnoPortfolio({
-      positions: [
-        {
-          id: "p1",
-          symbol: "NIFTY",
-          instrument_type: "FUT",
-          side: "BUY",
-          quantity: 50,
-          avg_price: 24000,
-          status: "CLOSED",
-          realized_pnl: 0,
-          exit_price: 24100,
-        },
-      ],
-    });
+    const evalRes = mapPythonFnoPortfolioToCamel(
+      await callPythonAfceFn<Record<string, unknown>>("fno_evaluate", {
+        positions: [
+          {
+            id: "p1",
+            symbol: "NIFTY",
+            instrument_type: "FUT",
+            side: "BUY",
+            quantity: 50,
+            avg_price: 24000,
+            status: "CLOSED",
+            realized_pnl: 0,
+            exit_price: 24100,
+          },
+        ],
+      })
+    );
     expect(evalRes.positions[0].realizedPnlSource).toBe("POSITION_REPORTED");
     expect(evalRes.positions[0].realizedPnl).toBe(0);
 
-    const strat = analyzeFnoStrategy(
-      [
+    const strat = await callPythonAfceFn<{
+      max_profit: number;
+      risk_reward_ratio: number | null;
+    }>("fno_strategy", {
+      legs: [
         { instrument_type: "CE", side: "BUY", strike: 24000, quantity: 50, entry_price: 1500, expiry_days: 30, iv: 0.15 },
         { instrument_type: "CE", side: "SELL", strike: 24100, quantity: 50, entry_price: 200, expiry_days: 30, iv: 0.15 },
       ],
-      24000
-    );
-    expect(typeof strat.maxProfit).toBe("number");
-    expect(strat.maxProfit as number).toBeLessThan(0);
-    expect(strat.riskRewardRatio).toBeNull();
+      spot: 24000,
+    });
+    expect(typeof strat.max_profit).toBe("number");
+    expect(strat.max_profit).toBeLessThan(0);
+    expect(strat.risk_reward_ratio).toBeNull();
   });
 
-  it("counts overpaid liability balance as liquid cash in mobile AFCE calculateNetWorth", () => {
-    const nw = calculateNetWorth(
-      [
+  it("counts overpaid liability balance as liquid cash in Python NetWorthEngine", async () => {
+    const nw = await callPythonAfceAsgi<{
+      total_liabilities: string;
+      total_liquid_accounts: string;
+      net_worth: string;
+    }>("/api/py/calculations/networth", {
+      accounts: [
         {
           id: "cc-1",
-          user_id: "u1",
           name: "HDFC Regalia",
-          institution: "HDFC",
           type: "CREDIT_CARD",
           classification: "liability",
-          current_balance: -2500,
+          balance: -2500,
           currency: "INR",
-          is_active: true,
-          updated_at: "2026-12-17",
         },
       ],
-      [],
-      [],
-      [],
-      []
-    );
-    expect(nw.totalLiabilities).toBe(0);
-    expect(nw.liquidCash).toBe(2500);
-    expect(nw.netWorth).toBe(2500);
+    });
+    expect(Number(nw.total_liabilities)).toBe(0);
+    expect(Number(nw.total_liquid_accounts)).toBe(2500);
+    expect(Number(nw.net_worth)).toBe(2500);
   });
 
   it("executes 20261217000004 remediation behaviors accurately in PGlite", async () => {

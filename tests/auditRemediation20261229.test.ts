@@ -5,11 +5,9 @@ import { NextRequest } from "next/server";
 import { hashTelegramLinkToken } from "@/utils/telegram";
 import { validateMobileApiUrl, validateMobileSupabaseConfig } from "../mobile/src/api/envGuard";
 import { normalizeApiBaseUrl } from "../mobile/src/api/webApiClientCore";
-import { calculateGenuineCashFlow, calculateTaxHarvesting } from "../mobile/src/engine/afceCore";
-import { execFileSync } from "node:child_process";
-import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
+import { invokePythonAfce } from "@/lib/backend/pythonAfceClient";
 import { analyzeTaxGainHarvesting } from "@/utils/taxRules";
-import { resolvePythonExecutable } from "@/utils/pythonService";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
   beforeEach(() => {
@@ -130,26 +128,22 @@ describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
     expect(unlinkPayload.telegram_link_token_expires_at).toBeNull();
   });
 
-  it("matches Risk Allocation liquid/overnight funds to cash and crypto wrappers to crypto, and Old Regime 87A relief", () => {
-    const pyExe = resolvePythonExecutable();
-    expect(pyExe).toBeTruthy();
+  it("matches Risk Allocation liquid/overnight funds to cash and crypto wrappers to crypto, and Old Regime 87A relief via Python AFCE", async () => {
     const riskPayload = {
       holdings: [
         { symbol: "LIQUIDBEES", type: "mutual_fund", scheme_name: "HDFC Liquid Fund", current_value: 100000 },
         { symbol: "BTCETF", type: "etf", scheme_name: "Bitcoin ETF", current_value: 50000 },
       ],
     };
-    const risk = JSON.parse(
-      execFileSync(
-        pyExe!,
-        ["-c", "import json,sys; from calculation_engine.modules.risk_allocation_engine import RiskAllocationEngine; print(json.dumps(RiskAllocationEngine().calculate(json.loads(sys.stdin.read()))))"],
-        { input: JSON.stringify(riskPayload), encoding: "utf8" }
-      )
-    ) as { concentration_risk: { holding_weights: Array<{ symbol: string; asset_class: string }> } };
+    const risk = await callPythonAfceAsgi<{
+      concentration_risk: { holding_weights: Array<{ symbol: string; asset_class: string }> };
+    }>("/api/py/calculations/portfolio-risk", riskPayload);
     expect(risk.concentration_risk.holding_weights.find((w) => w.symbol === "LIQUIDBEES")?.asset_class).toBe("cash");
     expect(risk.concentration_risk.holding_weights.find((w) => w.symbol === "BTCETF")?.asset_class).toBe("crypto");
 
-    const regimes = executeTaxRegimesTS({
+    const regimes = await callPythonAfceAsgi<{
+      oldRegime: { taxAfterRebate: number };
+    }>("/api/py/calculations/tax/regimes", {
       gross_income: 555000,
       assessment_year: "2026-2027",
       custom_rules: {
@@ -161,26 +155,33 @@ describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
     expect(regimes.oldRegime.taxAfterRebate).toBe(5000);
   });
 
-  it("uses IST dates and extended transfer exclusions in mobile AFCE core", () => {
-    const cf = calculateGenuineCashFlow([
-      {
-        id: "t1",
-        user_id: "u1",
-        account_id: "a1",
-        transaction_date: "2026-12-10",
-        amount: 4000,
-        currency: "INR",
-        direction: "DEBIT",
-        original_narration: "Money sent to Rahul",
-        normalized_narration: "money sent to rahul",
-        tags: ["family_support"],
-      },
-    ]);
-    expect(cf.genuineExpense).toBe(0);
-    expect(cf.internalTransfersTotal).toBe(4000);
+  it("excludes extended transfer/family expenses in Python AFCE ExpenseEngine and removes mobile afceCore calculation mirror", async () => {
+    const expRes = await callPythonAfceAsgi<{
+      total_net_expense?: string;
+      internal_transfers_excluded?: number;
+      transfers_excluded_amount?: string;
+    }>("/api/py/calculations/expenses", {
+      transactions: [
+        {
+          id: "t1",
+          expense_date: "2026-12-10",
+          amount: 4000,
+          currency: "INR",
+          title: "Money sent to Rahul",
+          tags: ["family_support"],
+        },
+      ],
+    });
+    expect(Number(expRes.total_net_expense ?? 0)).toBe(0);
+    expect(Number(expRes.internal_transfers_excluded ?? 0)).toBe(1);
+    expect(Number(expRes.transfers_excluded_amount ?? 0)).toBe(4000);
 
-    const harv = calculateTaxHarvesting([], []);
-    expect(harv.ruleVersion).toBeTruthy();
+    const mobileCtxSrc = fs.readFileSync(
+      path.join(process.cwd(), "mobile/src/context/FinancialContext.tsx"),
+      "utf8"
+    );
+    expect(mobileCtxSrc).not.toContain("afceCore");
+    expect(typeof invokePythonAfce).toBe("function");
   });
 
   it("enforces fail-closed step-up auth on DELETE /api/v1/user/account and 16 KiB limit on Binance connect", async () => {

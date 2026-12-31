@@ -116,12 +116,25 @@ export interface AnalyticsSummary {
     totalExpense: number;
     netSavings: number;
     savingsRatePercent: number;
+    internalTransfersTotal: number;
+    transactionCount: number;
   };
   velocity: {
     daysInMonth: number;
     dayOfMonth: number;
     dailyAverageSpend: number;
     projectedMonthEndExpense: number;
+  };
+  budgetPacing?: {
+    spent: number;
+    limit: number;
+    remaining: number;
+    utilizationPercentage: number;
+    daysPassedInMonth: number;
+    totalDaysInMonth: number;
+    expectedPacingPercentage: number;
+    status: "SAFE" | "ON_TRACK" | "OVERPACING" | "EXCEEDED";
+    alertMessage?: string;
   };
   categoryBreakdown: Array<{
     category: string;
@@ -945,13 +958,20 @@ async function handleAnalytics({
       const computedAt = new Date().toISOString();
 
       // 2. Cash flow calculations (shared authoritative transfer, family, and refund exclusions)
-      const rawExpenses = (expensesRes.data || []).filter((e) => !isTransferOrExcludedExpense(e));
+      const allMonthExpenses = expensesRes.data || [];
+      const rawExpenses = allMonthExpenses.filter((e) => !isTransferOrExcludedExpense(e));
+      const internalTransfersTotal = sumMoney(
+        allMonthExpenses
+          .filter((e) => isTransferOrExcludedExpense(e))
+          .map((e) => Math.max(0, roundMoney(Number((e as { amount?: number | string | null }).amount || 0))))
+      );
       const rawIncome = (incomeRes.data || []).filter((inc) => !isTransferOrExcludedIncome(inc));
 
       const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => getSignedNetExpenseAmount(e))));
       const totalIncome = sumMoney(rawIncome.map((i) => i.amount));
       const netSavings = subMoney(totalIncome, totalExpense);
       const savingsRatePercent = percentMoney(netSavings, totalIncome, { clamp: false });
+      const cashFlowTransactionCount = rawExpenses.length + rawIncome.length;
 
       // 3. Spending velocity
       const dailyAverageSpend = currentDay > 0 ? divMoney(totalExpense, currentDay) : 0;
@@ -1140,6 +1160,8 @@ async function handleAnalytics({
           totalExpense,
           netSavings,
           savingsRatePercent,
+          internalTransfersTotal,
+          transactionCount: cashFlowTransactionCount,
         },
         velocity: {
           daysInMonth: lastDayNum,
@@ -1147,6 +1169,35 @@ async function handleAnalytics({
           dailyAverageSpend,
           projectedMonthEndExpense,
         },
+        budgetPacing: (() => {
+          const totalLimit = sumMoney(budgetStatus.map((b) => b.budgeted));
+          const totalSpent = budgetStatus.length > 0 ? sumMoney(budgetStatus.map((b) => b.spent)) : totalExpense;
+          const remaining = subMoney(totalLimit, totalSpent);
+          const utilPct = totalLimit > 0 ? Math.round((totalSpent / totalLimit) * 1000) / 10 : 0;
+          const expectedPct = lastDayNum > 0 ? Math.round((currentDay / lastDayNum) * 1000) / 10 : 0;
+          let status: "SAFE" | "ON_TRACK" | "OVERPACING" | "EXCEEDED" = "ON_TRACK";
+          let alertMessage: string | undefined;
+          if (totalLimit > 0 && totalSpent > totalLimit) {
+            status = "EXCEEDED";
+            alertMessage = `Monthly budget exceeded by ₹${Math.round(subMoney(totalSpent, totalLimit)).toLocaleString("en-IN")}.`;
+          } else if (totalLimit > 0 && utilPct > expectedPct + 15) {
+            status = "OVERPACING";
+            alertMessage = `Spending at ${utilPct.toFixed(0)}% vs expected ${expectedPct.toFixed(0)}% month pacing.`;
+          } else if (totalLimit > 0 && utilPct <= expectedPct * 0.85) {
+            status = "SAFE";
+          }
+          return {
+            spent: totalSpent,
+            limit: totalLimit,
+            remaining,
+            utilizationPercentage: utilPct,
+            daysPassedInMonth: currentDay,
+            totalDaysInMonth: lastDayNum,
+            expectedPacingPercentage: expectedPct,
+            status,
+            ...(alertMessage ? { alertMessage } : {}),
+          };
+        })(),
         categoryBreakdown,
         budgetStatus,
         accounts: mappedAccounts,

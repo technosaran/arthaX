@@ -2,13 +2,68 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
-import {
-  evaluateFnoPortfolio,
-  type BrokerGreeksInput,
-  type EvaluateFnoPortfolioResult,
-  type FnoExecutionRecordInput,
-  type FnoPortfolioPositionInput,
-} from "@/utils/fnoCalculations";
+import type {
+  BrokerGreeksInput,
+  EvaluateFnoPortfolioResult,
+} from "@/utils/fno/types";
+
+const EMPTY_FNO_EVALUATION: EvaluateFnoPortfolioResult = {
+  positions: [],
+  summary: {
+    openCount: 0,
+    closedCount: 0,
+    totalOpenLots: 0,
+    totalUnrealizedPnL: 0,
+    knownUnrealizedPnL: 0,
+    pricedOpenPositionsCount: 0,
+    unpricedOpenPositionsCount: 0,
+    unrealizedPnlStatus: "NO_OPEN_POSITIONS",
+    totalRealizedPnL: 0,
+    netTotalPnL: 0,
+    totalCapitalDeployed: 0,
+    verifiedCapitalDeployed: 0,
+    unverifiedMarginPositionsCount: 0,
+    marginStatus: "NO_OPEN_POSITIONS",
+    longOptionPremiumDeployed: 0,
+    brokerMarginTotal: null,
+    userSuppliedMarginTotal: null,
+    theoreticalBsmGreeks: {
+      available: true,
+      status: "COMPUTED",
+      methodology: "BSM_THEORETICAL",
+      missingReasons: [],
+      missingLegs: [],
+      netDelta: 0,
+      netGamma: 0,
+      netThetaPerDay: 0,
+      netVegaPer1Pct: 0,
+      netRho: 0,
+    },
+    brokerReportedGreeks: {
+      available: false,
+      status: "UNAVAILABLE",
+      methodology: "BROKER_REPORTED",
+      coveredLegsCount: 0,
+      missingLegsCount: 0,
+      sources: [],
+      netDelta: null,
+      netGamma: null,
+      netThetaPerDay: null,
+      netVegaPer1Pct: null,
+      netRho: null,
+    },
+    winRate: 0,
+    winningTrades: 0,
+    losingTrades: 0,
+  },
+  reconciliation: {
+    costMethod: "FIFO",
+    duplicateExecutionsSkipped: 0,
+    duplicateExecutionIds: [],
+    overExitPositionIds: [],
+    unlinkedExecutionsRealizedPnl: 0,
+  },
+};
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
@@ -137,7 +192,8 @@ export default function FnoSection() {
   // Primary State
   const [positions, setPositions] = useState<FnoPosition[]>([]);
   const [trades, setTrades] = useState<FnoTrade[]>([]);
-  const [executions, setExecutions] = useState<FnoExecutionRecord[]>([]);
+  const [, setExecutions] = useState<FnoExecutionRecord[]>([]);
+  const [serverValuation, setServerValuation] = useState<EvaluateFnoPortfolioResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAllTrades, setShowAllTrades] = useState(false);
@@ -168,6 +224,7 @@ export default function FnoSection() {
       setPositions([]);
       setTrades([]);
       setExecutions([]);
+      setServerValuation(null);
       setErrorMsg(null);
       setLoading(false);
     }
@@ -248,10 +305,12 @@ export default function FnoSection() {
         positions?: FnoPosition[];
         trades?: FnoTrade[];
         executions?: FnoExecutionRecord[];
+        valuation?: EvaluateFnoPortfolioResult;
       }>(posRes);
       setPositions(json?.positions || []);
       setTrades(json?.trades || []);
       setExecutions(json?.executions || []);
+      setServerValuation(json?.valuation ?? null);
         } catch (err) {
           if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
           console.error("[F&O] Error loading data:", err);
@@ -568,14 +627,10 @@ export default function FnoSection() {
     }
   };
 
-  // Aggregated Portfolio Stats via authoritative BSM + execution-reconciled evaluator (zero hardcoded Greeks or ₹1.1L/lot margin)
+  // Aggregated Portfolio Stats exclusively from Python AFCE /api/py/calculations/fno via BFF
   const portfolioEvaluation = useMemo<EvaluateFnoPortfolioResult>(() => {
-    return evaluateFnoPortfolio({
-      positions: positions as unknown as FnoPortfolioPositionInput[],
-      executions: executions as unknown as FnoExecutionRecordInput[],
-      trades: trades as unknown as FnoExecutionRecordInput[],
-    });
-  }, [positions, executions, trades]);
+    return serverValuation ?? EMPTY_FNO_EVALUATION;
+  }, [serverValuation]);
 
   const portfolioMetrics = portfolioEvaluation.summary;
   const evaluatedByPosId = useMemo(() => {

@@ -495,6 +495,12 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       );
       expect(badDirectPayload.status).toBe(422);
 
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, runway_months: 4, average_monthly_burn: 25000 }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
       const validDirect = await POST(
         new NextRequest("https://arthax.vercel.app/api/v1/calculations/forecast/runway", {
           method: "POST",
@@ -504,6 +510,17 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         { params: Promise.resolve({ path: ["forecast", "runway"] }) }
       );
       expect(validDirect.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const offlineDirect = await POST(
+        new NextRequest("https://arthax.vercel.app/api/v1/calculations/forecast/runway", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ liquid_cash: 100000, monthly_expenses: [25000] }),
+        }),
+        { params: Promise.resolve({ path: ["forecast", "runway"] }) }
+      );
+      expect(offlineDirect.status).toBe(503);
     });
   });
 

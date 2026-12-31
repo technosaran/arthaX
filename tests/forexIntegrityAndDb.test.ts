@@ -3,11 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { PGlite } from "@electric-sql/pglite";
+import type { ForexQuote } from "@/utils/forexCalculations";
 import {
-  calculateForexRealizedPnl,
-  resolveCombinedForexRealizedPnl,
-  type ForexQuote,
-} from "@/utils/forexCalculations";
+  callPythonAfceAsgi,
+  callPythonAfceFn,
+} from "./helpers/pythonAfceTestBridge";
 
 const TEST_QUOTES: Record<string, ForexQuote> = {
   "USD/INR": {
@@ -38,10 +38,16 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     vi.clearAllMocks();
   });
 
-  it("1. converts fees in explicit feeCurrency for both quoteCurrency and INR P&L and flags missing FX", () => {
+  it("1. converts fees in explicit feeCurrency for both quoteCurrency and INR P&L and flags missing FX", async () => {
     // EUR/USD short: entry 1.12 -> exit 1.10 on 10,000 units = +200 USD gross
     // Fee = 170 INR (= 2 USD at USD/INR 85) -> net +198 USD / +16,830 INR
-    const inrFeeOnEurUsd = calculateForexRealizedPnl({
+    const inrFeeOnEurUsd = await callPythonAfceFn<{
+      feeConversionMissing: boolean;
+      feeInQuote: number | null;
+      feeInInr: number | null;
+      pnlQuote: number;
+      pnlInr: number | null;
+    }>("forex_realized_pnl", {
       direction: "SHORT",
       units: 10000,
       entryRate: 1.12,
@@ -59,7 +65,12 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
 
     // USD fee on USD/INR long: entry 84 -> exit 85 on 1,000 units = +1,000 INR gross
     // Fee = 2 USD (= 170 INR) -> net +830 INR
-    const usdFeeOnUsdInr = calculateForexRealizedPnl({
+    const usdFeeOnUsdInr = await callPythonAfceFn<{
+      feeConversionMissing: boolean;
+      feeInQuote: number | null;
+      feeInInr: number | null;
+      pnlInr: number | null;
+    }>("forex_realized_pnl", {
       direction: "LONG",
       units: 1000,
       entryRate: 84,
@@ -75,7 +86,10 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     expect(usdFeeOnUsdInr.pnlInr).toBe(830);
 
     // Unconvertible fee currency (CHF) fails closed with feeConversionMissing=true and pnlInr=null
-    const missingFeeFx = calculateForexRealizedPnl({
+    const missingFeeFx = await callPythonAfceFn<{
+      feeConversionMissing: boolean;
+      pnlInr: number | null;
+    }>("forex_realized_pnl", {
       direction: "LONG",
       units: 1000,
       entryRate: 84,
@@ -89,9 +103,14 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     expect(missingFeeFx.pnlInr).toBeNull();
   });
 
-  it("2. aggregates mixed-currency partial exits accurately and fails closed when FX rates are unavailable", () => {
+  it("2. aggregates mixed-currency partial exits accurately and fails closed when FX rates are unavailable", async () => {
     // Prior partial exit stored +50 USD; new exit is +4,250 INR -> converts 50 USD -> 4,250 INR => 8,500 INR
-    const merged = resolveCombinedForexRealizedPnl({
+    const merged = await callPythonAfceFn<{
+      ok: boolean;
+      currency?: string;
+      legPnl?: number;
+      totalRealizedPnl?: number;
+    }>("forex_combined_realized_pnl", {
       priorRealizedPnl: 50,
       priorRealizedCurrency: "USD",
       newLegPnlQuote: 50,
@@ -107,7 +126,10 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     }
 
     // Prior exit in INR (+4,250 INR), new exit has no INR quote (fallback quoteCcy = CHF) -> fails closed
-    const failClosed = resolveCombinedForexRealizedPnl({
+    const failClosed = await callPythonAfceFn<{
+      ok: boolean;
+      code?: string;
+    }>("forex_combined_realized_pnl", {
       priorRealizedPnl: 4250,
       priorRealizedCurrency: "INR",
       newLegPnlQuote: 100,
@@ -190,6 +212,21 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
           fetchedCount: 0,
           anyFallback: false,
         }),
+      };
+    });
+    vi.doMock("@/lib/backend/pythonAfceClient", async () => {
+      const actual = await vi.importActual<typeof import("@/lib/backend/pythonAfceClient")>(
+        "@/lib/backend/pythonAfceClient"
+      );
+      return {
+        ...actual,
+        invokePythonAfce: vi.fn(async (params: { path: string; body?: Record<string, unknown>; userId?: string }) => ({
+          ok: true,
+          status: 200,
+          data: await callPythonAfceAsgi(params.path, params.body || {}, params.userId),
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: 1,
+        })),
       };
     });
     vi.doMock("@/utils/supabase/admin", () => ({
@@ -298,7 +335,7 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     expect(tradeInsertCount).toBe(1);
   });
 
-  it("4. verifies 20261231000001 atomic Forex RPCs (multiple partial exits, FOR UPDATE concurrency, and backupVerify.sql) in PGlite", async () => {
+  it("4. enforces service_role-only execution, P&L invariants, FOR UPDATE concurrency, and backupVerify.sql across Forex atomic RPCs in PGlite", async () => {
     const db = new PGlite();
     await db.exec(`
       DO $$ BEGIN
@@ -322,9 +359,56 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
       await db.exec(fs.readFileSync(path.join(migrationsDir, file), "utf8"));
     }
 
+    // 0. Privilege hardening: authenticated and anon must NOT hold EXECUTE privilege on Forex atomic RPCs
+    const aclRes = await db.query<{
+      proname: string;
+      anon_exec: boolean;
+      auth_exec: boolean;
+      service_exec: boolean;
+    }>(
+      `SELECT p.proname,
+              has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec,
+              has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_exec,
+              has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_exec
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public'
+         AND p.proname IN ('fn_create_forex_position_atomic', 'fn_square_off_forex_position_atomic')
+       ORDER BY p.proname`
+    );
+    expect(aclRes.rows).toEqual([
+      { proname: "fn_create_forex_position_atomic", anon_exec: false, auth_exec: false, service_exec: true },
+      { proname: "fn_square_off_forex_position_atomic", anon_exec: false, auth_exec: false, service_exec: true },
+    ]);
+
     const uid = "11111111-1111-4111-8111-111111111111";
+    const otherUid = "99999999-9999-4999-8999-999999999999";
+
+    // Direct authenticated / anon caller MUST fail with 42501 (cannot spoof P&L or bypass backend)
     await db.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', false)`);
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [uid]);
+    await expect(
+      db.query(
+        `SELECT public.fn_create_forex_position_atomic(
+          $1, 'EUR/USD', 'EUR', 'USD', 'LONG', 'SPOT', 10000, 1.08, 1.08, 25000, 'INR', 'IBKR', '2026-12-20'::date, 50, 'INR', 'Forged'
+        )`,
+        [uid]
+      )
+    ).rejects.toThrow(/service_role required|Unauthorized/i);
+
+    await db.query(`SELECT set_config('request.jwt.claim.role', 'anon', false)`);
+    await expect(
+      db.query(
+        `SELECT public.fn_square_off_forex_position_atomic(
+          '22222222-2222-4222-8222-222222222222'::uuid, $1, 1.09, 4000, 0, 'INR', 999999, 999999, 'INR', '2026-12-25'::date, NULL, 'Anon'
+        )`,
+        [uid]
+      )
+    ).rejects.toThrow(/service_role required|Unauthorized/i);
+
+    // Switch to trusted backend service_role
+    await db.query(`SELECT set_config('request.jwt.claim.role', 'service_role', false)`);
+    await db.query(`SELECT set_config('request.jwt.claim.sub', '', false)`);
 
     // 1. Atomic create inserts both forex_positions and ENTRY trade
     const createRes = await db.query<{ res: { success: boolean; position: { id: string } } }>(
@@ -335,6 +419,40 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     );
     expect(createRes.rows[0].res.success).toBe(true);
     const posId = createRes.rows[0].res.position.id;
+
+    // Authenticated direct square-off attempt on existing position MUST also fail
+    await db.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', false)`);
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [uid]);
+    await expect(
+      db.query(
+        `SELECT public.fn_square_off_forex_position_atomic(
+          $1::uuid, $2, 1.09, 4000, 0, 'INR', 999999, 999999, 'INR', '2026-12-25'::date, 10000, 'Client forged PnL'
+        )`,
+        [posId, uid]
+      )
+    ).rejects.toThrow(/service_role required|Unauthorized/i);
+
+    await db.query(`SELECT set_config('request.jwt.claim.role', 'service_role', false)`);
+
+    // Cross-user access fails with NOT_FOUND
+    const crossUserRes = await db.query<{ res: { success: boolean; code: string } }>(
+      `SELECT public.fn_square_off_forex_position_atomic(
+        $1::uuid, $2, 1.09, 4000, 20, 'INR', 3380, 3380, 'INR', '2026-12-25'::date, 10000, 'Cross user'
+      ) AS res`,
+      [posId, otherUid]
+    );
+    expect(crossUserRes.rows[0].res.success).toBe(false);
+    expect(crossUserRes.rows[0].res.code).toBe("NOT_FOUND");
+
+    // Same-quote mathematical mismatch fails closed inside DB lock
+    await expect(
+      db.query(
+        `SELECT public.fn_square_off_forex_position_atomic(
+          $1::uuid, $2, 1.09, 4000, 0, 'USD', 999, 999, 'USD', '2026-12-25'::date, 10000, 'Bad math'
+        )`,
+        [posId, uid]
+      )
+    ).rejects.toThrow(/Leg P&L mismatch/i);
 
     // 2. First partial exit (4,000 units)
     const sq1 = await db.query<{ res: { success: boolean; isPartial: boolean } }>(
@@ -382,7 +500,7 @@ describe("Forex Financial Integrity, Fee Currency & Atomic DB RPCs", () => {
     );
     expect(tradesCount.rows.map((r) => r.action)).toEqual(["ENTRY", "PARTIAL_EXIT", "EXIT"]);
 
-    // 6. Verify backupVerify.sql passes across all 82+ migrations
+    // 6. Verify backupVerify.sql passes across all 84+ migrations
     const verifySql = fs.readFileSync(path.join(process.cwd(), "scripts/backupVerify.sql"), "utf8");
     const verifyRes = await db.exec(verifySql);
     expect(verifyRes.length).toBeGreaterThan(0);

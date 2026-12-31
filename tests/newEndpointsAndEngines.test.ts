@@ -1,10 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
-import {
-  executeCashRunwayTS,
-  executeAnomalyDetectionTS,
-  executeNetWorthTS,
-} from "@/lib/engine/embeddedEngine";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 import { getSupabaseAdmin } from "@/utils/supabase/admin";
 import * as authHelper from "@/utils/auth";
 import * as recurringRoute from "@/app/api/v1/recurring/route";
@@ -31,9 +27,13 @@ const {
   fetchGoals: mobileFetchGoals,
 } = createFinancialService(mockMobileSupabase);
 
-describe("TS fallback engines parity & solvency metrics", () => {
-  it("computes cash runway, volatility, and status accurately", () => {
-    const res = executeCashRunwayTS({
+describe("Python AFCE canonical calculation & solvency metrics", () => {
+  it("computes cash runway, volatility, and status accurately via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      average_monthly_burn: number;
+      runway_months: number;
+      status: string;
+    }>("/api/py/forecast/runway", {
       liquid_cash: 300000,
       monthly_expenses: [45000, 50000, 55000, 50000],
     });
@@ -42,8 +42,11 @@ describe("TS fallback engines parity & solvency metrics", () => {
     expect(res.status).toBe("healthy");
   });
 
-  it("flags statistical spending anomalies with Z-score > 2.5", () => {
-    const res = executeAnomalyDetectionTS({
+  it("flags statistical spending anomalies with Z-score > 2.5 via Python AFCE", async () => {
+    const res = await callPythonAfceAsgi<{
+      anomalies_found: number;
+      items: Array<{ id: string }>;
+    }>("/api/py/analytics/anomalies", {
       transactions: [
         { id: "1", title: "Coffee", amount: 200, category: "Food", date: "2026-11-01" },
         { id: "2", title: "Lunch", amount: 220, category: "Food", date: "2026-11-02" },
@@ -58,15 +61,21 @@ describe("TS fallback engines parity & solvency metrics", () => {
     expect(res.items[0].id).toBe("7");
   });
 
-  it("validates NetWorth classification === 'asset' and solvency metrics", () => {
-    const nw = executeNetWorthTS({
+  it("validates NetWorth classification === 'asset' and solvency metrics via Python AFCE", async () => {
+    const nw = await callPythonAfceAsgi<{ net_worth: string }>("/api/py/calculations/networth", {
       accounts: [{ id: "a1", name: "HDFC", type: "Bank", classification: "asset", balance: 10000 }],
     });
     expect(Number(nw.net_worth)).toBe(10000);
   });
 
-  it("honors explicit classification === 'asset' and returns solvency metrics in executeNetWorthTS", () => {
-    const nw = executeNetWorthTS({
+  it("honors explicit classification === 'asset' and returns solvency metrics in Python AFCE NetWorthEngine", async () => {
+    const nw = await callPythonAfceAsgi<{
+      total_assets: string;
+      total_liabilities: string;
+      net_worth: string;
+      liabilities_breakdown: { credit_cards: string };
+      solvency_metrics: unknown;
+    }>("/api/py/calculations/networth", {
       accounts: [
         { id: "a1", type: "LOAN", classification: "asset", balance: 150000 },
         { id: "a2", type: "CREDIT_CARD", balance: 25000 },
@@ -84,7 +93,11 @@ describe("TS fallback engines parity & solvency metrics", () => {
     expect(nw.solvency_metrics).toBeDefined();
 
     // Negative liability balance (e.g., overpaid credit card) counts as liquid asset surplus, not debt
-    const overpaidNw = executeNetWorthTS({
+    const overpaidNw = await callPythonAfceAsgi<{
+      total_assets: string;
+      total_liabilities: string;
+      net_worth: string;
+    }>("/api/py/calculations/networth", {
       accounts: [
         { id: "a1", type: "BANK", classification: "asset", balance: 100000 },
         { id: "a2", type: "CREDIT_CARD", classification: "liability", balance: -5000 },

@@ -1,10 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import {
-  executeAnomalyDetectionTS,
-  executeCashRunwayTS,
-} from "@/lib/engine/embeddedEngine";
-import { analyzeFnoStrategy, calculateOptionGreeks, calculateIcaiFnoTurnover } from "@/utils/fnoCalculations";
+import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 const mockAuthUser = vi.fn();
 const mockFetch = vi.fn();
@@ -28,29 +24,42 @@ vi.mock("@/utils/pythonService", async (importOriginal) => {
 
 vi.stubGlobal("fetch", mockFetch);
 
-describe("Embedded Engine Phase-2 Re-exports, FnoQuant Wrapper & Parity Fields", () => {
-  it("supports F&O Greeks, strategy analysis, and ICAI turnover directly via fnoCalculations", () => {
-    const greeks = calculateOptionGreeks(24000, 24200, 30 / 365, 0.065, 0.16, "CE", 0);
+describe("Python AFCE Phase-2 FnoQuant, Runway & Anomaly Suites", () => {
+  it("supports F&O Greeks, strategy analysis, and ICAI turnover via Python AFCE", async () => {
+    const greeks = await callPythonAfceFn<{ moneyness: string }>("fno_greeks", {
+      spot: 24000,
+      strike: 24200,
+      time_to_expiry_years: 30 / 365,
+      risk_free_rate: 0.065,
+      volatility: 0.16,
+      option_type: "CE",
+      dividend_yield: 0,
+    });
     expect(greeks.moneyness).toBe("OTM");
 
-    const strategy = analyzeFnoStrategy(
-      [
+    const strategy = await callPythonAfceFn<{ strategy_name: string; net_entry_cashflow: string }>("fno_strategy", {
+      legs: [
         { instrument_type: "CE", side: "BUY", strike: 24000, quantity: 50, entry_price: 200 },
         { instrument_type: "CE", side: "SELL", strike: 24200, quantity: 50, entry_price: 110 },
       ],
-      24000
-    );
-    expect(strategy.strategyName).toBe("Bull Call Spread");
-    expect(strategy.netEntryCashflow.toFixed(2)).toBe("-4500.00");
+      spot: 24000,
+    });
+    expect(strategy.strategy_name).toBe("Bull Call Spread");
+    expect(Number(strategy.net_entry_cashflow).toFixed(2)).toBe("-4500.00");
 
-    const icai = calculateIcaiFnoTurnover([
-      { instrument_type: "FUT", side: "BUY", quantity: 50, entry_price: 24000, exit_price: 24200 },
-    ]);
-    expect(icai.totalTurnover.toFixed(2)).toBe("10000.00");
+    const icai = await callPythonAfceFn<{ total_turnover: string }>("fno_icai", {
+      trades: [{ instrument_type: "FUT", side: "BUY", quantity: 50, entry_price: 24000, exit_price: 24200 }],
+    });
+    expect(Number(icai.total_turnover).toFixed(2)).toBe("10000.00");
   });
 
-  it("exposes cashflow_at_risk_95_monthly and safe_daily_discretionary_spend in executeCashRunwayTS", () => {
-    const res = executeCashRunwayTS({
+  it("exposes cashflow_at_risk_95_monthly and safe_daily_discretionary_spend in Python CashRunway", async () => {
+    const res = await callPythonAfceAsgi<{
+      holt_projected_burn: number;
+      safe_daily_discretionary_spend: number;
+      cashflow_at_risk_95_monthly: number | null;
+      monte_carlo?: { cashflow_at_risk_95_monthly: number | null; models_income_volatility: boolean };
+    }>("/api/py/forecast/runway", {
       liquid_cash: 180000,
       monthly_expenses: [35000, 42000, 48000, 55000],
       monthly_income: [50000, 65000, 52000, 61000],
@@ -63,8 +72,10 @@ describe("Embedded Engine Phase-2 Re-exports, FnoQuant Wrapper & Parity Fields",
     expect(res.monte_carlo?.models_income_volatility).toBe(true);
   });
 
-  it("detects velocity_burst and price_creep in executeAnomalyDetectionTS", () => {
-    const res = executeAnomalyDetectionTS({
+  it("detects velocity_burst and price_creep in Python AnomalyDetection", async () => {
+    const res = await callPythonAfceAsgi<{
+      items: Array<{ id: string; anomaly_type: string }>;
+    }>("/api/py/analytics/anomalies", {
       transactions: [
         { id: "fd1", title: "Fine Dine", category: "Food & Dining", amount: 2800, date: "2026-11-01" },
         { id: "fd2", title: "Hotel Buffet", category: "Food & Dining", amount: 3200, date: "2026-11-02" },
@@ -94,7 +105,7 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
     mockFetch.mockRejectedValue(new Error("Python service unreachable"));
   });
 
-  it("fails cleanly with 503 for Python-only routes (portfolio-risk, debt, goals, fno) when Python is unreachable", async () => {
+  it("fails closed with 503 across all calculation routes when Python is unreachable", async () => {
     const { GET, POST } = await import("@/app/api/v1/calculations/[...path]/route");
 
     const healthRes = await GET(new NextRequest("https://arthax.vercel.app/api/v1/calculations/health"), {
@@ -102,11 +113,9 @@ describe("API Route /api/v1/calculations/[...path] Embedded Fallbacks", () => {
     });
     expect(healthRes.status).toBe(200);
     const healthJson = await healthRes.json();
-    expect(healthJson.python_only_routes).toContain("portfolio-risk");
-    expect(healthJson.python_only_routes).toContain("debt");
-    expect(healthJson.python_only_routes).toContain("goals");
-    expect(healthJson.python_only_routes).toContain("fno");
-    expect(healthJson.python_only_routes).toContain("portfolio");
+    expect(healthJson.fallback_active).toBe(false);
+    expect(healthJson.authoritative_engine).toBe("python_fastapi_afce");
+    expect(healthJson._engine).toBe("unavailable");
 
     const postFallback = async (subPath: string, payload: Record<string, unknown>) => {
       const req = new NextRequest(`https://arthax.vercel.app/api/v1/calculations/${subPath}`, {

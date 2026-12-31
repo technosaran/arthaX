@@ -366,6 +366,17 @@ def calculate_fd_premature_withdrawal(
     }
 
 
+def compounding_periods_per_year(freq: Optional[str]) -> int:
+    normalized = str(freq or "").strip().upper()
+    if normalized == "MONTHLY":
+        return 12
+    if normalized in ("HALF_YEARLY", "SEMI_ANNUAL"):
+        return 2
+    if normalized == "ANNUAL":
+        return 1
+    return 4
+
+
 class FixedIncomeEngine(BaseCalculator):
     """Computes portfolio-level bond YTM, accrued interest, coupon calendar, and FD maturities."""
 
@@ -377,6 +388,7 @@ class FixedIncomeEngine(BaseCalculator):
         currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
         as_of = parse_iso_date(inputs.get("as_of_date")) or today_ist()
         instruments = inputs.get("instruments") or inputs.get("bonds") or []
+        fd_calculations = inputs.get("fd_calculations") or []
 
         analyzed: List[Dict[str, Any]] = []
         maturity_calendar: List[Dict[str, Any]] = []
@@ -409,8 +421,9 @@ class FixedIncomeEngine(BaseCalculator):
             yrs_to_mat = max(0.01, (mat_date - as_of).days / 365.0) if mat_date and mat_date > as_of else float(inst.get("years_to_maturity") or 0)
 
             accrued_unit = Decimal("0")
+            days_accrued = 0
             if last_cpn and coupon_dec > Decimal("0"):
-                accrued_unit, _, _ = _calculate_accrued_interest_dec(face_dec, coupon_dec, last_cpn, as_of, freq)
+                accrued_unit, days_accrued, _ = _calculate_accrued_interest_dec(face_dec, coupon_dec, last_cpn, as_of, freq)
 
             ytm_res = (
                 solve_bond_ytm(float(price_dec), float(face_dec), float(coupon_dec), yrs_to_mat, freq)
@@ -472,6 +485,7 @@ class FixedIncomeEngine(BaseCalculator):
                 "face_value_total": _round2(pos_face),
                 "market_value_total": _round2(pos_market),
                 "accrued_interest_total": _round2(pos_accrued),
+                "days_accrued": days_accrued,
                 "coupon_rate_pct": float(coupon_dec),
                 "maturity_date": mat_date.isoformat() if mat_date else None,
                 "ytm_pct": ytm_res["ytm_pct"],
@@ -480,8 +494,49 @@ class FixedIncomeEngine(BaseCalculator):
                 "fd_projection": fd_proj,
             })
 
+        fd_results: List[Dict[str, Any]] = []
+        if isinstance(fd_calculations, list):
+            for idx, fd in enumerate(fd_calculations):
+                if not isinstance(fd, dict):
+                    continue
+                fd_principal = fd.get("principal", 0)
+                fd_rate = fd.get("annual_rate_pct", fd.get("interest_rate_pct", 0))
+                fd_tenure_days = max(1, int(fd.get("tenure_days", 365)))
+                raw_comp = fd.get("compounding_frequency", 4)
+                comp_periods = (
+                    int(raw_comp)
+                    if isinstance(raw_comp, (int, float))
+                    else compounding_periods_per_year(str(raw_comp))
+                )
+                payout_m = str(fd.get("payout_method") or "CUMULATIVE").upper()
+                mat_res = calculate_fd_maturity(
+                    fd_principal,
+                    fd_rate,
+                    fd_tenure_days,
+                    compounding_frequency=comp_periods,
+                    reinvest_rate_pct=fd.get("reinvest_rate_pct"),
+                    reinvest_years=int(fd.get("reinvest_years", 0)),
+                    payout_method=payout_m,
+                )
+                prem_res = None
+                if fd.get("elapsed_days") is not None:
+                    prem_res = calculate_fd_premature_withdrawal(
+                        fd_principal,
+                        fd_rate,
+                        fd.get("premature_penalty_pct", 1),
+                        int(fd.get("elapsed_days", 0)),
+                        fd_tenure_days,
+                        compounding_frequency=comp_periods,
+                        payout_method=payout_m,
+                    )
+                fd_results.append({
+                    "id": fd.get("id", str(idx)),
+                    "maturity": mat_res,
+                    "premature": prem_res,
+                })
+
         maturity_calendar.sort(key=lambda e: e["date"])
-        return {
+        out: Dict[str, Any] = {
             "currency": currency,
             "as_of_date": as_of.isoformat(),
             "instruments_count": len(analyzed),
@@ -493,3 +548,6 @@ class FixedIncomeEngine(BaseCalculator):
             "instruments": analyzed,
             "upcoming_calendar": maturity_calendar,
         }
+        if fd_results:
+            out["fd_results"] = fd_results
+        return out

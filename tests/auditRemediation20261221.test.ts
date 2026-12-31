@@ -1,11 +1,9 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
-import { resolvePythonExecutable } from "@/utils/pythonService";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 const TEST_USER_ID = "11111111-2222-4333-8444-555555555555";
 
@@ -256,11 +254,8 @@ describe("2026-12-21 Production Audit Remediation Regression Suite", () => {
     });
   });
 
-  describe("3. Financial Valuation Policy & Python <-> TypeScript Mutual-Fund/Bond Parity", () => {
-    it("never substitutes invested_amount for market valuation when current_nav and avg_nav are missing, matching Python 1:1", () => {
-      const pyExe = resolvePythonExecutable();
-      expect(pyExe).toBeTruthy();
-
+  describe("3. Financial Valuation Policy & Canonical Python NetWorth Valuation", () => {
+    it("never substitutes invested_amount for market valuation when current_nav and avg_nav are missing", async () => {
       const payload = {
         accounts: [{ id: "a1", name: "Bank", type: "Savings", classification: "asset", balance: 10000 }],
         mutual_funds: [
@@ -272,39 +267,24 @@ describe("2026-12-21 Production Audit Remediation Regression Suite", () => {
         ],
       };
 
-      const pyScript = `
-import json, sys
-from calculation_engine.modules.networth_engine import NetWorthEngine
-payload = json.loads(sys.stdin.read())
-print(json.dumps(NetWorthEngine().calculate(payload)))
-`;
-      const pyOut = JSON.parse(
-        execFileSync(pyExe!, ["-c", pyScript], {
-          input: JSON.stringify(payload),
-          encoding: "utf8",
-          timeout: 15000,
-        })
-      ) as Record<string, unknown>;
-
-      const tsOut = executeNetWorthTS(payload);
+      const pyOut = await callPythonAfceAsgi<{
+        assets_breakdown: Record<string, string>;
+        net_worth: string;
+        total_assets: string;
+        calculation_status: string;
+        valuation_metadata: { unavailable_holdings_count: number };
+        metric_statuses: { holdings_valuation: string };
+      }>("/api/py/calculations/networth", payload);
 
       // Mutual funds: 100 * 0 (unavailable, NOT 50,000!) + 50 * 120 = 6,000.00
-      expect(tsOut.assets_breakdown.mutual_funds).toBe("6000.00");
-      expect((pyOut.assets_breakdown as Record<string, string>).mutual_funds).toBe("6000.00");
-
+      expect(pyOut.assets_breakdown.mutual_funds).toBe("6000.00");
       // Bonds: 2 * 0 (unavailable, NOT 2,000!) = 0.00
-      expect(tsOut.assets_breakdown.bonds).toBe("0.00");
-      expect((pyOut.assets_breakdown as Record<string, string>).bonds).toBe("0.00");
-
-      // Totals and explicit UNAVAILABLE / MISSING_INPUT metadata match 1:1
-      expect(tsOut.net_worth).toBe(pyOut.net_worth);
-      expect(tsOut.total_assets).toBe(pyOut.total_assets);
-      expect(tsOut.calculation_status).toBe("MISSING_INPUT");
+      expect(pyOut.assets_breakdown.bonds).toBe("0.00");
       expect(pyOut.calculation_status).toBe("MISSING_INPUT");
-      expect(tsOut.valuation_metadata.unavailable_holdings_count).toBe(2);
-      expect((pyOut.valuation_metadata as Record<string, unknown>).unavailable_holdings_count).toBe(2);
-      expect(tsOut.metric_statuses.holdings_valuation).toBe("MISSING_INPUT");
-      expect((pyOut.metric_statuses as Record<string, unknown>).holdings_valuation).toBe("MISSING_INPUT");
+      expect(pyOut.valuation_metadata.unavailable_holdings_count).toBe(2);
+      expect(pyOut.metric_statuses.holdings_valuation).toBe("MISSING_INPUT");
+      expect(Number(pyOut.net_worth)).toBe(16000);
+      expect(Number(pyOut.total_assets)).toBe(16000);
     });
   });
 

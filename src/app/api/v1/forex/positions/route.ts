@@ -5,12 +5,12 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isMissingRelationError, isMissingRpcError } from "@/utils/supabaseErrors";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { fetchBatchForexRates } from "@/lib/backend/marketValuation";
+import { invokePythonAfce, unwrapPythonAfceData } from "@/lib/backend/pythonAfceClient";
 import {
-  calculateForexRealizedPnl,
   DEFAULT_FOREX_PAIRS,
-  evaluateForexPortfolio,
   normalizeForexPair,
-  resolveCombinedForexRealizedPnl,
+  type EvaluatedForexPosition,
+  type ForexPortfolioSummary,
   type ForexPositionRecord,
 } from "@/utils/forexCalculations";
 import { getLocalDateString } from "@/utils/monthUtils";
@@ -130,14 +130,40 @@ export const GET = createApiRoute({
     const ratesRes = await fetchBatchForexRates(Array.from(pairSet), {
       forceRefresh: refreshRates,
     });
-    const { evaluated, summary } = evaluateForexPortfolio(rawPositions, ratesRes.quotes);
+
+    const fxCall = await invokePythonAfce<Record<string, unknown>>({
+      path: "/api/py/calculations/forex",
+      userId: userId!,
+      method: "POST",
+      body: {
+        mode: "evaluate",
+        positions: rawPositions,
+        quotes: ratesRes.quotes,
+      },
+      timeoutMs: 4500,
+    });
+
+    if (!fxCall.ok || !fxCall.data) {
+      return apiError(
+        "Forex calculation engine (Python AFCE) is temporarily unavailable.",
+        "SERVICE_UNAVAILABLE",
+        503,
+        undefined,
+        req
+      );
+    }
+
+    const fxData = unwrapPythonAfceData<{
+      evaluated?: EvaluatedForexPosition[];
+      summary?: ForexPortfolioSummary;
+    }>(fxCall.data);
 
     return apiSuccess(
       {
-        positions: evaluated,
+        positions: fxData.evaluated || [],
         trades,
         quotes: ratesRes.quotes,
-        summary,
+        summary: fxData.summary,
         migrationPending: false,
       },
       undefined,
@@ -204,18 +230,51 @@ export const POST = createApiRoute({
       }
       const pairRates = await fetchBatchForexRates(Array.from(ratePairs));
 
-      const realized = calculateForexRealizedPnl({
-        direction: existing.direction as "LONG" | "SHORT",
-        units: exitUnits,
-        entryRate: Number(existing.entry_rate),
-        exitRate: body.exit_rate,
-        quoteCurrency: existing.quote_currency,
-        fees: body.fees,
-        feeCurrency,
-        quotes: pairRates.quotes,
+      const sqCall = await invokePythonAfce<Record<string, unknown>>({
+        path: "/api/py/calculations/forex",
+        userId: userId!,
+        method: "POST",
+        body: {
+          mode: "square_off",
+          quotes: pairRates.quotes,
+          square_off: {
+            direction: existing.direction,
+            units: exitUnits,
+            entryRate: Number(existing.entry_rate),
+            exitRate: body.exit_rate,
+            quoteCurrency: existing.quote_currency,
+            fees: body.fees,
+            feeCurrency,
+            priorRealizedPnl: Number(existing.realized_pnl || 0),
+            priorRealizedCurrency: existing.realized_pnl_currency,
+          },
+        },
+        timeoutMs: 4500,
       });
 
-      if (body.fees > 0 && realized.feeConversionMissing) {
+      if (!sqCall.ok || !sqCall.data) {
+        return apiError(
+          "Forex calculation engine (Python AFCE) is temporarily unavailable.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
+
+      const sqData = unwrapPythonAfceData<{
+        leg?: { feeConversionMissing?: boolean; pipsDelta?: number };
+        combined?: {
+          ok: boolean;
+          code?: string;
+          error?: string;
+          legPnl?: number;
+          totalRealizedPnl?: number;
+          currency?: string;
+        };
+      }>(sqCall.data);
+
+      if (body.fees > 0 && sqData.leg?.feeConversionMissing) {
         return apiError(
           `Cannot convert exit fee (${feeCurrency}) with current FX rates; retry when live quotes are available.`,
           "FX_CONVERSION_UNAVAILABLE",
@@ -225,17 +284,15 @@ export const POST = createApiRoute({
         );
       }
 
-      const combined = resolveCombinedForexRealizedPnl({
-        priorRealizedPnl: Number(existing.realized_pnl || 0),
-        priorRealizedCurrency: existing.realized_pnl_currency,
-        newLegPnlQuote: realized.pnlQuote,
-        newLegPnlInr: realized.pnlInr,
-        quoteCurrency: existing.quote_currency,
-        quotes: pairRates.quotes,
-      });
-
-      if (!combined.ok) {
-        return apiError(combined.error, combined.code, 422, undefined, req);
+      const combined = sqData.combined;
+      if (!combined || !combined.ok || combined.legPnl === undefined || combined.totalRealizedPnl === undefined || !combined.currency) {
+        return apiError(
+          combined?.error || "Unable to aggregate Forex realized P&L without live FX conversion rates.",
+          combined?.code || "FX_CONVERSION_UNAVAILABLE",
+          422,
+          undefined,
+          req
+        );
       }
 
       const pnlValue = combined.legPnl;
@@ -376,7 +433,7 @@ export const POST = createApiRoute({
           realizedPnl: pnlValue,
           realizedPnlCurrency: pnlCurrency,
           totalRealizedPnl: updatedRealized,
-          pipsDelta: realized.pipsDelta,
+          pipsDelta: sqData.leg?.pipsDelta ?? 0,
         },
         undefined,
         200,

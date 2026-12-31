@@ -6,7 +6,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
-import { executeNetWorthTS } from "../../lib/engine/embeddedEngine";
+import { invokePythonAfce, unwrapPythonAfceData } from "../../lib/backend/pythonAfceClient";
 import {
   computeBullionHoldingValuation,
   fetchBatchStockQuotes,
@@ -127,57 +127,95 @@ export async function handleGetNetWorth(
       total_buy_price: Number(bu.total_buy_price || 0),
     };
   });
-  const calc = executeNetWorthTS({
-    accounts: activeAccounts.map((acc) => ({
-      id: acc.id,
-      name: acc.name || undefined,
-      type: acc.type || undefined,
-      classification: acc.classification || undefined,
-      balance: Number(acc.balance || 0),
-    })),
-    stocks: enrichedStocks,
-    mutual_funds: ((mfRes.data || []) as Array<{
-      units?: number | string | null;
-      current_nav?: number | string | null;
-      avg_nav?: number | string | null;
-      invested_amount?: number | string | null;
-    }>).map((mf) => ({
-      units: Number(mf.units || 0),
-      current_nav: Number(mf.current_nav || mf.avg_nav || 0),
-      avg_nav: Number(mf.avg_nav || 0),
-      invested_amount: Number(mf.invested_amount || 0),
-    })),
-    bonds: ((bondsRes.data || []) as Array<{
-      quantity?: number | string | null;
-      current_price?: number | string | null;
-      avg_buy_price?: number | string | null;
-      invested_amount?: number | string | null;
-      face_value?: number | string | null;
-    }>).map((b) => ({
-      quantity: Number(b.quantity || 0),
-      current_price: Number(b.current_price || b.avg_buy_price || 0),
-      avg_buy_price: Number(b.avg_buy_price || 0),
-      invested_amount: Number(b.invested_amount || 0),
-      face_value: Number(b.face_value || 1000),
-    })),
-    bullion: enrichedBullion,
-    crypto: ((cryptoRes.data || []) as Array<{
-      total_value_usd?: number | string | null;
-      total_quantity?: number | string | null;
-      current_price_usd?: number | string | null;
-    }>).map((c) => ({
-      total_value_usd: Number(c.total_value_usd || 0),
-      total_quantity: Number(c.total_quantity || 0),
-      current_price_usd: Number(c.current_price_usd || 0),
-    })),
-    usd_inr_rate: fxRateRes.rate,
-    usd_inr_rate_source: fxRateRes.fxAvailable ? fxRateRes.source.toUpperCase() : "UNAVAILABLE",
-    usd_inr_rate_timestamp: fxRateRes.timestamp,
-    currency: "INR",
-    include_crypto_in_net_worth: false,
+  const upperCurrency = currency.trim().toUpperCase();
+  if (upperCurrency !== "INR" && upperCurrency !== "USD") {
+    throw new Error(`Unsupported currency "${currency}". Expected "INR" or "USD".`);
+  }
+  const isUsd = upperCurrency === "USD";
+  const rate = fxRateRes.rate;
+  if (isUsd && (!rate || rate <= 0)) {
+    throw new Error("USD conversion requested, but live USD/INR FX rate is currently unavailable.");
+  }
+
+  const nwCall = await invokePythonAfce<Record<string, unknown>>({
+    path: "/api/py/calculations/networth",
+    userId,
+    method: "POST",
+    body: {
+      accounts: activeAccounts.map((acc) => ({
+        id: acc.id,
+        name: acc.name || undefined,
+        type: acc.type || undefined,
+        classification: acc.classification || undefined,
+        balance: Number(acc.balance || 0),
+      })),
+      stocks: enrichedStocks,
+      mutual_funds: ((mfRes.data || []) as Array<{
+        units?: number | string | null;
+        current_nav?: number | string | null;
+        avg_nav?: number | string | null;
+        invested_amount?: number | string | null;
+      }>).map((mf) => ({
+        units: Number(mf.units || 0),
+        current_nav: Number(mf.current_nav || mf.avg_nav || 0),
+        avg_nav: Number(mf.avg_nav || 0),
+        invested_amount: Number(mf.invested_amount || 0),
+      })),
+      bonds: ((bondsRes.data || []) as Array<{
+        quantity?: number | string | null;
+        current_price?: number | string | null;
+        avg_buy_price?: number | string | null;
+        invested_amount?: number | string | null;
+        face_value?: number | string | null;
+      }>).map((b) => ({
+        quantity: Number(b.quantity || 0),
+        current_price: Number(b.current_price || b.avg_buy_price || 0),
+        avg_buy_price: Number(b.avg_buy_price || 0),
+        invested_amount: Number(b.invested_amount || 0),
+        face_value: Number(b.face_value || 1000),
+      })),
+      bullion: enrichedBullion,
+      crypto: ((cryptoRes.data || []) as Array<{
+        total_value_usd?: number | string | null;
+        total_quantity?: number | string | null;
+        current_price_usd?: number | string | null;
+      }>).map((c) => ({
+        total_value_usd: Number(c.total_value_usd || 0),
+        total_quantity: Number(c.total_quantity || 0),
+        current_price_usd: Number(c.current_price_usd || 0),
+      })),
+      usd_inr_rate: fxRateRes.rate,
+      usd_inr_rate_source: fxRateRes.fxAvailable ? fxRateRes.source.toUpperCase() : "UNAVAILABLE",
+      usd_inr_rate_timestamp: fxRateRes.timestamp,
+      currency: "INR",
+      include_crypto_in_net_worth: false,
+    },
+    timeoutMs: 4500,
   });
 
-  // Strict INR vs USD currency separation policy from embeddedEngine (`STRICT_INR_USD_SEPARATED`)
+  if (!nwCall.ok || !nwCall.data) {
+    throw new Error("Net worth calculation engine (Python AFCE) is temporarily unavailable.");
+  }
+
+  const calc = unwrapPythonAfceData<{
+    assets_breakdown: {
+      stocks: number | string;
+      mutual_funds: number | string;
+      bonds: number | string;
+      bullion: number | string;
+      crypto_usd: number | string;
+    };
+    total_liquid_accounts: number | string;
+    total_liabilities: number | string;
+    total_investments_inr_only: number | string;
+    total_assets_inr_only: number | string;
+    net_worth_inr_only: number | string;
+    net_worth_consolidated_inr: number | string;
+    currency_policy: string;
+    allocation_percentages: Record<string, number>;
+  }>(nwCall.data);
+
+  // Strict INR vs USD currency separation policy (`STRICT_INR_USD_SEPARATED`) from Python AFCE
   const inrStocks = Number(calc.assets_breakdown.stocks);
   const inrMf = Number(calc.assets_breakdown.mutual_funds);
   const inrBonds = Number(calc.assets_breakdown.bonds);
@@ -188,16 +226,6 @@ export async function handleGetNetWorth(
   const inrNetWorthOnly = Number(calc.net_worth_inr_only);
   const netWorthConsolidatedInr = Number(calc.net_worth_consolidated_inr);
   const cryptoUsdTotal = Number(calc.assets_breakdown.crypto_usd);
-
-  const upperCurrency = currency.trim().toUpperCase();
-  if (upperCurrency !== "INR" && upperCurrency !== "USD") {
-    throw new Error(`Unsupported currency "${currency}". Expected "INR" or "USD".`);
-  }
-  const isUsd = upperCurrency === "USD";
-  const rate = fxRateRes.rate;
-  if (isUsd && (!rate || rate <= 0)) {
-    throw new Error("USD conversion requested, but live USD/INR FX rate is currently unavailable.");
-  }
   const toCurr = (val: number) => (isUsd && rate ? Number((val / rate).toFixed(2)) : val);
 
   const allocationPercentages = isUsd

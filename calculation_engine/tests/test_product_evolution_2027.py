@@ -361,7 +361,7 @@ def test_new_fastapi_calculation_endpoints(monkeypatch):
 
     r_health = client.get("/api/calculations/health")
     assert r_health.status_code == 200
-    assert r_health.json()["checks"]["module_count"] == 16
+    assert r_health.json()["checks"]["module_count"] == 17
 
     r_hs = client.post(
         "/api/calculations/health-score",

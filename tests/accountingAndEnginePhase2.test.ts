@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
 import { resolvePythonExecutable } from "@/utils/pythonService";
 import { detectAndParseWhatIfQuery } from "@/lib/backend/nlWhatIfEngine";
 import { postBalancedLedgerJournal, postExpenseJournal, postTransferJournal } from "@/lib/backend/ledgerJournal";
 import { handleRecordExpense } from "@/mcp/tools/recordAction";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 describe("Phase 2 Financial Engine & Accounting Upgrades", () => {
   it("computes 1/3/5/10y wealth milestones and ordered Monte Carlo bands in Python WealthForecastEngine", () => {
@@ -81,8 +81,12 @@ describe("Phase 2 Financial Engine & Accounting Upgrades", () => {
     );
   });
 
-  it("honors bullion purity_percentage and Wealth Vault deduplication in TS NetWorthEngine", () => {
-    const res = executeNetWorthTS({
+  it("honors bullion purity_percentage and Wealth Vault deduplication in Python NetWorthEngine", async () => {
+    const res = await callPythonAfceAsgi<{
+      assets_breakdown: { gold: string; silver: string; real_estate: string };
+      bullion_purity_summary: { gold_pure_weight_grams: string };
+      total_liabilities: string;
+    }>("/api/py/calculations/networth", {
       accounts: [
         { id: "acc-1", name: "HDFC Savings", type: "Bank", classification: "asset", balance: "100000.00" },
         { id: "loan-acc", name: "Home Loan Linked", type: "Loan", classification: "liability", balance: "500000.00" },
@@ -112,7 +116,7 @@ describe("Phase 2 Financial Engine & Accounting Upgrades", () => {
       ],
     });
 
-    expect(res.assets_breakdown.bullion).toBe("91670.00");
+    expect(res.assets_breakdown.gold).toBe("91670.00");
     expect(res.bullion_purity_summary.gold_pure_weight_grams).toBe("9.167");
     expect(res.assets_breakdown.real_estate).toBe("2500000.00");
     expect(res.total_liabilities).toBe("675000.00");

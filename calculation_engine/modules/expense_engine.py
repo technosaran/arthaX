@@ -34,8 +34,8 @@ def _is_mandatory_category(category_name: str) -> bool:
 
 
 def is_transfer_or_reversal(tx: Dict[str, Any]) -> bool:
-    """Checks if a transaction is an internal transfer, family support, or account transfer."""
-    if bool(tx.get("is_transfer")):
+    """Checks if a transaction is an internal transfer, family support, or excluded from cashflow."""
+    if bool(tx.get("is_transfer")) or bool(tx.get("excluded_from_cashflow")) or bool(tx.get("family_member_id")):
         return True
 
     tx_type = str(tx.get("transaction_type") or "").strip().lower()

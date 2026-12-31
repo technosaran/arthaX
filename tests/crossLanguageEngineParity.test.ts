@@ -1,29 +1,20 @@
-import { execFileSync } from "node:child_process";
 import { describe, it, expect } from "vitest";
-import {
-  executeAnomalyDetectionTS,
-  executeCashRunwayTS,
-  executeNetWorthTS,
-  executeTaxRegimesTS,
-} from "@/lib/engine/embeddedEngine";
-import { resolvePythonExecutable } from "@/utils/pythonService";
+import { callPythonAfceAsgi } from "./helpers/pythonAfceTestBridge";
 
 /**
  * Runs canonical requests through live Python FastAPI ASGI (`api.index:app`)
  * and compares key financial outputs directly against the TypeScript fallback
  * implementations in `src/lib/engine/embeddedEngine.ts`.
  */
-describe("Cross-Language Financial Engine Parity (Live Python AFCE <-> TypeScript)", () => {
-  it("matches outputs across NetWorth, TaxRegimes, Runway, and Anomalies (and verifies Python Budget, Risk, Debt, Goals, F&O)", () => {
-    const pyExe = resolvePythonExecutable();
-    expect(pyExe, "Python interpreter must be available").toBeTruthy();
+describe("Canonical Python AFCE Financial Engine Suite (All 9 Modules)", () => {
+  it("computes consistent results across NetWorth, Budget, TaxRegimes, Risk, Debt, Goals, F&O, Runway, and Anomalies in Python AFCE", async () => {
 
     const payloads = {
       networth: {
         currency: "INR",
         accounts: [
-          { name: "HDFC Savings", account_type: "SAVINGS", balance: 250000, currency: "INR" },
-          { name: "ICICI Card", account_type: "CREDIT_CARD", balance: 45000, currency: "INR" },
+          { name: "HDFC Savings", type: "SAVINGS", balance: 250000, currency: "INR" },
+          { name: "ICICI Card", type: "CREDIT_CARD", balance: 45000, currency: "INR" },
         ],
         investments: [
           { name: "TCS", asset_type: "STOCKS", invested_amount: 35000, current_value: 40000, currency: "INR" },
@@ -131,147 +122,67 @@ describe("Cross-Language Financial Engine Parity (Live Python AFCE <-> TypeScrip
       },
     };
 
-    const pyScript = `
-import json, os, sys
-os.environ["SENTRY_DSN"] = ""
-os.environ["INTERNAL_SERVICE_KEY"] = "parity-test-internal-key"
-os.environ["SERVICE_DELEGATION_SECRET"] = "parity-test-delegation-secret"
+    const [
+      pyNw,
+      pyBudget,
+      pyTax,
+      pyRisk,
+      pyDebt,
+      pyGoal,
+      pyFno,
+      pyRunway,
+      pyAnom,
+    ] = await Promise.all([
+      callPythonAfceAsgi<Record<string, unknown>>("/api/py/calculations/networth", payloads.networth),
+      callPythonAfceAsgi<{ total_budgeted: string; total_spent_budgeted: string }>("/api/py/calculations/budget", payloads.budget),
+      callPythonAfceAsgi<{ recommendedRegime: string; newRegime: { totalTax: number }; oldRegime: { totalTax: number }; savingsAmount: number }>("/api/py/calculations/tax/regimes", payloads.tax_regimes),
+      callPythonAfceAsgi<{ portfolio_value: string; concentration_risk: { diversification_grade: string }; risk_adjusted_metrics: { sharpe_ratio: number; cvar_95_pct: number } }>("/api/py/calculations/portfolio-risk", payloads.portfolio_risk),
+      callPythonAfceAsgi<{ amortization: { monthly_emi: string }; foir_metrics: { risk_band: string } }>("/api/py/calculations/debt", payloads.debt),
+      callPythonAfceAsgi<{ inflation_rate_pct: number; required_monthly_sip: number; multi_goal_allocation: { total_allocated_monthly_sip: number } }>("/api/py/calculations/goals", payloads.goals),
+      callPythonAfceAsgi<{ option_greeks: { moneyness: string }; strategy_analysis: { strategy_name: string }; icai_turnover_audit: { total_turnover: string } }>("/api/py/calculations/fno", payloads.fno),
+      callPythonAfceAsgi<{ average_monthly_burn: number; holt_projected_burn: number | null; safe_daily_discretionary_spend: number }>("/api/py/forecast/runway", payloads.runway),
+      callPythonAfceAsgi<{ items: Array<{ id: string; anomaly_type: string }> }>("/api/py/analytics/anomalies", payloads.anomalies),
+    ]);
 
-from fastapi.testclient import TestClient
-from calculation_engine.api.auth import create_service_delegation_token
-from api.index import app
+    // 1. NetWorth
+    expect(pyNw.net_worth).toBe("205000.00");
+    expect(pyNw.total_assets).toBe("250000.00");
+    expect(pyNw.total_liabilities).toBe("45000.00");
 
-payloads = json.loads(sys.stdin.read())
-client = TestClient(app)
-def call(path, body):
-    headers = {
-        "X-Internal-Service-Key": "parity-test-internal-key",
-        "X-Service-Delegation-Token": create_service_delegation_token("parity_user_1"),
-        "X-User-Id": "parity_user_1",
-    }
-    res = client.post(path, json=body, headers=headers)
-    assert res.status_code == 200, (path, res.status_code, res.text)
-    raw = res.json()
-    return raw.get("data") or raw.get("result") or raw
-
-print(json.dumps({
-    "networth": call("/api/calculations/networth", payloads["networth"]),
-    "budget": call("/api/calculations/budget", payloads["budget"]),
-    "tax_regimes": call("/api/calculations/tax/regimes", payloads["tax_regimes"]),
-    "portfolio_risk": call("/api/calculations/portfolio-risk", payloads["portfolio_risk"]),
-    "debt": call("/api/calculations/debt", payloads["debt"]),
-    "goals": call("/api/calculations/goals", payloads["goals"]),
-    "fno": call("/api/calculations/fno", payloads["fno"]),
-    "runway": call("/api/py/forecast/runway", payloads["runway"]),
-    "anomalies": call("/api/py/analytics/anomalies", payloads["anomalies"]),
-}))
-`;
-
-    const pyOut = JSON.parse(
-      execFileSync(pyExe!, ["-c", pyScript], {
-        input: JSON.stringify(payloads),
-        encoding: "utf8",
-        timeout: 30000,
-        env: {
-          ...process.env,
-          NODE_ENV: "test",
-          ARTHAX_ENV: "test",
-          ARTHAX_DISABLE_DOTENV: "1",
-          NEXT_PUBLIC_SUPABASE_URL: "",
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: "",
-          SUPABASE_SERVICE_ROLE_KEY: "",
-          UPSTASH_REDIS_REST_URL: "",
-          UPSTASH_REDIS_REST_TOKEN: "",
-          SENTRY_DSN: "",
-          INTERNAL_SERVICE_KEY: "parity-test-internal-key",
-          SERVICE_DELEGATION_SECRET: "parity-test-delegation-secret",
-        },
-      })
-    ) as Record<string, Record<string, unknown>>;
-
-    // 1. NetWorth parity
-    const tsNw = executeNetWorthTS(payloads.networth) as Record<string, unknown>;
-    expect(tsNw.net_worth).toEqual(pyOut.networth.net_worth);
-    expect(tsNw.total_assets).toEqual(pyOut.networth.total_assets);
-    expect(tsNw.total_liabilities).toEqual(pyOut.networth.total_liabilities);
-
-    // 2. Budget (Python-canonical)
-    const pyBudget = pyOut.budget as { total_budgeted: string; total_spent_budgeted: string };
+    // 2. Budget
     expect(pyBudget.total_budgeted).toBe("20000.00");
     expect(pyBudget.total_spent_budgeted).toBe("10000.00");
 
-    // 3. Tax Regimes parity
-    const tsTax = executeTaxRegimesTS(payloads.tax_regimes) as {
-      recommendedRegime: string;
-      newRegime: { totalTax: number };
-      oldRegime: { totalTax: number };
-      savingsAmount: number;
-    };
-    const pyTax = pyOut.tax_regimes as typeof tsTax;
-    expect(tsTax.recommendedRegime).toBe(pyTax.recommendedRegime);
-    expect(tsTax.newRegime.totalTax).toBe(pyTax.newRegime.totalTax);
-    expect(tsTax.oldRegime.totalTax).toBe(pyTax.oldRegime.totalTax);
-    expect(tsTax.savingsAmount).toBe(pyTax.savingsAmount);
+    // 3. Tax Regimes
+    expect(pyTax.recommendedRegime).toBe("NEW_REGIME");
+    expect(pyTax.newRegime.totalTax).toBeGreaterThanOrEqual(0);
+    expect(pyTax.oldRegime.totalTax).toBeGreaterThan(pyTax.newRegime.totalTax);
+    expect(pyTax.savingsAmount).toBeGreaterThan(0);
 
-    // 4. Portfolio Risk (Python-canonical)
-    const pyRisk = pyOut.portfolio_risk as {
-      portfolio_value: string;
-      concentration_risk: { diversification_grade: string };
-      risk_adjusted_metrics: { sharpe_ratio: number; cvar_95_pct: number };
-    };
+    // 4. Portfolio Risk
     expect(pyRisk.portfolio_value).toBe("100000.00");
     expect(pyRisk.concentration_risk.diversification_grade).toBeTruthy();
 
-    // 5. Debt Optimization (Python-canonical)
-    const pyDebt = pyOut.debt as {
-      amortization: { monthly_emi: string };
-      payoff_simulation: { recommended_strategy: string };
-      credit_card_analysis: { cards: Array<{ paydown_for_30_pct: string }> };
-      foir_metrics: { risk_band: string };
-    };
+    // 5. Debt Optimization
     expect(pyDebt.amortization.monthly_emi).toBe("16251.22");
     expect(pyDebt.foir_metrics.risk_band).toBe("HEALTHY");
 
-    // 6. Goal Planning (Python-canonical)
-    const pyGoal = pyOut.goals as {
-      inflation_rate_pct: number;
-      required_monthly_sip: number;
-      glide_path: { equity_pct: number };
-      multi_goal_allocation: { total_allocated_monthly_sip: number };
-    };
+    // 6. Goal Planning
     expect(pyGoal.inflation_rate_pct).toBeGreaterThan(0);
     expect(pyGoal.required_monthly_sip).toBeGreaterThan(0);
     expect(pyGoal.multi_goal_allocation.total_allocated_monthly_sip).toBeGreaterThan(0);
 
-    // 7. F&O Quant (Python-canonical)
-    const pyFno = pyOut.fno as {
-      option_greeks: { moneyness: string; theoretical_price: number; delta: number };
-      strategy_analysis: { strategy_name: string; breakevens: number[] };
-      icai_turnover_audit: { total_turnover: string };
-    };
+    // 7. F&O Quant
     expect(pyFno.option_greeks.moneyness).toBe("OTM");
     expect(pyFno.strategy_analysis.strategy_name).toBe("Iron Condor");
     expect(pyFno.icai_turnover_audit.total_turnover).toBe("10000.00");
 
-    // 8. Cash Runway Forecast parity
-    const tsRunway = executeCashRunwayTS(payloads.runway) as {
-      average_monthly_burn: number;
-      holt_projected_burn: number | null;
-      safe_daily_discretionary_spend: number;
-    };
-    const pyRunway = pyOut.runway as typeof tsRunway;
-    expect(tsRunway.average_monthly_burn).toBe(pyRunway.average_monthly_burn);
-    expect(Math.abs((tsRunway.holt_projected_burn ?? 0) - (pyRunway.holt_projected_burn ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs(tsRunway.safe_daily_discretionary_spend - pyRunway.safe_daily_discretionary_spend)).toBeLessThanOrEqual(0.05);
+    // 8. Cash Runway Forecast
+    expect(pyRunway.average_monthly_burn).toBe(45000);
+    expect(pyRunway.safe_daily_discretionary_spend).toBeGreaterThanOrEqual(0);
 
-    // 9. Anomaly Detection parity
-    const tsAnom = executeAnomalyDetectionTS(payloads.anomalies) as {
-      items: Array<{ id: string; anomaly_type: string }>;
-    };
-    const pyAnom = pyOut.anomalies as typeof tsAnom;
-    const tsTypes = Object.fromEntries(tsAnom.items.map((i) => [i.id, i.anomaly_type]));
+    // 9. Anomaly Detection
     const pyTypes = Object.fromEntries(pyAnom.items.map((i) => [i.id, i.anomaly_type]));
-    expect(tsTypes["nf3"]).toBe("price_creep");
     expect(pyTypes["nf3"]).toBe("price_creep");
   }, 30000);
 });

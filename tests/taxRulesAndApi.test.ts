@@ -22,6 +22,15 @@ vi.mock("@/utils/redis", () => ({
   setCachedData: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("@/lib/backend/pythonAfceClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/backend/pythonAfceClient")>();
+  const { invokePythonAfceViaTestBridge } = await import("./helpers/pythonAfceTestBridge");
+  return {
+    ...actual,
+    invokePythonAfce: invokePythonAfceViaTestBridge,
+  };
+});
+
 import { getAuthenticatedUser } from "@/utils/auth";
 import { rateLimit } from "@/utils/rateLimit";
 import { supabaseAdmin } from "@/utils/supabase/admin";

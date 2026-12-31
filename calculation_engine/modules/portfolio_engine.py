@@ -661,6 +661,146 @@ def asset_class_concentration(
     }
 
 
+_INDEX_STOP_WORDS = {
+    "direct",
+    "regular",
+    "growth",
+    "idcw",
+    "plan",
+    "fund",
+    "mutual",
+    "scheme",
+    "option",
+    "dividend",
+    "payout",
+    "reinvestment",
+    "etf",
+    "india",
+    "the",
+    "and",
+    "of",
+}
+
+REFERENCE_BENCHMARKS = [
+    {"id": "NIFTY_50_TRI", "name": "Nifty 50 TRI (Long-term Reference)", "annualCagrPct": 12.5},
+    {"id": "CRISIL_GILT", "name": "CRISIL 10Y Gilt Index Reference", "annualCagrPct": 7.2},
+    {"id": "IN_INFLATION", "name": "Indian CPI Inflation Reference", "annualCagrPct": 6.0},
+]
+
+
+def _extract_strategy_tokens(name: str) -> List[str]:
+    import re
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", str(name or "").lower())
+    return [w for w in cleaned.split() if len(w) >= 3 and w not in _INDEX_STOP_WORDS]
+
+
+def analyze_mutual_fund_overlap(funds: List[Dict[str, Any]]) -> Dict[str, Any]:
+    import re
+    valid = [f for f in funds if isinstance(f, dict) and f.get("scheme_name")]
+    total_value = sum(
+        max(0.0, float(f.get("current_value") if f.get("current_value") is not None else (f.get("invested_amount") or 0)))
+        for f in valid
+    )
+    pairs: List[Dict[str, Any]] = []
+    for i in range(len(valid)):
+        for j in range(i + 1, len(valid)):
+            a, b = valid[i], valid[j]
+            name_a = str(a.get("scheme_name") or "")
+            name_b = str(b.get("scheme_name") or "")
+            tok_a = set(_extract_strategy_tokens(name_a))
+            tok_b = set(_extract_strategy_tokens(name_b))
+            shared = sorted(tok_a & tok_b)
+            union_size = len(tok_a | tok_b) or 1
+            jaccard = len(shared) / union_size
+
+            cat_a = str(a.get("category") or "").strip().lower()
+            cat_b = str(b.get("category") or "").strip().lower()
+            same_cat = bool(cat_a and cat_b and cat_a == cat_b)
+
+            amc_a = str(a.get("amc_name") or "").strip().lower()
+            amc_b = str(b.get("amc_name") or "").strip().lower()
+            same_amc = bool(amc_a and amc_b and amc_a == amc_b)
+
+            both_nifty50 = bool(
+                re.search(r"nifty\s*50\b", name_a, re.I)
+                and re.search(r"nifty\s*50\b", name_b, re.I)
+                and not re.search(r"next\s*50", name_a, re.I)
+                and not re.search(r"next\s*50", name_b, re.I)
+            )
+            both_sensex = bool(re.search(r"sensex", name_a, re.I) and re.search(r"sensex", name_b, re.I))
+
+            score = round(jaccard * 65 + (25 if same_cat else 0) + (10 if same_amc else 0))
+            if both_nifty50 or both_sensex:
+                score = max(score, 95)
+            score = min(99, score)
+            if score >= 45:
+                reasons: List[str] = []
+                if both_nifty50 or both_sensex:
+                    reasons.append("Same underlying benchmark index")
+                if same_cat:
+                    reasons.append(f"Same category ({a.get('category')})")
+                if same_amc:
+                    reasons.append(f"Same AMC ({a.get('amc_name')})")
+                if shared:
+                    reasons.append(f"Shared strategy keywords: {', '.join(shared[:3])}")
+                pairs.append(
+                    {
+                        "schemeA": name_a,
+                        "schemeB": name_b,
+                        "overlapScorePct": score,
+                        "reason": " · ".join(reasons),
+                    }
+                )
+    pairs.sort(key=lambda x: x["overlapScorePct"], reverse=True)
+
+    amc_map: Dict[str, float] = {}
+    cat_map: Dict[str, float] = {}
+    for f in valid:
+        val = max(0.0, float(f.get("current_value") if f.get("current_value") is not None else (f.get("invested_amount") or 0)))
+        amc = str(f.get("amc_name") or "Unspecified AMC").strip() or "Unspecified AMC"
+        cat = str(f.get("category") or "Other").strip() or "Other"
+        amc_map[amc] = amc_map.get(amc, 0.0) + val
+        cat_map[cat] = cat_map.get(cat, 0.0) + val
+
+    def _to_conc(m: Dict[str, float], key_name: str) -> List[Dict[str, Any]]:
+        rows = [
+            {
+                key_name: k,
+                "value": round(val * 100.0) / 100.0,
+                "weightPct": round((val / total_value) * 1000.0) / 10.0 if total_value > 0 else 0.0,
+            }
+            for k, val in m.items()
+        ]
+        rows.sort(key=lambda x: x["value"], reverse=True)
+        return rows
+
+    return {
+        "fundCount": len(valid),
+        "pairs": pairs[:12],
+        "redundantPairCount": len([p for p in pairs if p["overlapScorePct"] >= 70]),
+        "amcConcentration": _to_conc(amc_map, "amc"),
+        "categoryConcentration": _to_conc(cat_map, "category"),
+    }
+
+
+def compare_portfolio_against_benchmark(
+    portfolio_return_pct: float, benchmark_id: str = "NIFTY_50_TRI"
+) -> Dict[str, Any]:
+    bench = next((b for b in REFERENCE_BENCHMARKS if b["id"] == benchmark_id), REFERENCE_BENCHMARKS[0])
+    excess = round((float(portfolio_return_pct) - float(bench["annualCagrPct"])) * 100.0) / 100.0
+    return {
+        "portfolioReturnPct": round(float(portfolio_return_pct) * 100.0) / 100.0,
+        "benchmarkName": bench["name"],
+        "benchmarkReferenceAnnualPct": bench["annualCagrPct"],
+        "excessReturnPct": excess,
+        "outperforming": excess >= 0,
+        "disclaimer": (
+            "Comparison uses static long-term annualized reference benchmarks rather than live "
+            "daily TRI point-in-time index feeds."
+        ),
+    }
+
+
 class PortfolioEngine(BaseCalculator):
     CALCULATION_TYPE = "PORTFOLIO"
     ENGINE_VERSION = "1.0.0"
@@ -1337,6 +1477,25 @@ class PortfolioEngine(BaseCalculator):
                 cash_flows=md_in.get("cash_flows", []),
                 start_date=md_in.get("start_date"),
                 end_date=md_in.get("end_date"),
+            )
+
+        if isinstance(inputs.get("mf_funds"), list):
+            result["mf_overlap"] = analyze_mutual_fund_overlap(inputs["mf_funds"])
+
+        if inputs.get("benchmark_return_pct") is not None or inputs.get("benchmark_id") is not None:
+            raw_bench_ret = inputs.get("benchmark_return_pct")
+            effective_bench_ret = (
+                float(raw_bench_ret)
+                if raw_bench_ret is not None
+                else (
+                    float(xirr_rate * Decimal("100"))
+                    if xirr_rate is not None
+                    else float(absolute_return_pct)
+                )
+            )
+            result["benchmark_comparison"] = compare_portfolio_against_benchmark(
+                effective_bench_ret,
+                str(inputs.get("benchmark_id") or "NIFTY_50_TRI"),
             )
 
         return result
