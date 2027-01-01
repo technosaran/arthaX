@@ -79,6 +79,9 @@ interface AllocationApiResponse {
   dataQuality?: {
     incomplete: boolean;
     missingSources: string[];
+    valuationStatus?: "VERIFIED_LIVE" | "STALE_OR_FALLBACK" | "PARTIAL_UNAVAILABLE";
+    staleOrFallbackCount?: number;
+    marketDataWarnings?: string[];
   };
 }
 
@@ -415,6 +418,16 @@ export default function AllocationSection({
                 {effectiveData.dataQuality.missingSources.join(", ")}
               </strong>{" "}
               are unavailable. Allocation percentages reflect available sources only.
+            </span>
+          </div>
+        )}
+
+        {(effectiveData?.dataQuality?.marketDataWarnings?.length ?? 0) > 0 && (
+          <div className="p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs flex items-center gap-2">
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>
+              Market valuation notice:{" "}
+              {effectiveData!.dataQuality!.marketDataWarnings!.join(" ")}
             </span>
           </div>
         )}

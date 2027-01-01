@@ -211,6 +211,13 @@ export const GET = createApiRoute({
     ]);
 
     const holdings: NormalizedHolding[] = [];
+    const staleOrFallbackHoldings: Array<{
+      id: string;
+      name: string;
+      status: "STALE_QUOTE" | "COST_BASIS_FALLBACK" | "UNAVAILABLE";
+      source: string;
+    }> = [];
+    const marketDataWarnings: string[] = [];
 
     for (const acc of accounts) {
       const isLiab = acc.classification === "liability" || /credit|loan/i.test(acc.type || "");
@@ -238,6 +245,24 @@ export const GET = createApiRoute({
       const currentValue = roundMoney(mulMoney(qty, resolved.unitPrice));
       const investedValue = roundMoney(mulMoney(qty, Number(s.avg_buy_price) || 0));
       const displayName = s.company_name ? `${s.company_name} (${s.symbol})` : s.symbol;
+      const valuationStatus: NormalizedHolding["valuationStatus"] =
+        resolved.unitPrice <= 0
+          ? "UNAVAILABLE"
+          : resolved.source === "cost_basis"
+            ? "COST_BASIS_FALLBACK"
+            : resolved.isFallback
+              ? "STALE_QUOTE"
+              : resolved.source === "explicit"
+                ? "EXPLICIT"
+                : "LIVE";
+      if (valuationStatus === "COST_BASIS_FALLBACK" || valuationStatus === "STALE_QUOTE" || valuationStatus === "UNAVAILABLE") {
+        staleOrFallbackHoldings.push({
+          id: `stk-${s.id}`,
+          name: displayName,
+          status: valuationStatus,
+          source: resolved.source,
+        });
+      }
       holdings.push({
         id: `stk-${s.id}`,
         name: displayName,
@@ -249,13 +274,16 @@ export const GET = createApiRoute({
         currency: "INR",
         isEquityLike: true,
         sourceTab: "stocks",
+        valuationStatus,
+        valuationSource: resolved.source,
       });
     }
 
     for (const mf of mutualFunds) {
       const units = Number(mf.units) || 0;
       if (units <= 0) continue;
-      const nav = Number(mf.current_nav) || Number(mf.avg_nav) || 0;
+      const hasLiveNav = Number(mf.current_nav) > 0;
+      const nav = hasLiveNav ? Number(mf.current_nav) : Number(mf.avg_nav) || 0;
       const currentValue = roundMoney(mulMoney(units, nav));
       const investedValue = roundMoney(Number(mf.invested_amount) || mulMoney(units, Number(mf.avg_nav) || 0));
       const name = mf.scheme_name || `Scheme ${mf.scheme_code}`;
@@ -275,6 +303,17 @@ export const GET = createApiRoute({
         subType = region !== "India" ? "International Equity" : "Index / ETF";
       }
 
+      const mfValuationStatus: NormalizedHolding["valuationStatus"] =
+        currentValue <= 0 ? "UNAVAILABLE" : hasLiveNav ? "LIVE" : "COST_BASIS_FALLBACK";
+      if (mfValuationStatus === "COST_BASIS_FALLBACK" || mfValuationStatus === "UNAVAILABLE") {
+        staleOrFallbackHoldings.push({
+          id: `mf-${mf.id}`,
+          name,
+          status: mfValuationStatus,
+          source: hasLiveNav ? "live" : "avg_nav",
+        });
+      }
+
       holdings.push({
         id: `mf-${mf.id}`,
         name,
@@ -286,12 +325,15 @@ export const GET = createApiRoute({
         currency: "INR",
         isEquityLike: category === "Equity",
         sourceTab: "mutual-funds",
+        valuationStatus: mfValuationStatus,
+        valuationSource: hasLiveNav ? "live" : "avg_nav",
       });
     }
 
     for (const b of bonds) {
       const qty = Number(b.quantity ?? 1);
       if (qty <= 0) continue;
+      const hasMarketPrice = Number(b.current_price) > 0;
       const unitPrice =
         Number(b.current_price) ||
         Number(b.avg_buy_price) ||
@@ -300,6 +342,15 @@ export const GET = createApiRoute({
       const currentValue = roundMoney(mulMoney(qty, unitPrice));
       const investedValue = roundMoney(Number(b.invested_amount) || currentValue);
       const isSgb = /sgb|sovereign\s*gold/i.test(`${b.name || ""} ${b.bond_type || ""}`);
+      const bondValuationStatus: NormalizedHolding["valuationStatus"] = hasMarketPrice ? "LIVE" : "COST_BASIS_FALLBACK";
+      if (!hasMarketPrice) {
+        staleOrFallbackHoldings.push({
+          id: `bond-${b.id}`,
+          name: b.name || "Bond Holding",
+          status: "COST_BASIS_FALLBACK",
+          source: Number(b.avg_buy_price) > 0 ? "avg_buy_price" : "face_value",
+        });
+      }
       holdings.push({
         id: `bond-${b.id}`,
         name: b.name || "Bond Holding",
@@ -311,16 +362,37 @@ export const GET = createApiRoute({
         currency: "INR",
         isEquityLike: false,
         sourceTab: "bonds",
+        valuationStatus: bondValuationStatus,
+        valuationSource: hasMarketPrice ? "live" : "cost_basis",
       });
     }
 
     for (const bul of bullion) {
       const val = computeBullionHoldingValuation(bul, bullionRatesRes.rates);
-      if (val.currentValue <= 0) continue;
       const isSilver = /silver/i.test(bul.metal || "");
+      const bulName = `${bul.metal || "Gold"} (${bul.purity || "24K"})`;
+      const bulValuationStatus: NormalizedHolding["valuationStatus"] =
+        val.currentValue <= 0
+          ? "UNAVAILABLE"
+          : val.source === "cost_basis"
+            ? "COST_BASIS_FALLBACK"
+            : val.isFallback
+              ? "STALE_QUOTE"
+              : val.source === "explicit"
+                ? "EXPLICIT"
+                : "LIVE";
+      if (bulValuationStatus === "COST_BASIS_FALLBACK" || bulValuationStatus === "STALE_QUOTE" || bulValuationStatus === "UNAVAILABLE") {
+        staleOrFallbackHoldings.push({
+          id: `bul-${bul.id}`,
+          name: bulName,
+          status: bulValuationStatus,
+          source: val.source,
+        });
+      }
+      if (val.currentValue <= 0 && bulValuationStatus !== "UNAVAILABLE") continue;
       holdings.push({
         id: `bul-${bul.id}`,
-        name: `${bul.metal || "Gold"} (${bul.purity || "24K"})`,
+        name: bulName,
         category: "Commodities",
         subType: isSilver ? "Silver" : "Physical Gold",
         currentValue: roundMoney(val.currentValue),
@@ -329,6 +401,8 @@ export const GET = createApiRoute({
         currency: "INR",
         isEquityLike: false,
         sourceTab: "gold-silver",
+        valuationStatus: bulValuationStatus,
+        valuationSource: val.source,
       });
     }
 
@@ -411,6 +485,19 @@ export const GET = createApiRoute({
       });
     }
 
+    const unavailableCount = staleOrFallbackHoldings.filter((h) => h.status === "UNAVAILABLE").length;
+    const costFallbackCount = staleOrFallbackHoldings.filter((h) => h.status === "COST_BASIS_FALLBACK").length;
+    const staleQuoteCount = staleOrFallbackHoldings.filter((h) => h.status === "STALE_QUOTE").length;
+    if (unavailableCount > 0) {
+      marketDataWarnings.push(`${unavailableCount} holding(s) have no live market quote or cost basis.`);
+    }
+    if (costFallbackCount > 0) {
+      marketDataWarnings.push(`${costFallbackCount} holding(s) fell back to purchase cost basis because live market quotes were unavailable.`);
+    }
+    if (staleQuoteCount > 0) {
+      marketDataWarnings.push(`${staleQuoteCount} holding(s) used cached stale market quotes.`);
+    }
+
     const { prefs } = prefsRes;
     const analysis = computeAllocationAnalysis(holdings, prefs.targetAllocation, prefs.subTargets);
     const geographyAll = computeGeographyExposure(holdings, "all");
@@ -431,6 +518,15 @@ export const GET = createApiRoute({
         dataQuality: {
           incomplete: missingSources.length > 0,
           missingSources,
+          valuationStatus:
+            unavailableCount > 0
+              ? "PARTIAL_UNAVAILABLE"
+              : staleOrFallbackHoldings.length > 0
+                ? "STALE_OR_FALLBACK"
+                : "VERIFIED_LIVE",
+          staleOrFallbackCount: staleOrFallbackHoldings.length,
+          staleOrFallbackHoldings,
+          marketDataWarnings,
         },
       },
       undefined,

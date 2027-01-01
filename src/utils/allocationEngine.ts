@@ -65,6 +65,8 @@ export interface NormalizedHolding {
   currency: "INR" | "USD";
   isEquityLike: boolean;
   sourceTab: string;
+  valuationStatus?: "LIVE" | "EXPLICIT" | "STALE_QUOTE" | "COST_BASIS_FALLBACK" | "UNAVAILABLE";
+  valuationSource?: string;
 }
 
 export interface AllocationRow {

@@ -150,6 +150,12 @@ describe("Architecture Dependency Boundaries & Compiler-AST Cycle Guard", () => 
         if (fromRel.startsWith("src/components/") && (toRel.startsWith("src/lib/backend/") || toRel.startsWith("src/app/api/"))) {
           violations.push(`${fromRel} -> ${toRel} (UI component cannot import server backend module)`);
         }
+        if (fromRel.startsWith("src/utils/gmail/") && toRel === "src/utils/gmail.ts") {
+          violations.push(`${fromRel} -> ${toRel} (extracted gmail submodule cannot depend back on facade)`);
+        }
+        if (fromRel.startsWith("src/lib/backend/telegram/") && toRel === "src/app/api/webhooks/telegram/route.ts") {
+          violations.push(`${fromRel} -> ${toRel} (extracted telegram handler cannot import webhook route)`);
+        }
         if (fromRel.startsWith("src/components/") && toRel === "src/utils/supabase/client.ts") {
           directSupabaseComponents.push(fromRel);
         }
@@ -192,5 +198,25 @@ describe("Architecture Dependency Boundaries & Compiler-AST Cycle Guard", () => 
     );
     expect(syntheticCycles).toHaveLength(1);
     expect(syntheticCycles[0]).toContain("src/utils/a.ts -> src/utils/b.ts -> src/utils/a.ts");
+  });
+
+  it("enforces module size ceilings on extracted Gmail, Telegram, and Settings submodules", () => {
+    const subDirs = [
+      "src/utils/gmail",
+      "src/lib/backend/telegram",
+      "src/components/settings",
+    ];
+    const oversized: string[] = [];
+    for (const dir of subDirs) {
+      const absDir = path.resolve(process.cwd(), dir);
+      if (!fs.existsSync(absDir)) continue;
+      for (const file of collectTsFiles(absDir)) {
+        const lineCount = fs.readFileSync(file, "utf8").split(/\r?\n/).length;
+        if (lineCount > 850) {
+          oversized.push(`${path.relative(process.cwd(), file).replace(/\\/g, "/")} (${lineCount} lines)`);
+        }
+      }
+    }
+    expect(oversized).toEqual([]);
   });
 });

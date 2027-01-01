@@ -1233,4 +1233,54 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(res.timeBudgetExceeded).toBe(true);
     expect(integrationUpdates.some((u) => u.last_sync_at === priorSyncAt)).toBe(true);
   });
+
+  it("fails explicitly and logs when persisting a refreshed OAuth token fails", async () => {
+    const uid = "usr-token-persist-err";
+    resetGmailSyncGuardsForTests();
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
+
+    vi.mocked(global.fetch).mockResolvedValueOnce(
+      jsonResponse({ access_token: "fresh-access-tok", expires_in: 3600 }, 200)
+    );
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
+      if (table === "gmail_integrations") {
+        const mock = createChainedMock({
+          maybeSingleData: {
+            id: "int-tok-fail",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            refresh_token_encrypted: "enc-refresh-tok",
+            token_expiry: new Date(Date.now() - 60_000).toISOString(),
+          },
+        });
+        const failingChain = {
+          eq: vi.fn().mockImplementation(() => ({
+            eq: vi.fn().mockResolvedValue({
+              data: null,
+              error: { message: "connection lost during token update", code: "08006" },
+            }),
+          })),
+        };
+        mock.update = vi.fn().mockReturnValue(failingChain);
+        return mock;
+      }
+      return createChainedMock();
+    });
+
+    try {
+      const res = await syncUserGmailStatements(uid);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("Failed to persist refreshed Google OAuth credentials");
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("token_refreshed"),
+        "GmailService",
+        expect.objectContaining({ code: "08006" }),
+        expect.objectContaining({ userId: uid })
+      );
+    } finally {
+      errorSpy.mockRestore();
+      resetGmailSyncGuardsForTests();
+    }
+  });
 });

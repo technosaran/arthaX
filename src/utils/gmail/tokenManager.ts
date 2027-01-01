@@ -19,6 +19,27 @@ export type ResolvedTokenResult =
   | { ok: true; accessToken: string; refreshedInThisSync: boolean }
   | { ok: false; failure: GmailSyncResult };
 
+async function updateGmailIntegrationTokenState(
+  userId: string,
+  integrationId: string,
+  fields: Record<string, unknown>,
+  contextLabel: string
+): Promise<boolean> {
+  const { error } = await supabaseAdmin
+    .from("gmail_integrations")
+    .update(fields)
+    .eq("id", integrationId)
+    .eq("user_id", userId);
+  if (error) {
+    logger.error(`Failed to persist Gmail integration state (${contextLabel})`, "GmailService", error, {
+      userId,
+      integrationId,
+    });
+    return false;
+  }
+  return true;
+}
+
 export async function resolveGmailAccessToken(
   userId: string,
   integration: GmailIntegrationRow
@@ -31,15 +52,16 @@ export async function resolveGmailAccessToken(
 
   if (isExpired) {
     if (!integration.refresh_token_encrypted) {
-      await supabaseAdmin
-        .from("gmail_integrations")
-        .update({
+      await updateGmailIntegrationTokenState(
+        userId,
+        integration.id,
+        {
           sync_status: "EXPIRED",
           error_details: "Google OAuth token expired and no refresh token is stored. Please reconnect Google.",
           updated_at: new Date().toISOString(),
-        })
-        .eq("id", integration.id)
-        .eq("user_id", userId);
+        },
+        "missing_refresh_token"
+      );
       return {
         ok: false,
         failure: {
@@ -62,28 +84,45 @@ export async function resolveGmailAccessToken(
       const newExpiry = new Date(Date.now() + (refreshed.expiresIn || 3600) * 1000).toISOString();
       const encAccess = encryptSensitiveData(accessToken, "gmail-tokens");
 
-      await supabaseAdmin
-        .from("gmail_integrations")
-        .update({
+      const persisted = await updateGmailIntegrationTokenState(
+        userId,
+        integration.id,
+        {
           access_token_encrypted: encAccess,
           token_expiry: newExpiry,
           sync_status: "ACTIVE",
           error_details: null,
           updated_at: new Date().toISOString(),
-        })
-        .eq("id", integration.id)
-        .eq("user_id", userId);
+        },
+        "token_refreshed"
+      );
+      if (!persisted) {
+        return {
+          ok: false,
+          failure: {
+            success: false,
+            statementsCount: 0,
+            transactionsImported: 0,
+            duplicatesSkipped: 0,
+            transfersMatched: 0,
+            failedCount: 0,
+            status: "FAILED",
+            error: "Failed to persist refreshed Google OAuth credentials.",
+          },
+        };
+      }
     } else {
       if (refreshed.revoked) {
-        await supabaseAdmin
-          .from("gmail_integrations")
-          .update({
+        await updateGmailIntegrationTokenState(
+          userId,
+          integration.id,
+          {
             sync_status: "EXPIRED",
             error_details: "OAuth token expired and refresh failed",
             updated_at: new Date().toISOString(),
-          })
-          .eq("id", integration.id)
-          .eq("user_id", userId);
+          },
+          "token_revoked"
+        );
       }
       return {
         ok: false,
@@ -136,29 +175,31 @@ export async function refreshGmailTokenMidSync(
   const midRefresh = await refreshGoogleAccessTokenDetailed(integration.refresh_token_encrypted);
   if (midRefresh.ok && midRefresh.accessToken) {
     const newExpiry = new Date(Date.now() + (midRefresh.expiresIn || 3600) * 1000).toISOString();
-    await supabaseAdmin
-      .from("gmail_integrations")
-      .update({
+    const persisted = await updateGmailIntegrationTokenState(
+      userId,
+      integration.id,
+      {
         access_token_encrypted: encryptSensitiveData(midRefresh.accessToken, "gmail-tokens"),
         token_expiry: newExpiry,
         sync_status: "ACTIVE",
         error_details: null,
         updated_at: new Date().toISOString(),
-      })
-      .eq("id", integration.id)
-      .eq("user_id", userId);
-    return midRefresh.accessToken;
+      },
+      "mid_sync_refresh"
+    );
+    return persisted ? midRefresh.accessToken : null;
   }
   if (midRefresh.revoked) {
-    await supabaseAdmin
-      .from("gmail_integrations")
-      .update({
+    await updateGmailIntegrationTokenState(
+      userId,
+      integration.id,
+      {
         sync_status: "EXPIRED",
         error_details: "Google OAuth token revoked or expired. Please reconnect Google.",
         updated_at: new Date().toISOString(),
-      })
-      .eq("id", integration.id)
-      .eq("user_id", userId);
+      },
+      "mid_sync_revoked"
+    );
   }
   return null;
 }

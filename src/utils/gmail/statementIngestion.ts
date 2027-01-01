@@ -8,12 +8,12 @@ import {
 } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
+import { isGenericBankIdentifier } from "@/utils/gmailHelpers";
+import { resolveStatementAccountMatch } from "@/utils/gmail/accountMatcher";
 import {
-  MAX_ATTACHMENT_PARSE_RETRIES,
-  getExpectedStatementParserVersion,
-  isGenericBankIdentifier,
-  normalizeBankName,
-} from "@/utils/gmailHelpers";
+  resolveNextFailureMeta as computeFailureMeta,
+  updateAccountBalanceIfLatest,
+} from "@/utils/gmail/statementHelpers";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { filterRowsFromLaunchCutoff, isBeforeLaunchCutoff, isLaunchCutoffActive } from "@/utils/launchCutoff";
 import { isStatementFatalFailure } from "@/utils/gmail/checkpoint";
@@ -48,28 +48,16 @@ export async function ingestBankStatementsFromGmail(params: {
     stmtParserVersion?: unknown,
     baseMeta?: Record<string, unknown>,
     fileNameHint?: string
-  ) => {
-    const parserVer =
-      typeof stmtParserVersion === "string" && stmtParserVersion.trim()
-        ? stmtParserVersion.trim()
-        : getExpectedStatementParserVersion(bankName);
-    const normalizedFn = String(fileNameHint || "").trim().toLowerCase();
-    const prev =
-      (normalizedFn ? priorJobStates.get(`${messageId}::fn:${normalizedFn}`) : undefined) ||
-      priorJobStates.get(`${messageId}:${attachmentId}`);
-    const nextRetryCount =
-      prev && prev.parserVersion === parserVer
-        ? Math.min(MAX_ATTACHMENT_PARSE_RETRIES + 1, prev.retryCount + 1)
-        : 1;
-    return {
-      retryCount: nextRetryCount,
-      metadata: {
-        ...(baseMeta || {}),
-        parser_version: parserVer,
-        last_error_at: new Date().toISOString(),
-      },
-    };
-  };
+  ) =>
+    computeFailureMeta({
+      priorJobStates,
+      messageId,
+      attachmentId,
+      bankName,
+      stmtParserVersion,
+      baseMeta,
+      fileNameHint,
+    });
 
   for (const stmt of statements) {
     const messageId =
@@ -241,118 +229,9 @@ export async function ingestBankStatementsFromGmail(params: {
     }
 
     const accounts = await getOrLoadUserAccounts();
-    const bankNorm = normalizeBankName(bankName);
-    const maskedLastFour = meta.account_number_masked?.replace(/\D/g, "").slice(-4) || null;
-    const rawAccType = String(meta.account_type || "").toUpperCase();
-    const bankNameLower = (bankName || "").toLowerCase();
-    const isCreditCard = rawAccType === "CREDIT_CARD" || bankNameLower.includes("card");
-
-    const bankSpaceKey = bankNorm.key.replace(/_/g, " ");
-    const matchesBankKeyword = (accName: string) => {
-      if (isGenericBankIdentifier(bankName)) return false;
-      const aLower = accName.toLowerCase().trim();
-      if (!aLower) return false;
-      return (
-        (bankNorm.key.length >= 3 && aLower.includes(bankNorm.key)) ||
-        (bankSpaceKey.length >= 3 && aLower.includes(bankSpaceKey)) ||
-        aLower.includes(bankNorm.displayName.toLowerCase()) ||
-        (bankNorm.key === "sbi" && (aLower.includes("sbi") || aLower.includes("state bank"))) ||
-        (bankNorm.key === "indian_bank" &&
-          (aLower.includes("indian bank") || aLower.includes("indianbank") || aLower.includes("indbank") || aLower.includes("idib"))) ||
-        (bankNorm.key === "hdfc" && aLower.includes("hdfc")) ||
-        (bankNorm.key === "icici" && aLower.includes("icici")) ||
-        (bankNorm.key === "axis" && aLower.includes("axis")) ||
-        (bankNorm.key === "kotak" && aLower.includes("kotak"))
-      );
-    };
-
-    let targetAccountId = (accounts || []).find((a) => {
-      if (maskedLastFour && a.last_four && a.last_four === maskedLastFour) {
-        return matchesBankKeyword(a.name);
-      }
-      return false;
-    })?.id;
-
-    if (!targetAccountId) {
-      const candidates = (accounts || []).filter((a) => {
-        if (maskedLastFour && a.last_four && a.last_four !== maskedLastFour) {
-          return false;
-        }
-        return matchesBankKeyword(a.name);
-      });
-
-      if (isCreditCard) {
-        targetAccountId =
-          candidates.find(
-            (a) => a.type === "Credit Card" || a.classification === "liability" || a.name.toLowerCase().includes("card")
-          )?.id || candidates[0]?.id;
-      } else {
-        targetAccountId =
-          candidates.find((a) => a.type !== "Credit Card" && a.classification !== "liability")?.id ||
-          candidates[0]?.id;
-      }
-    }
-
-    let newAccountSpec: {
-      name: string;
-      type: string;
-      classification: "asset" | "liability";
-      initialBalance: number;
-      lastFour: string | null;
-    } | null = null;
-
-    if (!targetAccountId) {
-      const initialBal = validateMonetaryAmount(meta.closing_balance || 0, {
-        fieldName: "Initial statement balance",
-        allowNegative: true,
-      });
-
-      let accountType = "Savings Account";
-      let classification: "asset" | "liability" = "asset";
-
-      if (rawAccType === "CREDIT_CARD" || bankNameLower.includes("card")) {
-        accountType = "Credit Card";
-        classification = "liability";
-      } else if (rawAccType === "CURRENT") {
-        accountType = "Current Account";
-      } else if (rawAccType === "SALARY") {
-        accountType = "Salary Account";
-      } else if (rawAccType === "OVERDRAFT") {
-        accountType = "Overdraft Account";
-        classification = "liability";
-      } else if (rawAccType === "LOAN") {
-        accountType = "Loan Account";
-        classification = "liability";
-      }
-
-      const finalLastFour = maskedLastFour || (meta.account_number_masked ? meta.account_number_masked.slice(-4) : null);
-
-      let accountName = bankNorm.displayName;
-      if (accountType === "Credit Card") {
-        accountName = accountName
-          .replace(/Savings\s*Account/i, "Credit Card")
-          .replace(/Bank\s*Account/i, "Credit Card");
-        if (!accountName.toLowerCase().includes("card")) {
-          accountName = `${accountName} Credit Card`;
-        }
-      } else if (accountType === "Current Account") {
-        accountName = accountName.replace(/Savings\s*Account/i, "Current Account");
-      } else if (accountType === "Salary Account") {
-        accountName = accountName.replace(/Savings\s*Account/i, "Salary Account");
-      } else if (accountType === "Overdraft Account") {
-        accountName = accountName.replace(/Savings\s*Account/i, "Overdraft Account");
-      } else if (accountType === "Loan Account") {
-        accountName = accountName.replace(/Savings\s*Account/i, "Loan Account");
-      }
-
-      newAccountSpec = {
-        name: accountName,
-        type: accountType,
-        classification,
-        initialBalance: initialBal,
-        lastFour: finalLastFour,
-      };
-    }
+    const resolvedAcc = resolveStatementAccountMatch({ accounts, bankName, meta });
+    let targetAccountId = resolvedAcc.targetAccountId;
+    const newAccountSpec = resolvedAcc.newAccountSpec;
 
     const allEnrichedTxs = await enrichAmbiguousTransactions(
       txs.map((t) => ({
@@ -932,46 +811,14 @@ export async function ingestBankStatementsFromGmail(params: {
       }
     }
 
-    if (
-      validation.is_valid &&
-      targetAccountId &&
-      meta.closing_balance !== undefined &&
-      !isBeforeLaunchCutoff(meta.statement_period_end)
-    ) {
-      const stmtPeriodEnd = meta.statement_period_end;
-      let isLatestStatement = true;
-
-      if (stmtPeriodEnd) {
-        const { data: newerStatements } = await supabaseAdmin
-          .from("bank_statements")
-          .select("id, period_end")
-          .eq("user_id", userId)
-          .eq("account_id", targetAccountId)
-          .eq("reconciliation_status", "RECONCILED")
-          .gt("period_end", stmtPeriodEnd)
-          .limit(1);
-
-        if (newerStatements && newerStatements.length > 0) {
-          isLatestStatement = false;
-          logger.info("Preserving newer account balance; gmail statement is older than existing verified statement", "GmailService", {
-            accountId: targetAccountId,
-            statementPeriodEnd: stmtPeriodEnd,
-            newerPeriodEnd: newerStatements[0].period_end,
-          });
-        }
-      }
-
-      if (isLatestStatement) {
-        const validClosingBalance = validateMonetaryAmount(meta.closing_balance, {
-          fieldName: "Closing balance",
-          allowNegative: true,
-        });
-        await supabaseAdmin
-          .from("accounts")
-          .update({ balance: validClosingBalance })
-          .eq("id", targetAccountId)
-          .eq("user_id", userId);
-      }
+    if (targetAccountId) {
+      await updateAccountBalanceIfLatest({
+        userId,
+        targetAccountId,
+        closingBalance: meta.closing_balance,
+        statementPeriodEnd: meta.statement_period_end,
+        isValid: validation.is_valid,
+      });
     }
   }
 

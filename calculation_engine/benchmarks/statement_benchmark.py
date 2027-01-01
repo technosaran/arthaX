@@ -1,8 +1,9 @@
 """
-Synthetic Statement-Parsing Benchmark (Per-Bank Field-Level Accuracy Scorer).
-Generates deterministic synthetic CSV and AES-256 PDF statements across SBI, HDFC,
-ICICI, Axis, Kotak, and Indian Bank, executes StatementParserRegistry, and scores
-date, amount, direction, narration, and balance-reconciliation accuracy per bank.
+Synthetic & Edge-Case Statement-Parsing Benchmark (Identity-Matched Precision/Recall/F1).
+Scores StatementParserRegistry across SBI, HDFC, ICICI, Axis, Kotak, and Indian Bank using
+transaction-identity matching (penalizing extra, duplicate, missing, and misdated/mis-signed
+transactions) and includes messy real-world variations (newest-first ordering, same-day repeats,
+missing opening balance headers, negative overdraft balances, and AES-256 encrypted PDFs).
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 import pymupdf
 
@@ -36,6 +37,7 @@ class SyntheticStatementCase:
     expected_close: Decimal
     transactions: Sequence[GroundTruthTx]
     passwords: Optional[List[str]] = None
+    variation: str = "standard"
 
 
 def _build_pdf_bytes(lines: Sequence[str], password: Optional[str] = None) -> bytes:
@@ -59,31 +61,35 @@ def _build_pdf_bytes(lines: Sequence[str], password: Optional[str] = None) -> by
 
 
 def build_synthetic_statement_corpus() -> List[SyntheticStatementCase]:
-    """Deterministic anonymized/synthetic corpus spanning 6 major Indian banks."""
+    """Diverse synthetic corpus spanning 6 banks and tricky formatting variations."""
     return [
+        # 1. SBI chronological CSV with identical same-day charges
         SyntheticStatementCase(
             bank="SBI",
-            filename="bench_sbi.csv",
+            filename="bench_sbi_same_day_repeats.csv",
             fmt="csv",
+            variation="same_day_identical_amounts",
             content=(
                 "Account No: 000099112233\n"
                 "Txn Date,Value Date,Description,Ref No./Cheque No.,Branch Code,Debit,Credit,Balance\n"
-                "01/11/2026,01/11/2026,UPI/P2M/1000112233/SWIGGY,UPI/101,0,425.50,,9574.50\n"
-                "02/11/2026,02/11/2026,SALARY CREDIT ACME CORP,SAL01,0,,55000.00,64574.50\n"
-                "03/11/2026,03/11/2026,UPI/P2M/2000334455/AIRTEL,UPI/102,0,799.00,,63775.50\n"
+                "01/11/2026,01/11/2026,UPI/P2M/1000112233/SWIGGY,UPI/101,0,250.00,,9750.00\n"
+                "01/11/2026,01/11/2026,UPI/P2M/1000112299/SWIGGY,UPI/102,0,250.00,,9500.00\n"
+                "02/11/2026,02/11/2026,SALARY CREDIT ACME CORP,SAL01,0,,55000.00,64500.00\n"
             ).encode("utf-8"),
             expected_open=Decimal("10000.00"),
-            expected_close=Decimal("63775.50"),
+            expected_close=Decimal("64500.00"),
             transactions=[
-                GroundTruthTx(date(2026, 11, 1), Decimal("425.50"), "DEBIT", "SWIGGY"),
+                GroundTruthTx(date(2026, 11, 1), Decimal("250.00"), "DEBIT", "SWIGGY"),
+                GroundTruthTx(date(2026, 11, 1), Decimal("250.00"), "DEBIT", "SWIGGY"),
                 GroundTruthTx(date(2026, 11, 2), Decimal("55000.00"), "CREDIT", "ACME"),
-                GroundTruthTx(date(2026, 11, 3), Decimal("799.00"), "DEBIT", "AIRTEL"),
             ],
         ),
+        # 2. SBI AES-256 encrypted PDF
         SyntheticStatementCase(
             bank="SBI",
             filename="bench_sbi_encrypted.pdf",
             fmt="pdf_encrypted",
+            variation="encrypted_pdf",
             content=_build_pdf_bytes(
                 [
                     "STATE BANK OF INDIA - ACCOUNT STATEMENT",
@@ -102,15 +108,17 @@ def build_synthetic_statement_corpus() -> List[SyntheticStatementCase]:
                 GroundTruthTx(date(2026, 11, 6), Decimal("4500.00"), "CREDIT", "CONSULTING"),
             ],
         ),
+        # 3. HDFC reverse-chronological (newest-first) order with missing opening header
         SyntheticStatementCase(
             bank="HDFC",
-            filename="bench_hdfc.csv",
+            filename="bench_hdfc_newest_first.csv",
             fmt="csv",
+            variation="newest_first_missing_open_header",
             content=(
-                "HDFC BANK LTD\nOpening Balance: 25000.00\n"
+                "HDFC BANK LTD\n"
                 "Date,Narration,Chq/Ref No,Value Dt,Withdrawal Amt,Deposit Amt,Closing Balance\n"
-                "01/11/2026,NEFT/55112233/CLIENT PAYOUT,REF11,01/11/2026,,12000.00,37000.00\n"
                 "05/11/2026,UPI/BLINKIT GROCERIES,REF12,05/11/2026,1340.00,,35660.00\n"
+                "01/11/2026,NEFT/55112233/CLIENT PAYOUT,REF11,01/11/2026,,12000.00,37000.00\n"
             ).encode("utf-8"),
             expected_open=Decimal("25000.00"),
             expected_close=Decimal("35660.00"),
@@ -119,23 +127,26 @@ def build_synthetic_statement_corpus() -> List[SyntheticStatementCase]:
                 GroundTruthTx(date(2026, 11, 5), Decimal("1340.00"), "DEBIT", "BLINKIT"),
             ],
         ),
+        # 4. ICICI Overdraft / Negative Balance recovery
         SyntheticStatementCase(
             bank="ICICI",
-            filename="bench_icici.csv",
+            filename="bench_icici_overdraft.csv",
             fmt="csv",
+            variation="negative_overdraft_balance",
             content=(
-                "ICICI Bank Statement\nOpening Balance: 18000.00\n"
+                "ICICI Bank Statement\nOpening Balance: -1000.00\n"
                 "Transaction Date,Value Date,Cheque Number,Transaction Remarks,Withdrawal Amount (INR ),Deposit Amount (INR ),Balance (INR )\n"
-                "02/11/2026,02/11/2026,CHQ10,UPI/UBER RIDES,540.00,,17460.00\n"
-                "04/11/2026,04/11/2026,CHQ11,DIVIDEND CREDIT INFY,,1500.00,18960.00\n"
+                "02/11/2026,02/11/2026,CHQ10,UPI/UBER RIDES,540.00,, -1540.00\n"
+                "04/11/2026,04/11/2026,CHQ11,DIVIDEND CREDIT INFY,,3540.00,2000.00\n"
             ).encode("utf-8"),
-            expected_open=Decimal("18000.00"),
-            expected_close=Decimal("18960.00"),
+            expected_open=Decimal("-1000.00"),
+            expected_close=Decimal("2000.00"),
             transactions=[
                 GroundTruthTx(date(2026, 11, 2), Decimal("540.00"), "DEBIT", "UBER"),
-                GroundTruthTx(date(2026, 11, 4), Decimal("1500.00"), "CREDIT", "DIVIDEND"),
+                GroundTruthTx(date(2026, 11, 4), Decimal("3540.00"), "CREDIT", "DIVIDEND"),
             ],
         ),
+        # 5. AXIS CSV
         SyntheticStatementCase(
             bank="AXIS",
             filename="bench_axis.csv",
@@ -153,10 +164,12 @@ def build_synthetic_statement_corpus() -> List[SyntheticStatementCase]:
                 GroundTruthTx(date(2026, 11, 5), Decimal("110.00"), "CREDIT", "INTEREST"),
             ],
         ),
+        # 6. KOTAK CSV with refund reversal
         SyntheticStatementCase(
             bank="KOTAK",
             filename="bench_kotak.csv",
             fmt="csv",
+            variation="refund_reversal",
             content=(
                 "KOTAK MAHINDRA BANK\nCRN: 88776655\nOpening Balance: 20000.00\n"
                 "Date,Description,Chq / Ref No,Amount,Dr / Cr,Balance\n"
@@ -170,6 +183,7 @@ def build_synthetic_statement_corpus() -> List[SyntheticStatementCase]:
                 GroundTruthTx(date(2026, 11, 3), Decimal("200.00"), "CREDIT", "REFUND"),
             ],
         ),
+        # 7. INDIAN BANK CSV
         SyntheticStatementCase(
             bank="INDIAN_BANK",
             filename="bench_indian_bank.csv",
@@ -190,17 +204,64 @@ def build_synthetic_statement_corpus() -> List[SyntheticStatementCase]:
     ]
 
 
+def score_parsed_vs_ground_truth(
+    expected: Sequence[GroundTruthTx],
+    parsed: Sequence[Any],
+) -> Dict[str, Any]:
+    """
+    Order-independent identity matching across (date, amount, direction, narration_token).
+    Strictly penalizes missing ground-truth rows AND extra/spurious parsed rows in precision/recall/F1.
+    """
+    unmatched_parsed_indices = list(range(len(parsed)))
+    matched_count = 0
+
+    for truth in expected:
+        matched_idx: Optional[int] = None
+        for idx in unmatched_parsed_indices:
+            p = parsed[idx]
+            p_narr = f"{getattr(p, 'original_narration', '')} {getattr(p, 'normalized_narration', '')}".upper()
+            if (
+                getattr(p, "transaction_date", None) == truth.transaction_date
+                and getattr(p, "amount", None) == truth.amount
+                and getattr(p, "direction", None) == truth.direction
+                and truth.narration_token.upper() in p_narr
+            ):
+                matched_idx = idx
+                break
+        if matched_idx is not None:
+            matched_count += 1
+            unmatched_parsed_indices.remove(matched_idx)
+
+    missing_count = len(expected) - matched_count
+    extra_count = len(unmatched_parsed_indices)
+
+    precision = matched_count / max(1, len(parsed)) if (expected or parsed) else 1.0
+    recall = matched_count / max(1, len(expected)) if expected else (0.0 if parsed else 1.0)
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+
+    return {
+        "matched": matched_count,
+        "missing": missing_count,
+        "extra": extra_count,
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1": round(f1, 4),
+    }
+
+
 def run_statement_parsing_benchmark(
     corpus: Optional[Sequence[SyntheticStatementCase]] = None,
 ) -> Dict[str, Any]:
     """
-    Runs synthetic corpus through StatementParserRegistry and scores field-level accuracy per bank.
+    Runs synthetic corpus through StatementParserRegistry and scores identity-matched
+    transaction precision, recall, F1, and balance reconciliation per bank.
     """
     cases = list(corpus if corpus is not None else build_synthetic_statement_corpus())
     per_bank_stats: Dict[str, Dict[str, Any]] = {}
 
-    total_fields_evaluated = 0
-    total_fields_matched = 0
+    total_matched = 0
+    total_missing = 0
+    total_extra = 0
     total_reconciled_cases = 0
 
     for case in cases:
@@ -213,24 +274,33 @@ def run_statement_parsing_benchmark(
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
+        tx_score = score_parsed_vs_ground_truth(case.transactions, res.transactions)
         bank_bucket = per_bank_stats.setdefault(
             case.bank,
             {
                 "cases": 0,
                 "tx_expected": 0,
                 "tx_parsed": 0,
-                "date_matches": 0,
-                "amount_matches": 0,
-                "direction_matches": 0,
-                "narration_matches": 0,
+                "matched": 0,
+                "missing": 0,
+                "extra": 0,
                 "balance_reconciled_cases": 0,
                 "total_latency_ms": 0.0,
+                "variations": [],
             },
         )
         bank_bucket["cases"] += 1
         bank_bucket["tx_expected"] += len(case.transactions)
         bank_bucket["tx_parsed"] += len(res.transactions)
+        bank_bucket["matched"] += tx_score["matched"]
+        bank_bucket["missing"] += tx_score["missing"]
+        bank_bucket["extra"] += tx_score["extra"]
         bank_bucket["total_latency_ms"] += elapsed_ms
+        bank_bucket["variations"].append(case.variation)
+
+        total_matched += tx_score["matched"]
+        total_missing += tx_score["missing"]
+        total_extra += tx_score["extra"]
 
         balance_ok = (
             res.success
@@ -242,57 +312,43 @@ def run_statement_parsing_benchmark(
             bank_bucket["balance_reconciled_cases"] += 1
             total_reconciled_cases += 1
 
-        for idx, truth in enumerate(case.transactions):
-            total_fields_evaluated += 4
-            if idx >= len(res.transactions):
-                continue
-            parsed = res.transactions[idx]
-            if parsed.transaction_date == truth.transaction_date:
-                bank_bucket["date_matches"] += 1
-                total_fields_matched += 1
-            if parsed.amount == truth.amount:
-                bank_bucket["amount_matches"] += 1
-                total_fields_matched += 1
-            if parsed.direction == truth.direction:
-                bank_bucket["direction_matches"] += 1
-                total_fields_matched += 1
-            narr_combined = f"{parsed.original_narration} {parsed.normalized_narration}".upper()
-            if truth.narration_token.upper() in narr_combined:
-                bank_bucket["narration_matches"] += 1
-                total_fields_matched += 1
-
     per_bank_scores: Dict[str, Dict[str, Any]] = {}
     for bank, stats in per_bank_stats.items():
-        n_tx = max(1, stats["tx_expected"])
         n_cases = max(1, stats["cases"])
-        date_acc = stats["date_matches"] / n_tx
-        amt_acc = stats["amount_matches"] / n_tx
-        dir_acc = stats["direction_matches"] / n_tx
-        narr_acc = stats["narration_matches"] / n_tx
+        precision = stats["matched"] / max(1, stats["matched"] + stats["extra"])
+        recall = stats["matched"] / max(1, stats["matched"] + stats["missing"])
+        f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
         recon_rate = stats["balance_reconciled_cases"] / n_cases
-        overall = (date_acc + amt_acc + dir_acc + narr_acc + recon_rate) / 5.0
         per_bank_scores[bank] = {
             "cases": stats["cases"],
+            "variations": stats["variations"],
             "transactions_expected": stats["tx_expected"],
             "transactions_parsed": stats["tx_parsed"],
-            "date_accuracy": round(date_acc, 4),
-            "amount_accuracy": round(amt_acc, 4),
-            "direction_accuracy": round(dir_acc, 4),
-            "narration_accuracy": round(narr_acc, 4),
+            "matched": stats["matched"],
+            "missing_transactions": stats["missing"],
+            "extra_transactions": stats["extra"],
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+            "f1": round(f1, 4),
             "reconciliation_rate": round(recon_rate, 4),
-            "overall_field_score": round(overall, 4),
+            "overall_field_score": round((f1 + recon_rate) / 2.0, 4),
             "avg_latency_ms": round(stats["total_latency_ms"] / n_cases, 2),
         }
 
-    aggregate_field_accuracy = (
-        total_fields_matched / total_fields_evaluated if total_fields_evaluated > 0 else 0.0
-    )
+    agg_precision = total_matched / max(1, total_matched + total_extra)
+    agg_recall = total_matched / max(1, total_matched + total_missing)
+    agg_f1 = (2 * agg_precision * agg_recall / (agg_precision + agg_recall)) if (agg_precision + agg_recall) > 0 else 0.0
     aggregate_reconciliation_rate = total_reconciled_cases / max(1, len(cases))
 
     return {
         "total_cases": len(cases),
         "banks_evaluated": sorted(per_bank_scores.keys()),
-        "aggregate_field_accuracy": round(aggregate_field_accuracy, 4),
+        "aggregate_precision": round(agg_precision, 4),
+        "aggregate_recall": round(agg_recall, 4),
+        "aggregate_f1": round(agg_f1, 4),
+        "aggregate_extra_transactions": total_extra,
+        "aggregate_missing_transactions": total_missing,
         "aggregate_reconciliation_rate": round(aggregate_reconciliation_rate, 4),
         "per_bank": per_bank_scores,
+        "benchmark_scope_note": "Synthetic/anonymized bank statement corpus across formatting variations; live bank PDF exports may exhibit additional vendor layout drift.",
     }

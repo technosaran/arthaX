@@ -136,4 +136,54 @@ describe("Allocation, Snapshots & Money Insights Database Error Propagation", ()
     expect(body.success).toBe(false);
     expect(body.error?.code).toBe("DATABASE_ERROR");
   });
+
+  it("GET /api/v1/allocation flags cost-basis and stale market quotes in dataQuality instead of treating them as live valuations", async () => {
+    mocks.from.mockImplementation((table: string) => {
+      if (table === "stock_holdings") {
+        return createQueryChain({
+          data: [
+            {
+              id: "s1",
+              symbol: "UNLISTEDTEST",
+              company_name: "Unlisted Test Ltd",
+              exchange: "NSE",
+              quantity: 10,
+              avg_buy_price: 250,
+            },
+          ],
+          error: null,
+        });
+      }
+      if (table === "mutual_fund_holdings") {
+        return createQueryChain({
+          data: [
+            {
+              id: "m1",
+              scheme_code: "120503",
+              scheme_name: "Flexi Cap Fund",
+              category: "Equity",
+              units: 50,
+              current_nav: null,
+              avg_nav: 100,
+              invested_amount: 5000,
+            },
+          ],
+          error: null,
+        });
+      }
+      if (table === "user_settings") {
+        return createQueryChain({ data: null, error: null });
+      }
+      return createQueryChain({ data: [], error: null });
+    });
+
+    const res = await getAllocation(new NextRequest("http://localhost:3000/api/v1/allocation"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.success).toBe(true);
+    expect(body.data.dataQuality.valuationStatus).toBe("STALE_OR_FALLBACK");
+    expect(body.data.dataQuality.staleOrFallbackCount).toBe(2);
+    expect(body.data.dataQuality.marketDataWarnings.length).toBeGreaterThan(0);
+    expect(body.data.holdings[0].valuationStatus).toBe("COST_BASIS_FALLBACK");
+  });
 });
