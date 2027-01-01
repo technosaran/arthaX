@@ -3,6 +3,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { logger } from "@/utils/logger";
 import { mulMoney, roundMoney } from "@/utils/money";
 import {
   computeBullionHoldingValuation,
@@ -52,153 +53,150 @@ const PutAllocationSchema = z.object({
   sipPlan: z.array(SipItemSchema).max(100).optional(),
 });
 
-async function fetchOptionalRows<T>(
+async function fetchPortfolioSlice<T>(
+  sourceName: string,
+  options: { optionalTable: boolean; missingSources: string[]; userId: string },
   queryFn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null }>
 ): Promise<T[]> {
-  try {
-    const res = await queryFn();
-    if (res?.error) {
-      if (isMissingRelationError(res.error)) return [];
+  const res = await queryFn();
+  if (res?.error) {
+    if (options.optionalTable && isMissingRelationError(res.error)) {
+      options.missingSources.push(sourceName);
       return [];
     }
-    return Array.isArray(res?.data) ? res.data : [];
-  } catch {
-    return [];
+    logger.error(`Allocation slice query failed for ${sourceName}`, "AllocationAPI", res.error, {
+      userId: options.userId,
+      sourceName,
+    });
+    throw new Error(`Failed to load ${sourceName} holdings.`);
   }
+  return Array.isArray(res?.data) ? res.data : [];
 }
 
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60, keyPrefix: "allocation_get" },
   handler: async ({ userId, req }) => {
-    const [
-      accounts,
-      stocks,
-      mutualFunds,
-      bonds,
-      bullion,
-      fixedDeposits,
-      realEstate,
-      retirement,
-      vehicles,
-      prefsRes,
-    ] = await Promise.all([
-      fetchOptionalRows<{
-        id: string;
-        name: string;
-        type: string;
-        balance: number;
-        classification?: string | null;
-      }>(() =>
-        supabaseAdmin
-          .from("accounts")
-          .select("id, name, type, balance, classification")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        symbol: string;
-        company_name?: string | null;
-        exchange?: string | null;
-        quantity: number;
-        avg_buy_price: number;
-      }>(() =>
-        supabaseAdmin
-          .from("stock_holdings")
-          .select("id, symbol, company_name, exchange, quantity, avg_buy_price")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        scheme_code: string;
-        scheme_name?: string | null;
-        category?: string | null;
-        units: number;
-        current_nav?: number | null;
-        avg_nav?: number | null;
-        invested_amount?: number | null;
-      }>(() =>
-        supabaseAdmin
-          .from("mutual_fund_holdings")
-          .select("id, scheme_code, scheme_name, category, units, current_nav, avg_nav, invested_amount")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        name?: string | null;
-        bond_type?: string | null;
-        quantity?: number | null;
-        current_price?: number | null;
-        avg_buy_price?: number | null;
-        face_value?: number | null;
-        invested_amount?: number | null;
-      }>(() =>
-        supabaseAdmin
-          .from("bond_holdings")
-          .select("id, name, bond_type, quantity, current_price, avg_buy_price, face_value, invested_amount")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        metal: string;
-        purity?: string | null;
-        purity_percentage?: number | null;
-        weight_grams?: number | null;
-        quantity?: number | null;
-        total_buy_price?: number | null;
-      }>(() =>
-        supabaseAdmin
-          .from("bullion_holdings")
-          .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        bank_name?: string | null;
-        principal_amount: number;
-        linked_account_id?: string | null;
-        status?: string | null;
-      }>(() =>
-        supabaseAdmin
-          .from("fixed_deposits")
-          .select("id, bank_name, principal_amount, linked_account_id, status")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        name: string;
-        property_type?: string | null;
-        current_valuation: number;
-        purchase_cost?: number | null;
-      }>(() =>
-        supabaseAdmin
-          .from("real_estate_properties")
-          .select("id, name, property_type, current_valuation, purchase_cost")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        account_name: string;
-        scheme_type?: string | null;
-        current_balance: number;
-      }>(() =>
-        supabaseAdmin
-          .from("retirement_accounts")
-          .select("id, account_name, scheme_type, current_balance")
-          .eq("user_id", userId!)
-      ),
-      fetchOptionalRows<{
-        id: string;
-        name?: string | null;
-        current_estimated_value?: number | null;
-      }>(() =>
-        supabaseAdmin
-          .from("vehicles")
-          .select("id, name, current_estimated_value")
-          .eq("user_id", userId!)
-      ),
-      readPortfolioPreferences(userId!),
-    ]);
+    const missingSources: string[] = [];
+    let accounts;
+    let stocks;
+    let mutualFunds;
+    let bonds;
+    let bullion;
+    let fixedDeposits;
+    let realEstate;
+    let retirement;
+    let vehicles;
+    let prefsRes;
+
+    try {
+      [
+        accounts,
+        stocks,
+        mutualFunds,
+        bonds,
+        bullion,
+        fixedDeposits,
+        realEstate,
+        retirement,
+        vehicles,
+        prefsRes,
+      ] = await Promise.all([
+        fetchPortfolioSlice(
+          "accounts",
+          { optionalTable: false, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("accounts")
+              .select("id, name, type, balance, classification")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "stock_holdings",
+          { optionalTable: false, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("stock_holdings")
+              .select("id, symbol, company_name, exchange, quantity, avg_buy_price")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "mutual_fund_holdings",
+          { optionalTable: false, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("mutual_fund_holdings")
+              .select("id, scheme_code, scheme_name, category, units, current_nav, avg_nav, invested_amount")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "bond_holdings",
+          { optionalTable: false, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("bond_holdings")
+              .select("id, name, bond_type, quantity, current_price, avg_buy_price, face_value, invested_amount")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "bullion_holdings",
+          { optionalTable: false, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("bullion_holdings")
+              .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "fixed_deposits",
+          { optionalTable: true, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("fixed_deposits")
+              .select("id, bank_name, principal_amount, linked_account_id, status")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "real_estate_properties",
+          { optionalTable: true, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("real_estate_properties")
+              .select("id, name, property_type, current_valuation, purchase_cost")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "retirement_accounts",
+          { optionalTable: true, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("retirement_accounts")
+              .select("id, account_name, scheme_type, current_balance")
+              .eq("user_id", userId!)
+        ),
+        fetchPortfolioSlice(
+          "vehicles",
+          { optionalTable: true, missingSources, userId: userId! },
+          () =>
+            supabaseAdmin
+              .from("vehicles")
+              .select("id, name, current_estimated_value")
+              .eq("user_id", userId!)
+        ),
+        readPortfolioPreferences(userId!),
+      ]);
+    } catch (err) {
+      logger.error("Allocation GET aborted due to database read failure", "AllocationAPI", err, {
+        userId,
+      });
+      return apiError(
+        "Unable to load complete portfolio holdings from the database.",
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
 
     const [stockQuotesRes, bullionRatesRes] = await Promise.all([
       stocks.length > 0
@@ -430,6 +428,10 @@ export const GET = createApiRoute({
           equity: geographyEquity,
         },
         sipPlan: sipSummary,
+        dataQuality: {
+          incomplete: missingSources.length > 0,
+          missingSources,
+        },
       },
       undefined,
       200,

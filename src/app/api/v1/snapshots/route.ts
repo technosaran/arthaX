@@ -6,6 +6,7 @@ import { isValidUuid } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { addMoney, mulMoney, percentMoney, roundMoney, subMoney, sumMoney } from "@/utils/money";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { logger } from "@/utils/logger";
 import {
   computeBullionHoldingValuation,
   fetchBatchStockQuotes,
@@ -104,48 +105,57 @@ function parseBreakdownMeta(raw: unknown): {
 }
 
 async function computeLiveSnapshotTotals(userId: string) {
-  const safeRows = async <T,>(
+  const missingSources: string[] = [];
+  const fetchSlice = async <T,>(
+    sourceName: string,
+    optionalTable: boolean,
     fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null }>
   ): Promise<T[]> => {
-    try {
-      const r = await fn();
-      if (r?.error && isMissingRelationError(r.error)) return [];
-      return Array.isArray(r?.data) ? r.data : [];
-    } catch {
-      return [];
+    const r = await fn();
+    if (r?.error) {
+      if (optionalTable && isMissingRelationError(r.error)) {
+        missingSources.push(sourceName);
+        return [];
+      }
+      logger.error(`Snapshot live-capture slice failed for ${sourceName}`, "SnapshotsAPI", r.error, {
+        userId,
+        sourceName,
+      });
+      throw new Error(`Failed to read ${sourceName} for live snapshot.`);
     }
+    return Array.isArray(r?.data) ? r.data : [];
   };
 
   const [accounts, stocks, mfs, bonds, bullion, realEstate, retirement, loans, fds, vehicles] =
     await Promise.all([
-      safeRows<{ type?: string; balance?: number; classification?: string }>(() =>
+      fetchSlice<{ type?: string; balance?: number; classification?: string }>("accounts", false, () =>
         supabaseAdmin.from("accounts").select("type, balance, classification").eq("user_id", userId)
       ),
-      safeRows<{ symbol: string; exchange?: string | null; quantity: number; avg_buy_price: number }>(() =>
+      fetchSlice<{ symbol: string; exchange?: string | null; quantity: number; avg_buy_price: number }>("stock_holdings", false, () =>
         supabaseAdmin.from("stock_holdings").select("symbol, exchange, quantity, avg_buy_price").eq("user_id", userId)
       ),
-      safeRows<{ units: number; current_nav?: number | null; avg_nav?: number | null }>(() =>
+      fetchSlice<{ units: number; current_nav?: number | null; avg_nav?: number | null }>("mutual_fund_holdings", false, () =>
         supabaseAdmin.from("mutual_fund_holdings").select("units, current_nav, avg_nav").eq("user_id", userId)
       ),
-      safeRows<{ quantity?: number | null; current_price?: number | null; avg_buy_price?: number | null; face_value?: number | null }>(() =>
+      fetchSlice<{ quantity?: number | null; current_price?: number | null; avg_buy_price?: number | null; face_value?: number | null }>("bond_holdings", false, () =>
         supabaseAdmin.from("bond_holdings").select("quantity, current_price, avg_buy_price, face_value").eq("user_id", userId)
       ),
-      safeRows<{ metal: string; purity?: string | null; purity_percentage?: number | null; weight_grams?: number | null; quantity?: number | null; total_buy_price?: number | null }>(() =>
+      fetchSlice<{ metal: string; purity?: string | null; purity_percentage?: number | null; weight_grams?: number | null; quantity?: number | null; total_buy_price?: number | null }>("bullion_holdings", false, () =>
         supabaseAdmin.from("bullion_holdings").select("metal, purity, purity_percentage, weight_grams, quantity, total_buy_price").eq("user_id", userId)
       ),
-      safeRows<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>(() =>
+      fetchSlice<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>("real_estate_properties", true, () =>
         supabaseAdmin.from("real_estate_properties").select("current_valuation, outstanding_loan, linked_loan_account_id").eq("user_id", userId)
       ),
-      safeRows<{ current_balance?: number }>(() =>
+      fetchSlice<{ current_balance?: number }>("retirement_accounts", true, () =>
         supabaseAdmin.from("retirement_accounts").select("current_balance").eq("user_id", userId)
       ),
-      safeRows<{ outstanding_principal?: number; linked_account_id?: string | null; status?: string }>(() =>
+      fetchSlice<{ outstanding_principal?: number; linked_account_id?: string | null; status?: string }>("loans", true, () =>
         supabaseAdmin.from("loans").select("outstanding_principal, linked_account_id, status").eq("user_id", userId)
       ),
-      safeRows<{ principal_amount?: number; linked_account_id?: string | null; status?: string }>(() =>
+      fetchSlice<{ principal_amount?: number; linked_account_id?: string | null; status?: string }>("fixed_deposits", true, () =>
         supabaseAdmin.from("fixed_deposits").select("principal_amount, linked_account_id, status").eq("user_id", userId)
       ),
-      safeRows<{ current_estimated_value?: number }>(() =>
+      fetchSlice<{ current_estimated_value?: number }>("vehicles", true, () =>
         supabaseAdmin.from("vehicles").select("current_estimated_value").eq("user_id", userId)
       ),
     ]);
@@ -349,7 +359,21 @@ export const POST = createApiRoute({
 
     if (body.mode === "live") {
       const snapshotDate = body.snapshot_date || getLocalDateString(new Date(), "Asia/Kolkata");
-      const live = await computeLiveSnapshotTotals(userId!);
+      let live;
+      try {
+        live = await computeLiveSnapshotTotals(userId!);
+      } catch (err) {
+        logger.error("Live snapshot capture failed due to incomplete database read", "SnapshotsAPI", err, {
+          userId,
+        });
+        return apiError(
+          "Unable to capture live snapshot because one or more portfolio sources failed to load.",
+          "DATABASE_ERROR",
+          500,
+          undefined,
+          req
+        );
+      }
       const payload = {
         user_id: userId!,
         snapshot_date: snapshotDate,

@@ -6,6 +6,7 @@ import { isTransferOrExcludedExpense, isTransferOrExcludedIncome } from "@/utils
 import { getSignedNetExpenseAmount, parseExpenseSemantics, type ExpenseSemanticInput } from "@/utils/transactionSemantics";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { logger } from "@/utils/logger";
 import { mulMoney, roundMoney } from "@/utils/money";
 import {
   computeMoneyInsights,
@@ -33,71 +34,86 @@ export const GET = createApiRoute({
           .filter(Boolean)
       : null;
 
-    const safeOptional = async <T,>(
-      fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null } | null }>
+    const fetchOptionalSlice = async <T,>(
+      sourceName: string,
+      fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null }>
     ): Promise<T[]> => {
-      try {
-        const res = await fn();
-        if (res?.error && isMissingRelationError(res.error)) return [];
-        return Array.isArray(res?.data) ? res.data : [];
-      } catch {
-        return [];
+      const res = await fn();
+      if (res?.error) {
+        if (isMissingRelationError(res.error)) return [];
+        logger.error(`Money insights optional slice failed for ${sourceName}`, "MoneyInsightsAPI", res.error, {
+          userId,
+          sourceName,
+        });
+        throw new Error(`Failed to load ${sourceName} for money insights.`);
       }
+      return Array.isArray(res?.data) ? res.data : [];
     };
 
-    const [expensesRes, incomeRes, recurringRules, stockTx, mfTx] = await Promise.all([
-      fetchAllPagedRows<
-        ExpenseSemanticInput & {
+    let expensesRes;
+    let incomeRes;
+    let recurringRules;
+    let stockTx;
+    let mfTx;
+
+    try {
+      [expensesRes, incomeRes, recurringRules, stockTx, mfTx] = await Promise.all([
+        fetchAllPagedRows<
+          ExpenseSemanticInput & {
+            id: string;
+            title?: string | null;
+            expense_date?: string | null;
+            recurring_rule_id?: string | null;
+          }
+        >(() =>
+          supabaseAdmin
+            .from("expenses")
+            .select("id, title, amount, category, expense_date, notes, tags, transaction_type, transfer_id, recurring_rule_id")
+            .eq("user_id", userId!)
+            .order("expense_date", { ascending: false })
+            .order("id", { ascending: false })
+        ),
+        fetchAllPagedRows<{
           id: string;
           title?: string | null;
-          expense_date?: string | null;
+          amount: number | string;
+          category?: string | null;
+          received_date?: string | null;
+          transaction_type?: string | null;
+          transfer_id?: string | null;
           recurring_rule_id?: string | null;
-        }
-      >(() =>
-        supabaseAdmin
-          .from("expenses")
-          .select("id, title, amount, category, expense_date, notes, tags, transaction_type, transfer_id, recurring_rule_id")
-          .eq("user_id", userId!)
-          .order("expense_date", { ascending: false })
-          .order("id", { ascending: false })
-      ),
-      fetchAllPagedRows<{
-        id: string;
-        title?: string | null;
-        amount: number | string;
-        category?: string | null;
-        received_date?: string | null;
-        transaction_type?: string | null;
-        transfer_id?: string | null;
-        recurring_rule_id?: string | null;
-      }>(() =>
-        supabaseAdmin
-          .from("income")
-          .select("id, title, amount, category, received_date, transaction_type, transfer_id, recurring_rule_id")
-          .eq("user_id", userId!)
-          .order("received_date", { ascending: false })
-          .order("id", { ascending: false })
-      ),
-      safeOptional<{ title?: string | null }>(() =>
-        supabaseAdmin.from("recurring_rules").select("title").eq("user_id", userId!).eq("is_active", true)
-      ),
-      safeOptional<{ id: string; symbol?: string | null; type?: string | null; transaction_type?: string | null; quantity?: number | null; price?: number | null; total_amount?: number | null; transaction_date?: string | null }>(() =>
-        supabaseAdmin
-          .from("stock_transactions")
-          .select("id, symbol, type, transaction_type, quantity, price, total_amount, transaction_date")
-          .eq("user_id", userId!)
-          .order("transaction_date", { ascending: false })
-          .limit(500)
-      ),
-      safeOptional<{ id: string; scheme_name?: string | null; type?: string | null; transaction_type?: string | null; amount?: number | null; transaction_date?: string | null }>(() =>
-        supabaseAdmin
-          .from("mutual_fund_transactions")
-          .select("id, scheme_name, type, transaction_type, amount, transaction_date")
-          .eq("user_id", userId!)
-          .order("transaction_date", { ascending: false })
-          .limit(500)
-      ),
-    ]);
+        }>(() =>
+          supabaseAdmin
+            .from("income")
+            .select("id, title, amount, category, received_date, transaction_type, transfer_id, recurring_rule_id")
+            .eq("user_id", userId!)
+            .order("received_date", { ascending: false })
+            .order("id", { ascending: false })
+        ),
+        fetchOptionalSlice<{ title?: string | null }>("recurring_rules", () =>
+          supabaseAdmin.from("recurring_rules").select("title").eq("user_id", userId!).eq("is_active", true)
+        ),
+        fetchOptionalSlice<{ id: string; symbol?: string | null; type?: string | null; transaction_type?: string | null; quantity?: number | null; price?: number | null; total_amount?: number | null; transaction_date?: string | null }>("stock_transactions", () =>
+          supabaseAdmin
+            .from("stock_transactions")
+            .select("id, symbol, type, transaction_type, quantity, price, total_amount, transaction_date")
+            .eq("user_id", userId!)
+            .order("transaction_date", { ascending: false })
+            .limit(500)
+        ),
+        fetchOptionalSlice<{ id: string; scheme_name?: string | null; type?: string | null; transaction_type?: string | null; amount?: number | null; transaction_date?: string | null }>("mutual_fund_transactions", () =>
+          supabaseAdmin
+            .from("mutual_fund_transactions")
+            .select("id, scheme_name, type, transaction_type, amount, transaction_date")
+            .eq("user_id", userId!)
+            .order("transaction_date", { ascending: false })
+            .limit(500)
+        ),
+      ]);
+    } catch (err) {
+      logger.error("Money insights query failed", "MoneyInsightsAPI", err, { userId });
+      return apiError("Failed to compute money insights.", "DATABASE_ERROR", 500, undefined, req);
+    }
 
     if (expensesRes.error || incomeRes.error) {
       return apiError("Failed to compute money insights.", "DATABASE_ERROR", 500, undefined, req);

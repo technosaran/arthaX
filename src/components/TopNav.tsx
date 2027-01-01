@@ -75,7 +75,7 @@ export default function TopNav({
   const quickAddRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
 
-  const loadNotifications = useCallback(async () => {
+  const fetchNotifications = useCallback(async () => {
     if (!user?.id) return;
     try {
       const res = await fetchWithNetworkRetry("/api/v1/notifications");
@@ -106,7 +106,6 @@ export default function TopNav({
     if (!user?.id) return;
     const t = setTimeout(() => {
       setAppLockActive(Boolean(readAppLockConfig(user.id)?.enabled));
-      void loadNotifications();
     }, 0);
     const onLockChanged = () => setAppLockActive(Boolean(readAppLockConfig(user.id)?.enabled));
     window.addEventListener("arthax:applock-changed", onLockChanged);
@@ -114,7 +113,7 @@ export default function TopNav({
       clearTimeout(t);
       window.removeEventListener("arthax:applock-changed", onLockChanged);
     };
-  }, [user?.id, loadNotifications]);
+  }, [user?.id]);
 
   // Close dropdowns on outside click or escape key
   useEffect(() => {
@@ -343,7 +342,7 @@ export default function TopNav({
                 { tab: "accounts", label: "Account / Transfer", icon: ArrowLeftRight, tone: "text-sky-500" },
                 { tab: "wealth-vault", label: "Asset / Real Estate / EPF", icon: Building2, tone: "text-amber-500" },
                 { tab: "loans", label: "Liability / Loan", icon: Percent, tone: "text-rose-400" },
-                { tab: "settings", label: "Import Statement", icon: Upload, tone: "text-indigo-400" },
+                { tab: "settings", label: "Import Statement", icon: Upload, tone: "text-teal-500" },
               ].map((item) => {
                 const Icon = item.icon;
                 return (
@@ -374,7 +373,7 @@ export default function TopNav({
               setIsNotifOpen(next);
               setIsQuickAddOpen(false);
               setIsProfileOpen(false);
-              if (next) void loadNotifications();
+              if (next) void fetchNotifications();
             }}
             className="w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 relative fintech-focus"
             title="Notifications"

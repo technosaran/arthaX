@@ -76,6 +76,10 @@ interface AllocationApiResponse {
     equity: ReturnType<typeof computeGeographyExposure>;
   };
   sipPlan: ReturnType<typeof computeSipPlanSummary>;
+  dataQuality?: {
+    incomplete: boolean;
+    missingSources: string[];
+  };
 }
 
 export default function AllocationSection({
@@ -399,6 +403,19 @@ export default function AllocationSection({
             <Button size="xs" variant="ghost" onClick={() => void fetchAllocation()}>
               Retry
             </Button>
+          </div>
+        )}
+
+        {effectiveData?.dataQuality?.incomplete && (
+          <div className="p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs flex items-center gap-2">
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>
+              Incomplete portfolio data: optional table(s){" "}
+              <strong className="font-mono">
+                {effectiveData.dataQuality.missingSources.join(", ")}
+              </strong>{" "}
+              are unavailable. Allocation percentages reflect available sources only.
+            </span>
           </div>
         )}
 
