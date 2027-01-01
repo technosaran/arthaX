@@ -407,7 +407,8 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       const fs = await import("fs");
       const path = await import("path");
       const settingsPath = path.resolve(__dirname, "../src/components/SettingsSection.tsx");
-      const settingsSource = fs.readFileSync(settingsPath, "utf-8");
+      const profileTabPath = path.resolve(__dirname, "../src/components/settings/SettingsProfileTab.tsx");
+      const settingsSource = `${fs.readFileSync(settingsPath, "utf-8")}\n${fs.readFileSync(profileTabPath, "utf-8")}`;
 
       expect(settingsSource).toContain("StatementPasswordModal");
       expect(settingsSource).toContain("passwordModalState");

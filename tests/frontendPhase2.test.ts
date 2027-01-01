@@ -117,7 +117,7 @@ describe("Frontend Phase 2: Security Centre, Step-Up Reauth & Jobs DLQ", () => {
   });
 
   it("wires Security Centre tab, Step-Up Reauth modal, EmptyState & Skeleton into SettingsSection and Jobs DLQ into SettingsIntegrationsHeader", () => {
-    const settings = readRepoFile("src/components/SettingsSection.tsx");
+    const settings = `${readRepoFile("src/components/SettingsSection.tsx")}\n${readRepoFile("src/components/settings/SettingsProfileTab.tsx")}`;
     expect(settings).toContain("SettingsSecurityCentreTab");
     expect(settings).toContain("StepUpReauthModal");
     expect(settings).toContain("STEP_UP_AUTH_REQUIRED");

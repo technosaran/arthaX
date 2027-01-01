@@ -112,10 +112,13 @@ describe("PWA Install Prompt & Settings Integration", () => {
       path.resolve(process.cwd(), "src/components/pwa/PwaInstallPrompt.tsx"),
       "utf8"
     );
-    const settingsSrc = fs.readFileSync(
+    const settingsSrc = `${fs.readFileSync(
       path.resolve(process.cwd(), "src/components/SettingsSection.tsx"),
       "utf8"
-    );
+    )}\n${fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/settings/SettingsProfileTab.tsx"),
+      "utf8"
+    )}`;
     const settingsPwaCardSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/settings/SettingsPwaCard.tsx"),
       "utf8"

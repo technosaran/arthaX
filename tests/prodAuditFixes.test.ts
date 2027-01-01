@@ -113,7 +113,7 @@ describe("Production Audit Fixes Regression Suite", () => {
     const ledger = readRel("src/components/LedgerSection.tsx");
     const goals = readRel("src/components/GoalsSection.tsx");
     const mcp = readRel("src/components/McpIntegrationCard.tsx");
-    const settings = readRel("src/components/SettingsSection.tsx");
+    const settings = `${readRel("src/components/SettingsSection.tsx")}\n${readRel("src/components/settings/SettingsGmailCard.tsx")}`;
 
     expect(donut).toContain("@container");
     expect(donut).toContain("@md:flex-row");

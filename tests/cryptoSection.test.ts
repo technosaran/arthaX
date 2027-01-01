@@ -35,7 +35,8 @@ describe("Crypto Navigation & Section Integration", () => {
 
   it("integrates Binance settings into SettingsSection under integrations tab", () => {
     const settingsPath = path.resolve(process.cwd(), "src/components/SettingsSection.tsx");
-    const settingsContent = fs.readFileSync(settingsPath, "utf-8");
+    const binanceCardPath = path.resolve(process.cwd(), "src/components/settings/SettingsBinanceCard.tsx");
+    const settingsContent = `${fs.readFileSync(settingsPath, "utf-8")}\n${fs.readFileSync(binanceCardPath, "utf-8")}`;
 
     expect(settingsContent).toContain("Binance Spot Integration");
     expect(settingsContent).toContain("binanceApiKey");

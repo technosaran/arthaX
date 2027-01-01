@@ -98,6 +98,11 @@ jobs:
           ARTHAX_ENV: test
         run: python -m pytest --maxfail=5
 
+      - name: Run Statement, Backtest, AI Eval & Categorizer CI Benchmarks
+        env:
+          ARTHAX_ENV: test
+        run: python -m pytest calculation_engine/tests/test_benchmarks_and_evals_2027.py -v
+
   mobile-checks:
     name: Mobile TypeScript & AFCE Engine Verification
     runs-on: ubuntu-latest
