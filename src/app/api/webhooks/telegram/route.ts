@@ -5,8 +5,6 @@ import { matchAccount, parseExpenseMessage, AccountSummary } from "@/utils/expen
 import { classifyFinancialMessage } from "@/utils/financeParser";
 import {
   sendTelegramMessage,
-  sendTelegramPhoto,
-  getQuickChartSpendingUrl,
   verifyTelegramSecret,
   escapeTelegramHtml,
   sanitizeTelegramAiHtml,
@@ -476,6 +474,16 @@ export async function POST(req: NextRequest) {
 
     // Handle /start or /help for already linked users
     if (rawText === "/start" || rawText === "start" || rawText === "/help" || rawText === "help") {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text:
+            `👋 <b>Welcome to arthaX Family Mode (${escapeTelegramHtml(userName)})</b>\n\n` +
+            `You can log shared or personal cash expenses directly here (e.g. <code>Lunch 250</code> or receipt photo).\n` +
+            `<i>Workspace balances, budgets, charts, and owner accounts remain private to the primary owner.</i>`,
+        });
+        return NextResponse.json({ status: "welcome_sent_linked" });
+      }
       await sendTelegramMessage({
         chatId,
         text:
@@ -489,6 +497,17 @@ export async function POST(req: NextRequest) {
         replyMarkup: getStandardInlineKeyboard(webAppUrl),
       });
       return NextResponse.json({ status: "welcome_sent_linked" });
+    }
+
+    // Default-Deny Family Authorization Guard:
+    // Family member chats are NEVER permitted to invoke inline callbacks (cat:, undo:, action:*)
+    // or slash commands (/chart, /budgets, /recent, /summary, /portfolio, /balance, etc.).
+    if (isFamilyMemberChat && (isCallback || rawText.trim().startsWith("/"))) {
+      await sendTelegramMessage({
+        chatId,
+        text: "🔒 Family member chats can only log expenses (no owner workspace commands or category edits).",
+      });
+      return NextResponse.json({ status: "forbidden_family_scope" });
     }
 
     // Fetch user accounts for context & balance resolution
@@ -827,7 +846,7 @@ export async function POST(req: NextRequest) {
                       accountName: rpcResult?.account_name || targetAccount?.name || "None",
                       newBalance: targetAccount ? rpcResult?.new_balance : undefined,
                     }),
-                  replyMarkup: getExpenseActionKeyboard(rpcResult?.expense_id),
+                  replyMarkup: isFamilyMemberChat ? undefined : getExpenseActionKeyboard(rpcResult?.expense_id),
                 });
                 return NextResponse.json({ success: true, expense_id: rpcResult?.expense_id });
               }
@@ -835,6 +854,112 @@ export async function POST(req: NextRequest) {
           }
         }
       }
+    }
+
+    // Default-Deny Family Chat Routing:
+    // After /start, /help, and receipt photo logging, family chats are ONLY allowed
+    // to log plain-text expenses without referencing owner bank accounts.
+    // All analytics, charts, budgets, summaries, recent lists, portfolio queries,
+    // transfers, income, and AI queries are denied by default.
+    if (isFamilyMemberChat) {
+      const familyIntent = classifyFinancialMessage(rawText, userAccounts);
+      const isNaturalOwnerQuery =
+        /^(?:chart|spending chart|pie chart|show chart|view chart|visual breakdown|budgets?|my budget|how are my budgets|budget status|how much did i spend|monthly spend|total spent|summary|my spend|spending|today spend|recent|history)$/i.test(
+          rawText.trim()
+        ) ||
+        Boolean(aiMediaParsed?.intent && aiMediaParsed.intent !== "expense");
+
+      if (isNaturalOwnerQuery || familyIntent.type !== "expense") {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can view workspace analytics, budgets, summaries, or execute non-expense actions.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
+
+      const targetAccount = matchAccount(familyIntent.data.accountQuery, userAccounts);
+      if (targetAccount) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can record expenses against owner bank accounts.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
+
+      const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
+      const familyIdempotencyTag = messageId ? `[telegram_${messageId}]` : null;
+      const notesContent = familyIdempotencyTag
+        ? `Family via Telegram ${familyIdempotencyTag} ("${rawText}")`
+        : `Family via Telegram ("${rawText}")`;
+
+      const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
+      const familyAttr = resolveFamilyExpenseAttribution({
+        members: familyMembers,
+        title: familyIntent.data.title,
+        category: familyIntent.data.category,
+        notes: notesContent,
+        narration: `${rawText} ${familyIntent.data.title || ""}`,
+        tags: ["telegram", "family"],
+      });
+
+      const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
+        p_user_id: userId,
+        p_title: familyAttr.title,
+        p_amount: familyIntent.data.amount,
+        p_category: familyAttr.category,
+        p_account_id: null,
+        p_expense_date: expenseDate,
+        p_notes: notesContent,
+        p_tags: familyAttr.tags,
+      });
+
+      if (rpcErr) {
+        logger.error("Telegram family expense RPC failed", "TelegramWebhook", rpcErr, { userId });
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}⚠️ <b>Error recording expense:</b> Could not save this entry right now.`,
+        });
+        return NextResponse.json({ error: "Failed to record expense" }, { status: 500 });
+      }
+
+      if (rpcResult?.expense_id) {
+        await postExpenseJournal({
+          userId,
+          expenseId: String(rpcResult.expense_id),
+          accountId: null,
+          amount: familyIntent.data.amount,
+          date: expenseDate,
+          title: familyAttr.title,
+          category: familyAttr.category,
+        });
+      }
+
+      await invalidateUserCaches(userId, [
+        "EXPENSES",
+        "PORTFOLIO",
+        "LEDGER",
+        "BUDGETS",
+        "ANALYTICS",
+        ...(familyAttr.matchedMember ? ["FAMILY_MEMBERS" as const] : []),
+      ]);
+
+      await sendTelegramMessage({
+        chatId,
+        text: `${voicePrefix}${formatExpenseConfirmation({
+          amount: familyIntent.data.amount,
+          category: familyAttr.category,
+          title: familyAttr.title,
+          accountName: "Family / Cash",
+        })}`,
+      });
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          expense_id: rpcResult?.expense_id,
+          account: "Family / Cash",
+        },
+      });
     }
 
     // -------------------------------------------------------------
@@ -884,40 +1009,29 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ status: "chart_empty" });
       }
 
-      const categories = sortedCategories.map((c) => c[0]);
-      const amounts = sortedCategories.map((c) => c[1]);
-      const chartUrl = getQuickChartSpendingUrl({
-        categories,
-        amounts,
-        title: `Spending: ${monthName}`,
-      });
-
       const topCat = sortedCategories[0];
       const caption =
-        `${voicePrefix}📈 <b>Visual Spending Breakdown (${escapeTelegramHtml(monthName)})</b>\n\n` +
+        `${voicePrefix}📈 <b>Spending Breakdown (${escapeTelegramHtml(monthName)})</b>\n\n` +
         `💰 <b>Total Spent:</b> ${formatCurrencyINR(totalSpent)}\n` +
         `🏆 <b>Top Expense:</b> ${escapeTelegramHtml(topCat[0])} (${formatCurrencyINR(topCat[1])})\n` +
-        `🧾 <b>Transactions:</b> ${monthExpenses?.length || 0}\n\n` +
-        `<i>⚡ Real-time analytics from your arthaX ledger</i>`;
+        `🧾 <b>Transactions:</b> ${monthExpenses?.length || 0}\n\n`;
 
-      const photoRes = await sendTelegramPhoto({
-        chatId,
-        photo: chartUrl,
-        caption,
-        replyMarkup: getStandardInlineKeyboard(webAppUrl),
+      // Render chart locally with Unicode bars so category totals are never sent to third-party chart services
+      const barLines = sortedCategories.slice(0, 8).map(([cat, amt]) => {
+        const pct = Math.round((amt / totalSpent) * 100);
+        const filled = Math.max(1, Math.min(10, Math.round(pct / 10)));
+        const bar = `${"█".repeat(filled)}${"░".repeat(10 - filled)}`;
+        return `<code>${bar}</code> <b>${escapeTelegramHtml(cat)}</b> — ${formatCurrencyINR(amt)} (${pct}%)`;
       });
 
-      if (!photoRes.success) {
-        const lines = sortedCategories.slice(0, 6).map(([cat, amt]) => {
-          const pct = Math.round((amt / totalSpent) * 100);
-          return `• <b>${escapeTelegramHtml(cat)}</b>: ${formatCurrencyINR(amt)} (${pct}%)`;
-        });
-        await sendTelegramMessage({
-          chatId,
-          text: `${caption}\n\n<b>Top Categories:</b>\n` + lines.join("\n"),
-          replyMarkup: getStandardInlineKeyboard(webAppUrl),
-        });
-      }
+      await sendTelegramMessage({
+        chatId,
+        text:
+          `${caption}<b>Category Chart:</b>\n` +
+          barLines.join("\n") +
+          `\n\n<i>⚡ Rendered locally by arthaX (zero third-party data sharing)</i>`,
+        replyMarkup: getStandardInlineKeyboard(webAppUrl),
+      });
 
       return NextResponse.json({ success: true, status: "chart_sent" });
     }

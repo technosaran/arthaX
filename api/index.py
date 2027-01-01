@@ -2,7 +2,7 @@
 ArthaX Python Financial Analytics & Machine Learning Service (FastAPI)
 Deployed as a Vercel Serverless Function under /api/py/
 Hardened for Production Security (CORS, JWT Authentication, Rate/Size Restrictions)
-Enhanced with NumPy & SciPy for Vectorized Financial Intelligence, Monte Carlo Simulations & Versioned Indian Tax Engine (FY 2023-24 through FY 2026-27+)
+Enhanced with NumPy for Vectorized Financial Intelligence, Monte Carlo Simulations & Versioned Indian Tax Engine (FY 2023-24 through FY 2026-27+)
 """
 
 import importlib.util

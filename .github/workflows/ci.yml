@@ -117,6 +117,10 @@ jobs:
         working-directory: mobile
         run: npm ci
 
+      - name: Run Mobile npm audit (production dependencies)
+        working-directory: mobile
+        run: npm audit --omit=dev --audit-level=critical
+
       - name: Mobile TypeScript Typecheck
         working-directory: mobile
         run: npm run typecheck

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
-import { Plus_Jakarta_Sans, Inter } from "next/font/google";
+import "@fontsource-variable/plus-jakarta-sans";
+import "@fontsource-variable/inter";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
 import { ThemeProvider } from "@/context/ThemeContext";
@@ -11,18 +12,7 @@ import ServiceWorkerRegister from "@/components/pwa/ServiceWorkerRegister";
 import PwaInstallPrompt from "@/components/pwa/PwaInstallPrompt";
 import { Analytics } from "@vercel/analytics/next";
 
-// FinTech Typography Stack (Zerodha Kite & Institutional FinTech Standard)
-const plusJakartaSans = Plus_Jakarta_Sans({
-  variable: "--font-plus-jakarta",
-  subsets: ["latin"],
-  display: "swap",
-});
-
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-  display: "swap",
-});
+// Self-hosted FinTech Typography Stack (zero runtime/build Google Fonts dependency)
 
 export const viewport: Viewport = {
   themeColor: [
@@ -162,12 +152,14 @@ export default async function RootLayout({
         />
       </head>
       <body
-        className={`${plusJakartaSans.variable} ${inter.variable} min-h-dvh antialiased`}
+        className="min-h-dvh antialiased"
         style={{
           backgroundColor: "var(--app-bg)",
           color: "var(--app-fg)",
-          fontFamily: "var(--font-plus-jakarta), var(--font-inter), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-          "--font-mono": "var(--font-inter)",
+          fontFamily: "'Plus Jakarta Sans Variable', 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+          "--font-plus-jakarta": "'Plus Jakarta Sans Variable'",
+          "--font-inter": "'Inter Variable'",
+          "--font-mono": "'Inter Variable'",
         } as React.CSSProperties}
       >
         <QueryProvider>

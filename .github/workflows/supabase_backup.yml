@@ -1,8 +1,6 @@
 name: Nightly Supabase Database Backup
 
 on:
-  schedule:
-    - cron: "30 20 * * *" # 02:00 AM IST daily
   workflow_dispatch:
     inputs:
       target_environment:
@@ -178,7 +176,7 @@ jobs:
 
   nightly-db-dump:
     name: Encrypted Supabase DB Dump & Restore Verification
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (github.event.repository.private == true || vars.BACKUP_S3_BUCKET != '')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.target_environment || 'production-backup' }}
@@ -206,12 +204,18 @@ jobs:
         with:
           node-version: 24
 
-      - name: Validate Backup Secrets
+      - name: Validate Backup Secrets & Private Storage Target
         env:
           SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET || vars.BACKUP_S3_BUCKET }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
+          if [ "$REPO_PRIVATE" != "true" ] && [ -z "${BACKUP_S3_BUCKET:-}" ]; then
+            echo "::error::Refusing to run production backup on a public repository without a private BACKUP_S3_BUCKET target."
+            exit 1
+          fi
           if [ -z "$SUPABASE_PROJECT_ID" ]; then
             echo "::error::SUPABASE_PROJECT_ID is missing. Configure SUPABASE_PROJECT_ID, SUPABASE_ACCESS_TOKEN, SUPABASE_DB_PASSWORD, and BACKUP_ENCRYPTION_PASSPHRASE in the unattended 'production-backup' GitHub environment (no required reviewers)."
             exit 1
@@ -373,7 +377,27 @@ jobs:
           set -euo pipefail
           bash scripts/verifyBackupRestore.sh "${{ steps.dump_encrypt.outputs.enc_file }}" "${{ steps.dump_encrypt.outputs.enc_file }}.sha256"
 
-      - name: Upload Encrypted Backup Artifact
+      - name: Upload Encrypted Backup to Private S3/R2 Bucket
+        if: env.BACKUP_S3_BUCKET != ''
+        env:
+          BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET || vars.BACKUP_S3_BUCKET }}
+          BACKUP_S3_ENDPOINT: ${{ secrets.BACKUP_S3_ENDPOINT || vars.BACKUP_S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.BACKUP_S3_REGION || 'auto' }}
+        run: |
+          set -euo pipefail
+          ENDPOINT_ARG=""
+          if [ -n "${BACKUP_S3_ENDPOINT:-}" ]; then
+            ENDPOINT_ARG="--endpoint-url ${BACKUP_S3_ENDPOINT}"
+          fi
+          aws s3 cp "${{ steps.dump_encrypt.outputs.enc_file }}" "s3://${BACKUP_S3_BUCKET}/arthax-backups/$(basename "${{ steps.dump_encrypt.outputs.enc_file }}")" $ENDPOINT_ARG
+          aws s3 cp "${{ steps.dump_encrypt.outputs.enc_file }}.sha256" "s3://${BACKUP_S3_BUCKET}/arthax-backups/$(basename "${{ steps.dump_encrypt.outputs.enc_file }}.sha256")" $ENDPOINT_ARG
+
+      - name: Upload Encrypted Backup Artifact (Private Repo Only)
+        if: github.event.repository.private == true && env.BACKUP_S3_BUCKET == ''
+        env:
+          BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET || vars.BACKUP_S3_BUCKET }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: supabase-encrypted-backup-${{ github.run_id }}

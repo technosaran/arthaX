@@ -4,8 +4,9 @@ import { getSafeRedisStrictBridge } from "@/lib/backend/redisStrictBridge";
 import { safeGetCachedDataStrict } from "./coalesce";
 
 const MCP_TOKEN_PREFIX = "ax_mcp_";
-const DEFAULT_MCP_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;
-const MCP_REVOCATION_TTL_SECONDS = 366 * 24 * 60 * 60;
+const MAX_MCP_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days max
+const DEFAULT_MCP_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
+const MCP_REVOCATION_TTL_SECONDS = 91 * 24 * 60 * 60;
 
 export interface PersonalMcpTokenPayload {
   sub: string;
@@ -36,29 +37,9 @@ function getMcpSigningKey(): Buffer {
     );
   }
 
-  const fallbackMaster =
-    process.env.ENCRYPTION_MASTER_KEY?.trim() ||
-    process.env.OAUTH_STATE_SECRET?.trim();
-  if (fallbackMaster) {
-    if (isProd && isPlaceholderSecret(fallbackMaster)) {
-      throw new Error(
-        "[MCP Security] Fallback MCP signing secret is set to a placeholder/example value in production."
-      );
-    }
-    return Buffer.from(
-      crypto.hkdfSync(
-        "sha256",
-        Buffer.from(fallbackMaster),
-        Buffer.from("arthax-mcp-token-salt"),
-        Buffer.from("personal-mcp-bearer-v1"),
-        32
-      )
-    );
-  }
-
   if (isProd) {
     throw new Error(
-      "[MCP Security] MCP_TOKEN_SECRET (or ENCRYPTION_MASTER_KEY) must be configured in production."
+      "[MCP Security] MCP_TOKEN_SECRET must be configured as a dedicated secret in production."
     );
   }
 
@@ -85,13 +66,14 @@ export function createPersonalMcpToken(
     throw new Error("[MCP Security] userId is required to mint an MCP token.");
   }
 
+  const boundedTtl = Math.min(MAX_MCP_TOKEN_TTL_SECONDS, Math.max(60, ttlSeconds));
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
   const payload: PersonalMcpTokenPayload = {
     sub: cleanUserId,
     iat: nowSec,
     iatMs: nowMs,
-    exp: nowSec + Math.max(60, ttlSeconds),
+    exp: nowSec + boundedTtl,
     jti: crypto.randomBytes(12).toString("hex"),
     scope: "mcp",
   };

@@ -2,6 +2,9 @@
   "name": "arthax",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "next dev",
     "dev:py": "node scripts/runPython.mjs python_service/main.py",
@@ -20,6 +23,8 @@
     "mcp:http": "npx tsx src/mcp/httpServer.ts"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.3",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.2",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@sentry/nextjs": "^11.29.0",
     "@supabase/ssr": "^0.12.7",

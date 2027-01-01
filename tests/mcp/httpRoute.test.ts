@@ -284,4 +284,18 @@ describe("Remote MCP HTTP API Route (/api/v1/mcp)", () => {
     expect((byId.get("batch-tools") as { result?: { tools?: unknown[] } })?.result?.tools).toBeDefined();
     expect((byId.get("batch-prompts") as { result?: { prompts?: unknown[] } })?.result?.prompts).toBeDefined();
   });
+
+  it("caps personal MCP token TTL at 90 days and refuses ENCRYPTION_MASTER_KEY fallback in production", () => {
+    const token = createPersonalMcpToken("640cb47d-abe8-4182-85d5-347f5ccd4aa2", 365 * 24 * 60 * 60);
+    const decoded = verifyPersonalMcpToken(token);
+    expect(decoded).not.toBeNull();
+    expect((decoded!.exp - decoded!.iat)).toBeLessThanOrEqual(90 * 24 * 60 * 60);
+
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("MCP_TOKEN_SECRET", "");
+    vi.stubEnv("ENCRYPTION_MASTER_KEY", "prod-master-key-must-not-sign-mcp-tokens-32chars");
+    expect(() => createPersonalMcpToken("640cb47d-abe8-4182-85d5-347f5ccd4aa2")).toThrow(
+      /MCP_TOKEN_SECRET must be configured/i
+    );
+  });
 });

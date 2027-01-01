@@ -412,8 +412,22 @@ describe("Phase 2-3 Database, Auth & Security Remediation", () => {
       "/mf",
       "/bullion",
       "/status",
+      "/chart",
+      "/budget",
+      "/budgets",
+      "/setbudget Food 5000",
+      "/recent",
+      "/history",
+      "/summary",
+      "/today",
+      "/report",
+      "spending chart",
+      "my budget",
+      "how much did i spend",
+      "recent",
       "/ai How much money do I have?",
       "/income Salary 50000 HDFC",
+      "Transfer 500 HDFC to Cash",
       "500",
       "/expense Coffee 200 HDFC",
     ];
@@ -440,6 +454,43 @@ describe("Phase 2-3 Database, Auth & Security Remediation", () => {
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.status, `Command "${blockedMessages[idx]}" must be forbidden for family chat`).toBe("forbidden_family_scope");
+    }
+
+    const blockedCallbacks = [
+      "cat:11111111-1111-4111-8111-111111111111:Food & Dining",
+      "undo:expense:11111111-1111-4111-8111-111111111111",
+      "action:chart",
+      "action:budget",
+      "action:recent",
+      "action:summary",
+      "action:portfolio",
+    ];
+
+    for (let idx = 0; idx < blockedCallbacks.length; idx += 1) {
+      const res = await telegramPost(
+        new NextRequest("https://arthax.vercel.app/api/webhooks/telegram", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-telegram-bot-api-secret-token": process.env.TELEGRAM_WEBHOOK_SECRET!,
+          },
+          body: JSON.stringify({
+            update_id: 9500 + idx,
+            callback_query: {
+              id: `cb-${idx}`,
+              from: { id: 777888, first_name: "Spouse" },
+              message: {
+                message_id: 700 + idx,
+                chat: { id: 777888, type: "private" },
+              },
+              data: blockedCallbacks[idx],
+            },
+          }),
+        })
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.status, `Callback "${blockedCallbacks[idx]}" must be forbidden for family chat`).toBe("forbidden_family_scope");
     }
   });
 

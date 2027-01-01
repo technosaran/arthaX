@@ -483,6 +483,10 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
       expect(verifyIdx).toBeGreaterThan(-1);
       expect(uploadIdx).toBeGreaterThan(verifyIdx);
 
+      // Must never upload production backups as Actions artifacts on a public repository
+      expect(yml).toContain("github.event.repository.private == true");
+      expect(yml).toContain("BACKUP_S3_BUCKET");
+
       // Artifacts upload strictly encrypted blobs & checksums, never plaintext .sql/.sql.gz
       const uploadBlock = yml.slice(uploadIdx);
       expect(uploadBlock).toContain("backups/*.sql.gz.enc");
