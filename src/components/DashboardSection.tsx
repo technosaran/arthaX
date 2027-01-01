@@ -18,6 +18,12 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Camera,
+  Upload,
+  Building2,
+  BarChart3,
+  CheckCircle2,
+  X,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
@@ -47,6 +53,8 @@ import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/cha
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
+import type { NormalizedHolding } from "@/utils/allocationEngine";
+import { formatCompactInr } from "@/utils/allocationEngine";
 import { isTransferOrExcludedExpense, isTransferOrExcludedIncome } from "@/utils/expenseFilter";
 import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
@@ -264,6 +272,17 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     initialCache?.livePortfolioAssets ?? null
   );
   const [goalsSummary, setGoalsSummary] = useState<GoalSummaryItem[]>([]);
+  const [renderNowMs] = useState<number>(() => Date.now());
+  const [topHoldings, setTopHoldings] = useState<NormalizedHolding[]>([]);
+  const [holdingsFilter, setHoldingsFilter] = useState<string>("All");
+  const [checklistHidden, setChecklistHidden] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("arthax_hide_getting_started") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [runwaySummary, setRunwaySummary] = useState<RunwaySummary | null>(null);
   const [anomalyCount, setAnomalyCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(!initialCache);
@@ -638,6 +657,16 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       ]);
 
       // Progressive hydration when live-valuation /api/v1/analytics completes (never blocks initial render)
+      void fetch("/api/v1/allocation")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((aj) => {
+          if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+          if (aj?.success && Array.isArray(aj?.data?.holdings)) {
+            setTopHoldings(aj.data.holdings as NormalizedHolding[]);
+          }
+        })
+        .catch(() => null);
+
       void fetch("/api/v1/analytics/timeline")
         .then((r) => (r.ok ? r.json() : null))
         .then((tj) => {
@@ -1506,6 +1535,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {[
+                  { id: "allocation", label: "Allocation" },
+                  { id: "snapshots", label: "Snapshots" },
+                  { id: "wealth-vault", label: "Real Estate & EPF" },
+                  { id: "money-insights", label: "Money Insights" },
                   { id: "stocks", label: "Stocks" },
                   { id: "mutual-funds", label: "Mutual Funds" },
                   { id: "bonds", label: "Bonds" },
@@ -1528,6 +1561,127 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             </div>
           )}
         </div>
+
+        {/* QUICK ADD STRIP */}
+        {!loading && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {[
+              { id: "expenses", label: "Add Expense", sub: "Log cashflow", icon: TrendingDown, tone: "text-rose-500" },
+              { id: "wealth-vault", label: "Add Asset / Vault", sub: "Property, EPF, PPF", icon: Building2, tone: "text-amber-500" },
+              { id: "snapshots", label: "Take Snapshot", sub: "Capture net worth", icon: Camera, tone: "text-emerald-500" },
+              { id: "settings", label: "Import Statement", sub: "CSV / PDF / Broker", icon: Upload, tone: "text-sky-500" },
+            ].map((qa) => {
+              const QaIcon = qa.icon;
+              return (
+                <button
+                  key={qa.id}
+                  type="button"
+                  onClick={() => onNavigate?.(qa.id)}
+                  className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] hover:border-[var(--app-border-hover)] transition-all cursor-pointer flex items-center gap-3 text-left fintech-focus"
+                >
+                  <div className={`p-2 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] ${qa.tone}`}>
+                    <QaIcon size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--app-fg)] truncate">{qa.label}</div>
+                    <div className="text-[11px] text-[var(--app-muted)] truncate">{qa.sub}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* GETTING STARTED ONBOARDING CHECKLIST (shown until all 4 steps complete or hidden) */}
+        {!loading && !checklistHidden && (() => {
+          const steps = [
+            {
+              id: "acc",
+              label: "Add your main bank account",
+              done: accounts.length > 0,
+              tab: "accounts",
+            },
+            {
+              id: "inc",
+              label: "Record this month's income",
+              done: incomes.length > 0,
+              tab: "income",
+            },
+            {
+              id: "exp",
+              label: "Log your monthly expenses",
+              done: expenses.length > 0,
+              tab: "expenses",
+            },
+            {
+              id: "inv",
+              label: "Add an investment or vault holding",
+              done: topHoldings.length > 0 || (investmentsBreakdown?.total || 0) > 0,
+              tab: "wealth-vault",
+            },
+          ];
+          const doneCount = steps.filter((s) => s.done).length;
+          if (doneCount === steps.length) return null;
+          return (
+            <div
+              className="rounded-2xl p-5 border border-[var(--app-border)] space-y-3"
+              style={{ backgroundColor: "var(--app-card)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[var(--app-fg)]">
+                    Getting started ({doneCount}/{steps.length})
+                  </h2>
+                  <p className="text-xs text-[var(--app-muted)]">
+                    Complete these steps to unlock full cashflow, allocation, and runway insights.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChecklistHidden(true);
+                    try {
+                      window.localStorage.setItem("arthax_hide_getting_started", "1");
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="text-xs font-semibold text-[var(--app-muted)] hover:text-[var(--app-fg)] flex items-center gap-1 cursor-pointer"
+                >
+                  <X size={13} /> Hide checklist
+                </button>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                  style={{ width: `${Math.round((doneCount / steps.length) * 100)}%` }}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {steps.map((step) => (
+                  <button
+                    key={step.id}
+                    type="button"
+                    onClick={() => onNavigate?.(step.tab)}
+                    className={`p-3 rounded-xl border text-left text-xs flex items-center gap-2.5 transition-all cursor-pointer ${
+                      step.done
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)]"
+                    }`}
+                  >
+                    <CheckCircle2
+                      size={15}
+                      className={step.done ? "text-emerald-500 shrink-0" : "text-[var(--app-muted)] opacity-50 shrink-0"}
+                    />
+                    <span className={step.done ? "line-through opacity-80 font-medium" : "font-semibold"}>
+                      {step.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* MONTHLY FINANCIAL PULSE (3 Key High-Impact Metrics) */}
         {loading ? (
@@ -1773,39 +1927,157 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 </div>
               </div>
 
-              {/* 3. Financial Goals */}
+              {/* 3. Financial Goals with On-Track / Off-Track Pacing */}
               <div
                 className="rounded-2xl p-5 border border-[var(--app-border)] flex flex-col justify-between gap-3"
                 style={{ backgroundColor: "var(--app-card)" }}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
                       <Sparkles size={14} className="text-amber-400" />
                       <span>Financial Goals</span>
                     </div>
-                    <div className="text-base font-bold text-[var(--app-fg)] mt-1 truncate">
-                      {goalsSummary[0]
-                        ? `${goalsSummary[0].title} (${goalsSummary[0].target_amount > 0 ? Math.min(100, Math.round((goalsSummary[0].current_amount / goalsSummary[0].target_amount) * 100)) : 0}%)`
-                        : "Track Savings Milestones"}
-                    </div>
+                    {goalsSummary.length === 0 ? (
+                      <div className="text-base font-bold text-[var(--app-fg)] mt-1 truncate">
+                        Track Savings Milestones
+                      </div>
+                    ) : (
+                      <div className="space-y-2 mt-2">
+                        {goalsSummary.slice(0, 2).map((g) => {
+                          const pct =
+                            g.target_amount > 0
+                              ? Math.min(100, Math.round((g.current_amount / g.target_amount) * 100))
+                              : 0;
+                          const remaining = Math.max(0, g.target_amount - g.current_amount);
+                          let monthsLeft = 12;
+                          if (g.target_date) {
+                            const diffMs = new Date(g.target_date).getTime() - renderNowMs;
+                            monthsLeft = Math.max(1, Math.round(diffMs / (30.4375 * 86400000)));
+                          }
+                          const reqSip = remaining > 0 ? Math.round(remaining / monthsLeft) : 0;
+                          const onTrack = pct >= 70 || remaining <= 0;
+                          return (
+                            <div key={g.id} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-bold text-[var(--app-fg)] truncate">
+                                  {g.title}
+                                </span>
+                                <Badge size="xs" variant={onTrack ? "success" : "warning"}>
+                                  {onTrack ? "On track" : `₹${formatCompactInr(reqSip)}/mo`}
+                                </Badge>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    onTrack ? "bg-emerald-500" : "bg-amber-500"
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                  <Target size={16} className="text-[var(--app-muted)] shrink-0 mt-0.5" />
                 </div>
                 <div className="text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)] flex items-center justify-between gap-2">
                   <span className="truncate">
                     {`${goalsSummary.length} active milestone${goalsSummary.length === 1 ? "" : "s"}`}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate?.("goals")}
-                    className="font-semibold text-[var(--app-accent)] hover:underline cursor-pointer shrink-0"
-                  >
-                    Goals →
-                  </button>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate?.("money-insights")}
+                      className="font-semibold text-sky-500 hover:underline cursor-pointer flex items-center gap-1"
+                    >
+                      <BarChart3 size={11} /> Insights
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate?.("goals")}
+                      className="font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
+                    >
+                      Goals →
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
+
+            {/* TOP HOLDINGS WITH CATEGORY FILTER PILLS */}
+            {topHoldings.length > 0 && (
+              <div
+                className="rounded-2xl p-5 sm:p-6 border border-[var(--app-border)] space-y-4"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
+                      Top Holdings
+                    </h2>
+                    <p className="text-xs text-[var(--app-muted)] mt-0.5">
+                      Filter across Real Estate, Equity, Debt, and Commodities
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.("allocation")}
+                    className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
+                  >
+                    Allocation &amp; Rebalancing →
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {["All", "Real Estate", "Equity", "Debt", "Commodities"].map((cat) => {
+                    const count =
+                      cat === "All"
+                        ? topHoldings.length
+                        : topHoldings.filter((h) => h.category === cat).length;
+                    if (cat !== "All" && count === 0) return null;
+                    const active = holdingsFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setHoldingsFilter(cat)}
+                        className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                          active
+                            ? "bg-[var(--app-accent)] text-[var(--app-accent-fg)] border-transparent"
+                            : "bg-[var(--app-card-subtle)] text-[var(--app-fg)] border-[var(--app-border-subtle)] hover:bg-[var(--app-card-hover)]"
+                        }`}
+                      >
+                        {cat} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  {topHoldings
+                    .filter((h) => holdingsFilter === "All" || h.category === holdingsFilter)
+                    .slice(0, 5)
+                    .map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => onNavigate?.(h.sourceTab)}
+                        className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] text-left transition-all cursor-pointer space-y-1"
+                      >
+                        <div className="text-xs font-bold text-[var(--app-fg)] truncate" title={h.name}>
+                          {h.name}
+                        </div>
+                        <div className="text-[11px] text-[var(--app-muted)] truncate">{h.subType}</div>
+                        <div className="text-sm font-extrabold font-mono text-emerald-500 pt-1">
+                          ₹{formatCompactInr(h.currentValue)}
+                        </div>
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

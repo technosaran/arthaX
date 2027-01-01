@@ -24,6 +24,12 @@ import {
   Scissors,
   Percent,
   ArrowLeftRight,
+  BarChart3,
+  PieChart,
+  Camera,
+  Building2,
+  Calculator,
+  ShieldAlert,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
@@ -54,13 +60,17 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: "income", label: "Income", icon: TrendingUp, group: "finance", section: "Cash Flow" },
   { id: "expenses", label: "Expenses", icon: TrendingDown, group: "finance", section: "Cash Flow" },
   { id: "budgets", label: "Budgets", icon: Target, group: "finance", section: "Cash Flow" },
+  { id: "money-insights", label: "Money Insights", icon: BarChart3, group: "finance", section: "Cash Flow" },
   { id: "ledger", label: "Ledger", icon: BookOpen, group: "finance", section: "Cash Flow" },
 
   // Investments
+  { id: "allocation", label: "Allocation", icon: PieChart, group: "finance", section: "Investments" },
   { id: "stocks", label: "Stocks", icon: CandlestickChart, group: "finance", section: "Investments" },
   { id: "mutual-funds", label: "Mutual Funds", icon: Coins, group: "finance", section: "Investments" },
   { id: "bonds", label: "Bonds", icon: ShieldCheck, group: "finance", section: "Investments" },
   { id: "gold-silver", label: "Gold & Silver", icon: Gem, group: "finance", section: "Investments" },
+  { id: "wealth-vault", label: "Real Estate & EPF", icon: Building2, group: "finance", section: "Investments" },
+  { id: "snapshots", label: "Snapshots", icon: Camera, group: "finance", section: "Investments" },
   { id: "crypto", label: "Crypto", icon: Bitcoin, group: "finance", section: "Investments" },
   { id: "fno", label: "Futures & Options", icon: Zap, group: "finance", section: "Investments" },
   { id: "forex", label: "Forex", icon: ArrowLeftRight, group: "finance", section: "Investments" },
@@ -68,6 +78,8 @@ export const NAV_ITEMS: NavItemDef[] = [
   // Planning
   { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning" },
   { id: "loans", label: "Loans", icon: Percent, group: "finance", section: "Planning" },
+  { id: "essentials", label: "Essentials", icon: ShieldAlert, group: "finance", section: "Planning" },
+  { id: "calculators", label: "Calculators", icon: Calculator, group: "finance", section: "Planning" },
   { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning" },
 
   // Tax & Harvesting
@@ -110,12 +122,25 @@ export default function Sidebar({
 
   const overviewItems = NAV_ITEMS.filter((item) => ["dashboard", "accounts"].includes(item.id));
   const cashFlowItems = NAV_ITEMS.filter((item) =>
-    ["income", "expenses", "budgets", "ledger"].includes(item.id)
+    ["income", "expenses", "budgets", "money-insights", "ledger"].includes(item.id)
   );
   const investmentItems = NAV_ITEMS.filter((item) =>
-    ["stocks", "mutual-funds", "bonds", "gold-silver", "crypto", "fno", "forex"].includes(item.id)
+    [
+      "allocation",
+      "stocks",
+      "mutual-funds",
+      "bonds",
+      "gold-silver",
+      "wealth-vault",
+      "snapshots",
+      "crypto",
+      "fno",
+      "forex",
+    ].includes(item.id)
   );
-  const planningItems = NAV_ITEMS.filter((item) => ["goals", "loans", "family"].includes(item.id));
+  const planningItems = NAV_ITEMS.filter((item) =>
+    ["goals", "loans", "essentials", "calculators", "family"].includes(item.id)
+  );
   const taxItems = NAV_ITEMS.filter((item) => item.group === "tax");
   const systemItems = NAV_ITEMS.filter((item) => item.group === "system");
 

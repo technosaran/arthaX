@@ -22,6 +22,9 @@ import {
   Split,
   Undo2,
   EyeOff,
+  ListPlus,
+  Copy,
+  Plus,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
@@ -198,6 +201,21 @@ export default function ExpensesSection() {
   const [preservedSystemTags, setPreservedSystemTags] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [isBulkOpen, setIsBulkOpen] = useState(false);
+  const [bulkAccountId, setBulkAccountId] = useState("");
+  const [bulkRows, setBulkRows] = useState<
+    Array<{ id: string; title: string; amount: string; category: string; date: string; notes: string }>
+  >(() => [
+    {
+      id: "row-1",
+      title: "",
+      amount: "",
+      category: EXPENSE_CATEGORIES[0],
+      date: getLocalDateString(new Date(), "Asia/Kolkata"),
+      notes: "",
+    },
+  ]);
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
 
@@ -1131,6 +1149,16 @@ export default function ExpensesSection() {
             <Button
               size="sm"
               variant="outline"
+              icon={<ListPlus size={13} />}
+              title="Add several expenses at once"
+              onClick={() => setIsBulkOpen(true)}
+            >
+              Bulk Add
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
               icon={<Store size={13} />}
               title="Browse merchant directory and merge duplicate payee names"
               onClick={() => setIsMerchantsOpen(true)}
@@ -1860,6 +1888,215 @@ export default function ExpensesSection() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* POPUP MODAL: Bulk Multi-Row Entry */}
+      <Modal
+        isOpen={isBulkOpen}
+        onClose={() => !bulkSubmitting && setIsBulkOpen(false)}
+        title="Bulk Add Expenses"
+        description="Log several expenses at once against a shared account."
+        size="xl"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const validRows = bulkRows.filter(
+              (r) => r.title.trim() && Number(r.amount) > 0
+            );
+            if (validRows.length === 0) {
+              showToast("Empty Entries", "Fill in title and positive amount for at least one row.", "warning");
+              return;
+            }
+            setBulkSubmitting(true);
+            try {
+              for (const row of validRows) {
+                const res = await fetchWithNetworkRetry("/api/v1/transactions", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    transaction_type: "expense",
+                    title: row.title.trim(),
+                    amount: Number(row.amount),
+                    category: row.category,
+                    expense_date: row.date,
+                    account_id: bulkAccountId || null,
+                    notes: row.notes.trim() || null,
+                  }),
+                });
+                if (!res.ok) {
+                  const errJson = await readJsonSafe(res);
+                  throw new Error(extractApiErrorMessage(errJson, "Bulk entry failed."));
+                }
+              }
+              await invalidateAllFinancialCache(user?.id);
+              await fetchExpenses(true);
+              setIsBulkOpen(false);
+              setBulkRows([
+                {
+                  id: `row-${Date.now()}`,
+                  title: "",
+                  amount: "",
+                  category: EXPENSE_CATEGORIES[0],
+                  date: getLocalDateString(new Date(), "Asia/Kolkata"),
+                  notes: "",
+                },
+              ]);
+              showToast("Bulk Saved", `Logged ${validRows.length} expense(s).`, "success");
+            } catch (err) {
+              showToast("Error", err instanceof Error ? err.message : "Bulk save failed.", "error");
+            } finally {
+              setBulkSubmitting(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <Select
+            label="Shared Account (Optional)"
+            value={bulkAccountId}
+            onChange={(e) => setBulkAccountId(e.target.value)}
+          >
+            <option value="">None / Physical Cash</option>
+            {accounts.map((acc) => (
+              <option key={acc.id} value={acc.id}>
+                {acc.name} ({formatINR(acc.balance)})
+              </option>
+            ))}
+          </Select>
+
+          <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+            {bulkRows.map((row, idx) => (
+              <div
+                key={row.id}
+                className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2"
+              >
+                <div className="flex items-center justify-between text-[11px] font-mono text-[var(--app-muted)]">
+                  <span>Entry #{idx + 1}</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBulkRows((prev) => [
+                          ...prev,
+                          { ...row, id: `row-${Date.now()}-${idx}` },
+                        ])
+                      }
+                      className="px-2 py-0.5 rounded border border-[var(--app-border)] hover:bg-[var(--app-card-hover)] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy size={11} /> Duplicate
+                    </button>
+                    {bulkRows.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkRows((prev) => prev.filter((r) => r.id !== row.id))
+                        }
+                        className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <div className="sm:col-span-4">
+                    <Input
+                      placeholder="Title / Merchant"
+                      value={row.title}
+                      onChange={(e) =>
+                        setBulkRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, title: e.target.value } : r))
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="₹ Amount"
+                      value={row.amount}
+                      onChange={(e) =>
+                        setBulkRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, amount: e.target.value } : r))
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Select
+                      value={row.category}
+                      onChange={(e) =>
+                        setBulkRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, category: e.target.value } : r))
+                        )
+                      }
+                      options={EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Input
+                      type="date"
+                      value={row.date}
+                      onChange={(e) =>
+                        setBulkRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, date: e.target.value } : r))
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              icon={<Plus size={12} />}
+              onClick={() =>
+                setBulkRows((prev) => [
+                  ...prev,
+                  {
+                    id: `row-${Date.now()}`,
+                    title: "",
+                    amount: "",
+                    category: EXPENSE_CATEGORIES[0],
+                    date: getLocalDateString(new Date(), "Asia/Kolkata"),
+                    notes: "",
+                  },
+                ])
+              }
+            >
+              Add Row
+            </Button>
+
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-mono text-[var(--app-muted)]">
+                Total:{" "}
+                <strong className="text-[var(--app-fg)]">
+                  {formatINR(
+                    bulkRows.reduce((s, r) => s + (Number(r.amount) || 0), 0)
+                  )}
+                </strong>
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsBulkOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" loading={bulkSubmitting}>
+                Save All
+              </Button>
+            </div>
+          </div>
+        </form>
       </Modal>
     </div>
   );

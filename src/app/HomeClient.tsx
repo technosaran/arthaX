@@ -16,6 +16,7 @@ const Sidebar = dynamic(() => import("@/components/Sidebar"));
 const TopNav = dynamic(() => import("@/components/TopNav"));
 const MobileBottomNav = dynamic(() => import("@/components/MobileBottomNav"));
 const OfflineBanner = dynamic(() => import("@/components/OfflineBanner"));
+const AppLockGuard = dynamic(() => import("@/components/AppLockGuard"));
 const DashboardSection = dynamic(() => import("@/components/DashboardSection"), {
   loading: () => <TabLoadingFallback />,
 });
@@ -69,6 +70,22 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
     title: "Budgets",
     description: "Set category spending limits and monitor budget utilization in real time.",
   },
+  "money-insights": {
+    title: "Money Insights",
+    description: "Multi-period income, expense, investment, recurring vs one-off, and lifetime cashflow analytics.",
+  },
+  allocation: {
+    title: "Allocation & Rebalancing",
+    description: "Target asset allocation, drift rebalancing, geographic exposure, and monthly SIP planning.",
+  },
+  "wealth-vault": {
+    title: "Real Estate, Retirement & Insurance",
+    description: "Track real estate properties, EPF/PPF/NPS retirement accounts, and insurance policies.",
+  },
+  snapshots: {
+    title: "Net Worth Snapshots",
+    description: "Historical net worth checkpoints, line-item diffs, and automated snapshot schedules.",
+  },
   ledger: {
     title: "Ledger",
     description: "Inspect double-entry transaction records across every linked account.",
@@ -80,6 +97,14 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
   loans: {
     title: "Loans & Liabilities",
     description: "Track loan principals, EMI schedules, amortization, and debt payoff strategies.",
+  },
+  essentials: {
+    title: "Financial Essentials & Protection",
+    description: "Check emergency fund runway, health cover adequacy, and term life protection.",
+  },
+  calculators: {
+    title: "Financial Calculators",
+    description: "Interactive SIP, Lumpsum, XIRR, CAGR, EMI, Inflation, Retirement, SWP, and FD calculators.",
   },
   family: {
     title: "Family Vault",
@@ -190,6 +215,24 @@ const TaxSection = dynamic(() => import("@/components/TaxSection"), {
 const SettingsSection = dynamic(() => import("@/components/SettingsSection"), {
   loading: TabLoadingFallback,
 });
+const AllocationSection = dynamic(() => import("@/components/AllocationSection"), {
+  loading: TabLoadingFallback,
+});
+const SnapshotsSection = dynamic(() => import("@/components/SnapshotsSection"), {
+  loading: TabLoadingFallback,
+});
+const WealthVaultSection = dynamic(() => import("@/components/WealthVaultSection"), {
+  loading: TabLoadingFallback,
+});
+const MoneyInsightsSection = dynamic(() => import("@/components/MoneyInsightsSection"), {
+  loading: TabLoadingFallback,
+});
+const CalculatorsSection = dynamic(() => import("@/components/CalculatorsSection"), {
+  loading: TabLoadingFallback,
+});
+const EssentialsSection = dynamic(() => import("@/components/EssentialsSection"), {
+  loading: TabLoadingFallback,
+});
 
 const VALID_TABS = new Set([
   "dashboard",
@@ -204,8 +247,14 @@ const VALID_TABS = new Set([
   "income",
   "expenses",
   "budgets",
+  "money-insights",
+  "allocation",
+  "wealth-vault",
+  "snapshots",
   "goals",
   "loans",
+  "essentials",
+  "calculators",
   "family",
   "ledger",
   "tax",
@@ -589,6 +638,34 @@ export default function HomeClient({
               </SectionErrorBoundary>
             </div>
           )}
+          {visitedTabs["money-insights"] && (
+            <div className={`h-full w-full ${activeTab === "money-insights" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Money Insights">
+                <MoneyInsightsSection onNavigate={handleTabChange} />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.allocation && (
+            <div className={`h-full w-full ${activeTab === "allocation" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Allocation">
+                <AllocationSection onNavigate={handleTabChange} />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs["wealth-vault"] && (
+            <div className={`h-full w-full ${activeTab === "wealth-vault" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Real Estate & EPF">
+                <WealthVaultSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.snapshots && (
+            <div className={`h-full w-full ${activeTab === "snapshots" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Snapshots">
+                <SnapshotsSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
           {visitedTabs.goals && (
             <div className={`h-full w-full ${activeTab === "goals" ? "block tab-content-enter" : "hidden"}`}>
               <SectionErrorBoundary sectionName="Goals">
@@ -600,6 +677,20 @@ export default function HomeClient({
             <div className={`h-full w-full ${activeTab === "loans" ? "block tab-content-enter" : "hidden"}`}>
               <SectionErrorBoundary sectionName="Loans">
                 <LoansSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.essentials && (
+            <div className={`h-full w-full ${activeTab === "essentials" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Essentials">
+                <EssentialsSection onNavigate={handleTabChange} />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.calculators && (
+            <div className={`h-full w-full ${activeTab === "calculators" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Calculators">
+                <CalculatorsSection />
               </SectionErrorBoundary>
             </div>
           )}
@@ -643,6 +734,7 @@ export default function HomeClient({
 
         {/* Ergonomic Mobile Bottom Navigation Dock */}
         <MobileBottomNav activeTab={activeTab} onSelectTab={handleTabChange} />
+        <AppLockGuard />
 
       </div>
     </div>

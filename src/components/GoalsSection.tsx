@@ -264,6 +264,10 @@ export default function GoalsSection() {
   const [formPriority, setFormPriority] = useState<"CRITICAL" | "HIGH" | "MEDIUM" | "LOW">("MEDIUM");
   const [formMonthlySip, setFormMonthlySip] = useState("");
   const [formLinkedAccountIds, setFormLinkedAccountIds] = useState<string[]>([]);
+  const [infCalcOpen, setInfCalcOpen] = useState(false);
+  const [infTodayValue, setInfTodayValue] = useState("500000");
+  const [infRatePct, setInfRatePct] = useState("7");
+  const [infYears, setInfYears] = useState("10");
 
   useEffect(() => {
     if (!user) return;
@@ -1471,6 +1475,39 @@ export default function GoalsSection() {
         size="md"
       >
         <form onSubmit={handleSubmitGoal} className="space-y-2.5">
+          {/* Quick Goal Templates */}
+          {!editingGoal && (
+            <div>
+              <div className="text-[11px] font-semibold text-[var(--app-muted)] mb-1">
+                Quick Templates
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { title: "Emergency Fund", cat: "Emergency Fund", amt: "600000" },
+                  { title: "Retirement Corpus", cat: "Retirement & FIRE", amt: "25000000" },
+                  { title: "Home Purchase", cat: "Home & Real Estate", amt: "5000000" },
+                  { title: "Education Fund", cat: "Child Education", amt: "2000000" },
+                  { title: "Vacation Fund", cat: "Vacation & Travel", amt: "200000" },
+                  { title: "Car Purchase", cat: "Vehicle & Transport", amt: "1200000" },
+                  { title: "Wedding Expense", cat: "General Milestone", amt: "1500000" },
+                ].map((tpl) => (
+                  <button
+                    key={tpl.title}
+                    type="button"
+                    onClick={() => {
+                      setFormTitle(tpl.title);
+                      handleCategorySelect(tpl.cat);
+                      setFormTargetAmount(tpl.amt);
+                    }}
+                    className="px-2 py-0.5 rounded-lg text-[11px] border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] cursor-pointer"
+                  >
+                    {tpl.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Row 1: Title & Category */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
@@ -1520,6 +1557,98 @@ export default function GoalsSection() {
               min="0"
               step="any"
             />
+          </div>
+
+          {/* Built-in Inflation Calculator */}
+          <div className="rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] p-2.5 space-y-2">
+            <button
+              type="button"
+              onClick={() => setInfCalcOpen((o) => !o)}
+              className="w-full flex items-center justify-between text-xs font-semibold text-[var(--app-accent)] cursor-pointer"
+            >
+              <span>Work out target amount with inflation</span>
+              <span>{infCalcOpen ? "Hide" : "Open calculator"}</span>
+            </button>
+
+            {infCalcOpen && (() => {
+              const todayVal = Math.max(0, Number(infTodayValue) || 0);
+              const rate = Math.max(0, Number(infRatePct) || 0) / 100;
+              const yrs = Math.max(1, Number(infYears) || 1);
+              const futureAmt = Math.round(todayVal * Math.pow(1 + rate, yrs));
+              return (
+                <div className="space-y-2 pt-2 border-t border-[var(--app-border-subtle)]">
+                  <div className="grid grid-cols-3 gap-2">
+                    <Input
+                      label="Today's Value (₹)"
+                      type="number"
+                      min={0}
+                      value={infTodayValue}
+                      onChange={(e) => setInfTodayValue(e.target.value)}
+                    />
+                    <Input
+                      label="Inflation % / yr"
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={infRatePct}
+                      onChange={(e) => setInfRatePct(e.target.value)}
+                    />
+                    <Input
+                      label="Years"
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={infYears}
+                      onChange={(e) => setInfYears(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: "7% General", r: "7" },
+                      { label: "10% Education", r: "10" },
+                      { label: "12% Real Estate", r: "12" },
+                      { label: "14% Medical", r: "14" },
+                    ].map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setInfRatePct(p.r)}
+                        className="px-2 py-0.5 rounded text-[10px] border border-[var(--app-border)] bg-[var(--app-card)] cursor-pointer"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    {["5", "10", "15", "20"].map((y) => (
+                      <button
+                        key={y}
+                        type="button"
+                        onClick={() => setInfYears(y)}
+                        className="px-2 py-0.5 rounded text-[10px] font-mono border border-[var(--app-border)] bg-[var(--app-card)] cursor-pointer"
+                      >
+                        {y}y
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <span>
+                      Future Target:{" "}
+                      <strong className="font-mono text-emerald-500">{formatINR(futureAmt)}</strong>
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="primary"
+                      onClick={() => {
+                        setFormTargetAmount(String(futureAmt));
+                        setInfCalcOpen(false);
+                      }}
+                    >
+                      Apply to Target
+                    </Button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Row 3: Deadline & Status */}

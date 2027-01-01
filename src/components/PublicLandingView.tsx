@@ -51,6 +51,13 @@ export default function PublicLandingView() {
               <span>Access Your Portfolio</span>
               <ChevronRight aria-hidden="true" size={16} />
             </Link>
+            <Link
+              href="/demo"
+              className="w-full sm:w-auto min-h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-sm px-5 py-3 transition-colors"
+            >
+              <span>Try Live Demo</span>
+              <ArrowRight aria-hidden="true" size={16} />
+            </Link>
             <a
               href="#transparency"
               className="w-full sm:w-auto min-h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:border-emerald-500/40 font-medium text-sm px-5 py-3 transition-colors"

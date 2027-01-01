@@ -26,6 +26,11 @@ import {
   ChevronRight,
   Download,
   Percent,
+  BarChart3,
+  Camera,
+  Building2,
+  Calculator,
+  ShieldAlert,
 } from "lucide-react";
 
 export type MobileNavGroup = "dashboard" | "portfolio" | "cashflow" | "more";
@@ -48,6 +53,9 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
   switch (tab) {
     case "dashboard":
       return "dashboard";
+    case "allocation":
+    case "snapshots":
+    case "wealth-vault":
     case "stocks":
     case "mutual-funds":
     case "bonds":
@@ -60,12 +68,15 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "income":
     case "expenses":
     case "budgets":
+    case "money-insights":
     case "ledger":
       return "cashflow";
     case "tax":
     case "tax-harvesting":
     case "goals":
     case "loans":
+    case "essentials":
+    case "calculators":
     case "family":
     case "settings":
     case "profile":
@@ -220,6 +231,12 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <ModuleItem
+                    icon={PieChart}
+                    label="Allocation"
+                    active={activeTab === "allocation"}
+                    onClick={() => handleSelectModule("allocation")}
+                  />
+                  <ModuleItem
                     icon={CandlestickChart}
                     label="Stocks"
                     active={activeTab === "stocks"}
@@ -242,6 +259,18 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     label="Gold & Silver"
                     active={activeTab === "gold-silver"}
                     onClick={() => handleSelectModule("gold-silver")}
+                  />
+                  <ModuleItem
+                    icon={Building2}
+                    label="Real Estate & EPF"
+                    active={activeTab === "wealth-vault"}
+                    onClick={() => handleSelectModule("wealth-vault")}
+                  />
+                  <ModuleItem
+                    icon={Camera}
+                    label="Snapshots"
+                    active={activeTab === "snapshots"}
+                    onClick={() => handleSelectModule("snapshots")}
                   />
                   <ModuleItem
                     icon={Bitcoin}
@@ -295,6 +324,12 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     onClick={() => handleSelectModule("budgets")}
                   />
                   <ModuleItem
+                    icon={BarChart3}
+                    label="Money Insights"
+                    active={activeTab === "money-insights"}
+                    onClick={() => handleSelectModule("money-insights")}
+                  />
+                  <ModuleItem
                     icon={BookOpen}
                     label="Ledger"
                     active={activeTab === "ledger"}
@@ -332,6 +367,18 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     label="Loans"
                     active={activeTab === "loans"}
                     onClick={() => handleSelectModule("loans")}
+                  />
+                  <ModuleItem
+                    icon={ShieldAlert}
+                    label="Essentials"
+                    active={activeTab === "essentials"}
+                    onClick={() => handleSelectModule("essentials")}
+                  />
+                  <ModuleItem
+                    icon={Calculator}
+                    label="Calculators"
+                    active={activeTab === "calculators"}
+                    onClick={() => handleSelectModule("calculators")}
                   />
                   <ModuleItem
                     icon={Users}

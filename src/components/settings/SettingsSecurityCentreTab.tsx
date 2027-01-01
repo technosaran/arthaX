@@ -21,6 +21,8 @@ import { Input } from "@/components/ui/Input";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { useSecurityMfa } from "@/hooks/useSecurityMfa";
+import { useAuth } from "@/context/AuthContext";
+import { disableAppLock, enableAppLock, readAppLockConfig } from "@/utils/appLock";
 import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import { StepUpReauthModal } from "@/components/settings/StepUpReauthModal";
 
@@ -111,6 +113,11 @@ export function SettingsSecurityCentreTab({
   const [revokingScope, setRevokingScope] = useState<"others" | "global" | null>(null);
   const [stepUpModalOpen, setStepUpModalOpen] = useState(false);
   const [pendingStepUpAction, setPendingStepUpAction] = useState<"global_revoke" | "manual_reauth" | null>(null);
+  const { user } = useAuth();
+  const [appLockEnabled, setAppLockEnabled] = useState(() =>
+    Boolean(readAppLockConfig(user?.id)?.enabled)
+  );
+  const [appLockPin, setAppLockPin] = useState("");
   const { listMfaFactors, enrollTotpFactor, verifyMfaCode, unenrollMfaFactor } = useSecurityMfa();
 
   const loadSecurityCentre = useCallback(async () => {
@@ -643,7 +650,85 @@ export function SettingsSecurityCentreTab({
         </div>
       </Card>
 
-      {/* Card 4: Security Event Timeline */}
+      {/* Card 4: Privacy App Lock (4-Digit PIN) */}
+      <Card className="p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--app-border-subtle)]">
+          <div className="flex items-center gap-2.5">
+            <Lock size={16} className="text-sky-500" />
+            <div>
+              <h2 className="text-sm font-bold text-[var(--app-fg)]">4-Digit PIN App Lock</h2>
+              <p className="text-xs text-[var(--app-muted)]">
+                Automatically locks this browser session after 1 minute in background, or lock manually from TopNav.
+              </p>
+            </div>
+          </div>
+          <Badge variant={appLockEnabled ? "success" : "neutral"} size="xs">
+            {appLockEnabled ? "PIN Active" : "Off"}
+          </Badge>
+        </div>
+
+        {appLockEnabled ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              icon={<Lock size={12} />}
+              onClick={() => window.dispatchEvent(new CustomEvent("arthax:lock-app"))}
+            >
+              Lock Now
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="danger"
+              onClick={() => {
+                if (user?.id) {
+                  disableAppLock(user.id);
+                  setAppLockEnabled(false);
+                  onNotify("App Lock Disabled", "4-digit PIN lock removed from this device.", "info");
+                }
+              }}
+            >
+              Disable App Lock
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="w-40">
+              <Input
+                label="Set 4-Digit PIN"
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="••••"
+                value={appLockPin}
+                onChange={(e) => setAppLockPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={async () => {
+                if (!user?.id) return;
+                if (!/^\d{4}$/.test(appLockPin)) {
+                  onNotify("Invalid PIN", "Enter exactly 4 numeric digits.", "warning");
+                  return;
+                }
+                await enableAppLock(user.id, appLockPin, 1);
+                setAppLockEnabled(true);
+                setAppLockPin("");
+                onNotify("App Lock Enabled", "Workspace will auto-lock after 1 minute in background.", "success");
+              }}
+            >
+              Enable PIN Lock
+            </Button>
+          </div>
+        )}
+      </Card>
+
+      {/* Card 5: Security Event Timeline */}
       <Card className="p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--app-border-subtle)]">
           <div className="flex items-center gap-2.5">
