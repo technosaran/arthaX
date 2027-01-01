@@ -399,6 +399,7 @@ export interface PythonRequestOptions {
   body?: unknown;
   method?: "GET" | "POST";
   headers?: Record<string, string>;
+  getHeaders?: () => Record<string, string>;
   timeoutMs?: number;
   maxRetries?: number;
 }
@@ -469,7 +470,7 @@ export async function callPythonCalculationService<T extends Record<string, unkn
       : 1;
 
   const bypassHeaders = getPythonProtectionBypassHeaders();
-  const requestHeaders: Record<string, string> = {
+  const baseRequestHeaders: Record<string, string> = {
     Accept: "application/json",
     ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
     ...bypassHeaders,
@@ -483,6 +484,9 @@ export async function callPythonCalculationService<T extends Record<string, unkn
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     attempts = attempt + 1;
+    const requestHeaders: Record<string, string> = options.getHeaders
+      ? { ...baseRequestHeaders, ...options.getHeaders() }
+      : baseRequestHeaders;
     try {
       const res = await fetch(`${baseUrl}${cleanPath}`, {
         method,

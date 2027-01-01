@@ -1283,4 +1283,165 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       resetGmailSyncGuardsForTests();
     }
   });
+
+  it("mints a fresh single-use delegation token on each Gmail Python retry instead of replaying jti", async () => {
+    const uid = "usr-delegation-retry-1";
+    resetGmailSyncGuardsForTests();
+    const prevSecret = process.env.SERVICE_DELEGATION_SECRET;
+    process.env.SERVICE_DELEGATION_SECRET = "test-delegation-secret-at-least-32-chars!!";
+
+    const sentTokens: string[] = [];
+    let callIdx = 0;
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes("/api/py/statements/gmail/sync")) {
+        const hdrs = new Headers(init?.headers);
+        sentTokens.push(hdrs.get("X-Service-Delegation-Token") || "");
+        callIdx += 1;
+        if (callIdx === 1) {
+          return jsonResponse({ detail: "Bad Gateway" }, 502);
+        }
+        return jsonResponse({ statements: [], status: "COMPLETED" }, 200);
+      }
+      return jsonResponse({}, 200);
+    });
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-del-retry",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        });
+      }
+      return createChainedMock();
+    });
+
+    try {
+      const res = await syncUserGmailStatements(uid);
+      expect(res.success).toBe(true);
+      expect(sentTokens.length).toBe(2);
+      expect(sentTokens[0]).toBeTruthy();
+      expect(sentTokens[1]).toBeTruthy();
+      expect(sentTokens[0]).not.toBe(sentTokens[1]);
+      const jti0 = JSON.parse(Buffer.from(sentTokens[0].split(".")[1], "base64url").toString("utf8")).jti;
+      const jti1 = JSON.parse(Buffer.from(sentTokens[1].split(".")[1], "base64url").toString("utf8")).jti;
+      expect(jti0).toBeTruthy();
+      expect(jti1).toBeTruthy();
+      expect(jti0).not.toBe(jti1);
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.SERVICE_DELEGATION_SECRET;
+      } else {
+        process.env.SERVICE_DELEGATION_SECRET = prevSecret;
+      }
+      resetGmailSyncGuardsForTests();
+    }
+  });
+
+  it("does not refresh Google OAuth token when Python rejects service delegation auth with 401", async () => {
+    const uid = "usr-delegation-401-no-oauth";
+    resetGmailSyncGuardsForTests();
+    let oauthCalls = 0;
+
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes("oauth2.googleapis.com/token")) {
+        oauthCalls += 1;
+        return jsonResponse({ access_token: "should-not-happen", expires_in: 3600 }, 200);
+      }
+      if (s.includes("/api/py/statements/gmail/sync")) {
+        return jsonResponse({ detail: "Unauthorized: Invalid or expired service delegation token" }, 401);
+      }
+      return jsonResponse({}, 200);
+    });
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-del-401",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "valid-access-token",
+            refresh_token_encrypted: "valid-refresh-token",
+            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        });
+      }
+      return createChainedMock();
+    });
+
+    const res = await syncUserGmailStatements(uid);
+    expect(res.success).toBe(false);
+    expect(oauthCalls).toBe(0);
+    resetGmailSyncGuardsForTests();
+  });
+
+  it("mints fresh delegation tokens on retries in postPythonStatementRequest and callPythonCalculationService", async () => {
+    const prevSecret = process.env.SERVICE_DELEGATION_SECRET;
+    process.env.SERVICE_DELEGATION_SECRET = "test-delegation-secret-at-least-32-chars!!";
+    const { postPythonStatementRequest } = await import("@/lib/backend/pythonStatementBridge");
+    const { callPythonCalculationService, resetPythonServiceHealthStatsForTests } = await import("@/utils/pythonService");
+    const { createServiceDelegationToken } = await import("@/utils/crypto");
+    resetPythonServiceHealthStatsForTests();
+
+    const bridgeTokens: string[] = [];
+    let bridgeCalls = 0;
+    vi.mocked(global.fetch).mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const hdrs = new Headers(init?.headers);
+      bridgeTokens.push(hdrs.get("X-Service-Delegation-Token") || "");
+      bridgeCalls += 1;
+      if (bridgeCalls === 1) {
+        return jsonResponse({ detail: "Gateway timeout" }, 504);
+      }
+      return jsonResponse({ ok: true }, 200);
+    });
+
+    try {
+      const bridgeRes = await postPythonStatementRequest({
+        endpointPath: "/api/py/statements/parse",
+        userId: "usr-bridge-retry",
+        payload: { test: true },
+        timeoutMs: 5000,
+      });
+      expect(bridgeRes.ok).toBe(true);
+      expect(bridgeTokens.length).toBe(2);
+      expect(bridgeTokens[0]).not.toBe(bridgeTokens[1]);
+
+      const calcTokens: string[] = [];
+      let calcCalls = 0;
+      vi.mocked(global.fetch).mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const hdrs = new Headers(init?.headers);
+        calcTokens.push(hdrs.get("X-Service-Delegation-Token") || "");
+        calcCalls += 1;
+        if (calcCalls === 1) {
+          return jsonResponse({ detail: "Service unavailable" }, 503);
+        }
+        return jsonResponse({ value: 42 }, 200);
+      });
+
+      const calcRes = await callPythonCalculationService({
+        baseUrl: "http://127.0.0.1:8000",
+        path: "/api/py/test",
+        maxRetries: 1,
+        getHeaders: () => ({
+          "X-Service-Delegation-Token": createServiceDelegationToken("usr-calc-retry"),
+        }),
+      });
+      expect(calcRes.ok).toBe(true);
+      expect(calcTokens.length).toBe(2);
+      expect(calcTokens[0]).not.toBe(calcTokens[1]);
+    } finally {
+      resetPythonServiceHealthStatsForTests();
+      if (prevSecret === undefined) {
+        delete process.env.SERVICE_DELEGATION_SECRET;
+      } else {
+        process.env.SERVICE_DELEGATION_SECRET = prevSecret;
+      }
+    }
+  });
 });

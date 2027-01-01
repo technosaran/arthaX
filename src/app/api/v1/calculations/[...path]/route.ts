@@ -498,11 +498,14 @@ export async function POST(
     body,
     timeoutMs: 5000,
     maxRetries: 1,
-    headers: {
-      "X-Request-Id": requestId,
-      "X-User-Id": userId,
-      ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-      ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+    getHeaders: () => {
+      const attemptDelegationToken = createServiceDelegationToken(userId);
+      return {
+        "X-Request-Id": requestId,
+        "X-User-Id": userId,
+        ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+        ...(attemptDelegationToken ? { "X-Service-Delegation-Token": attemptDelegationToken } : {}),
+      };
     },
   });
 

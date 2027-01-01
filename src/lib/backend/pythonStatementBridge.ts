@@ -26,25 +26,26 @@ export async function postPythonStatementRequest(
 ): Promise<PostPythonStatementResult> {
   const pythonServiceUrl = getPythonServiceUrl();
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-  const delegationToken = createServiceDelegationToken(opts.userId);
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    "X-User-Id": opts.userId,
-    ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
-    ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-    ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
-  };
 
   const body = JSON.stringify(opts.payload);
-  const callEndpoint = () =>
-    fetch(`${pythonServiceUrl}${opts.endpointPath}`, {
+  const callEndpoint = () => {
+    // Mint a fresh single-use jti delegation token for each outbound attempt so retries never replay.
+    const delegationToken = createServiceDelegationToken(opts.userId);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "X-User-Id": opts.userId,
+      ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
+      ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+      ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+    };
+    return fetch(`${pythonServiceUrl}${opts.endpointPath}`, {
       method: "POST",
       headers,
       body,
       signal: AbortSignal.timeout(opts.timeoutMs),
     });
+  };
 
   let pyRes: Response;
   try {

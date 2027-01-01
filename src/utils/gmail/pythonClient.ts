@@ -66,8 +66,9 @@ export async function fetchGmailStatementsFromPython(params: {
 
   const pythonServiceUrl = options?.baseUrl || getPythonServiceUrl();
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-  const delegationToken = createServiceDelegationToken(userId);
   const requestedTimeBudget = options?.timeBudgetSeconds ?? 50;
+  const syncStartedMs = Date.now();
+  const ROUTE_SAFE_BUDGET_MS = 102_000;
 
   const pyPayload = {
     user_id: userId,
@@ -99,6 +100,18 @@ export async function fetchGmailStatementsFromPython(params: {
   let activeBudgetSeconds = requestedTimeBudget;
   let activeTimeoutMs = 75_000;
 
+  const switchToVercelFallback = () => {
+    if (!vercelFallbackUrl) return;
+    activePythonUrl = vercelFallbackUrl;
+    const elapsedMs = Date.now() - syncStartedMs;
+    const remainingMs = Math.max(15_000, ROUTE_SAFE_BUDGET_MS - elapsedMs);
+    activeTimeoutMs = Math.min(52_000, remainingMs);
+    activeBudgetSeconds = Math.max(
+      10,
+      Math.min(requestedTimeBudget, 38, Math.floor((activeTimeoutMs - 8_000) / 1000))
+    );
+  };
+
   if (!isTestRuntime && vercelFallbackUrl) {
     const readiness = await checkPythonServiceReadiness(pythonServiceUrl, {
       timeoutMs: 25_000,
@@ -111,9 +124,7 @@ export async function fetchGmailStatementsFromPython(params: {
         status: readiness.status,
         error: readiness.error,
       });
-      activePythonUrl = vercelFallbackUrl;
-      activeBudgetSeconds = Math.min(requestedTimeBudget, 38);
-      activeTimeoutMs = 52_000;
+      switchToVercelFallback();
     }
   }
 
@@ -123,8 +134,11 @@ export async function fetchGmailStatementsFromPython(params: {
     targetBaseUrl = activePythonUrl,
     budgetSecs = activeBudgetSeconds,
     timeoutMs = activeTimeoutMs
-  ) =>
-    fetch(`${targetBaseUrl}/api/py/statements/gmail/sync`, {
+  ) => {
+    // Mint a fresh single-use jti delegation token for every outbound HTTP attempt
+    // so failover hops, gateway retries, and mid-sync token refreshes never replay a consumed jti.
+    const delegationToken = createServiceDelegationToken(userId);
+    return fetch(`${targetBaseUrl}/api/py/statements/gmail/sync`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -137,6 +151,7 @@ export async function fetchGmailStatementsFromPython(params: {
       body: JSON.stringify({ ...pyPayload, access_token: tokenToUse, time_budget_seconds: budgetSecs }),
       signal: AbortSignal.timeout(timeoutMs),
     });
+  };
 
   try {
     let pyRes: Response;
@@ -149,9 +164,7 @@ export async function fetchGmailStatementsFromPython(params: {
           fallbackUrl: vercelFallbackUrl,
           error: String(primaryFetchErr),
         });
-        activePythonUrl = vercelFallbackUrl;
-        activeBudgetSeconds = Math.min(requestedTimeBudget, 38);
-        activeTimeoutMs = 52_000;
+        switchToVercelFallback();
         pyRes = await callPythonGmailSync(accessToken);
       } else {
         throw primaryFetchErr;
@@ -167,18 +180,21 @@ export async function fetchGmailStatementsFromPython(params: {
           primaryUrl: activePythonUrl,
           fallbackUrl: vercelFallbackUrl,
         });
-        activePythonUrl = vercelFallbackUrl;
-        activeBudgetSeconds = Math.min(requestedTimeBudget, 38);
-        activeTimeoutMs = 52_000;
+        switchToVercelFallback();
       }
       pyRes = await callPythonGmailSync(accessToken);
     }
 
     if (!pyRes.ok) {
       let errText = await pyRes.text().catch(() => "");
+      const isBackendServiceAuthError =
+        /Invalid or expired service delegation token|Invalid internal service key|Service delegation signing secret unavailable/i.test(
+          errText
+        );
       const looksUnauthorized =
-        pyRes.status === 401 ||
-        /invalid credentials|unauthenticated|invalid authentication credentials|token.*expired/i.test(errText);
+        !isBackendServiceAuthError &&
+        (pyRes.status === 401 ||
+          /invalid credentials|unauthenticated|invalid authentication credentials|token.*expired/i.test(errText));
 
       if (looksUnauthorized && !refreshedInThisSync && integration.refresh_token_encrypted) {
         const refreshedToken = await refreshGmailTokenMidSync(userId, integration);
