@@ -23,6 +23,12 @@ _HEALTH_BYPASS_PATHS: Set[str] = {
     "/api/py/calculations/health",
 }
 
+_LONG_RUNNING_PATHS: Set[str] = {
+    "/api/py/statements/gmail/sync",
+    "/api/py/statements/parse",
+    "/api/py/investments/statements/parse",
+}
+
 
 def _env_int(name: str, default: int, minimum: int = 1, maximum: int = 256) -> int:
     raw = (os.getenv(name) or "").strip()
@@ -71,6 +77,14 @@ class ConcurrencyLimiter:
     def request_timeout_seconds() -> float:
         return _env_float("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", 45.0, minimum=0.05, maximum=300.0)
 
+    @staticmethod
+    def long_request_timeout_seconds() -> float:
+        # Honor explicit ARTHAX_PY_REQUEST_TIMEOUT_SECONDS overrides (used in tests/ops);
+        # otherwise allow up to 105s for multi-PDF statement parsing and Gmail sync batches.
+        if (os.getenv("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS") or "").strip():
+            return _env_float("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", 45.0, minimum=0.05, maximum=300.0)
+        return _env_float("ARTHAX_PY_LONG_REQUEST_TIMEOUT_SECONDS", 105.0, minimum=0.05, maximum=300.0)
+
     def _prune_closed_loops_locked(self) -> None:
         closed = [k for k in self._loop_semaphores if k.is_closed()]
         for k in closed:
@@ -114,7 +128,11 @@ class ConcurrencyLimiter:
 
         sem = self._get_semaphore()
         wait_timeout = self.queue_wait_seconds()
-        exec_timeout = self.request_timeout_seconds()
+        exec_timeout = (
+            self.long_request_timeout_seconds()
+            if path in _LONG_RUNNING_PATHS
+            else self.request_timeout_seconds()
+        )
 
         try:
             if wait_timeout <= 0:

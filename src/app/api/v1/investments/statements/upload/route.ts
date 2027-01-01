@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
@@ -11,6 +12,8 @@ import {
 } from "@/utils/investmentIngestor";
 import { logger } from "@/utils/logger";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
+import { settlePriorAttachmentJobs } from "@/utils/gmail/attachmentJobSettlement";
+import { bumpUserCacheVersion } from "@/utils/coalesce";
 
 export const maxDuration = 120;
 
@@ -82,6 +85,7 @@ export const POST = createApiRoute({
         return apiError(validatedFile.error, validatedFile.code, 400, undefined, req);
       }
       const { sanitizedFilename, bytes } = validatedFile;
+      const fileHash = crypto.createHash("sha256").update(bytes).digest("hex");
 
       const storedPasswords = await gmailUtils.fetchUserPasswordCandidates(userId!);
       let savedPan: string | undefined;
@@ -219,6 +223,13 @@ export const POST = createApiRoute({
       }
 
       if (ingested.quarantined) {
+        await settlePriorAttachmentJobs({
+          userId: userId!,
+          fileHash,
+          filename: sanitizedFilename,
+          status: "PARSED",
+        });
+        await bumpUserCacheVersion(userId!, "automation").catch(() => {});
         return apiSuccess(
           {
             ...ingested,
@@ -240,6 +251,14 @@ export const POST = createApiRoute({
           req
         );
       }
+
+      await settlePriorAttachmentJobs({
+        userId: userId!,
+        fileHash,
+        filename: sanitizedFilename,
+        status: "RECONCILED",
+      });
+      await bumpUserCacheVersion(userId!, "automation").catch(() => {});
 
       return apiSuccess(
         {

@@ -121,25 +121,94 @@ def is_malformed_date_token(raw: Optional[str]) -> bool:
     return bool(_MALFORMED_DATE_CANDIDATE_RE.match(s) or _MALFORMED_DATE_CANDIDATE_RE.match(first_tok))
 
 
+_TX_ROW_DATE_PREFIX_RE = re.compile(
+    r"^\s*(?:\d{1,4}\s+)?(?:\d{1,2}[/.\-](?:\d{1,2}|[A-Za-z]{3,9})[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2})\b"
+)
+_TX_NARRATION_LINE_RE = re.compile(
+    r"(?:\bUPI/|\bIMPS/|\bNEFT/|\bRTGS/|\bPOS/|\bBY\s+TRANSFER\b|\bTO\s+TRANSFER\b|\bWDL\s+TFR\b|\bDEP\s+TFR\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_statement_header_block(text: str, max_lines: int = 35) -> str:
+    """
+    Extracts only the top statement metadata/header lines before transaction rows start,
+    preventing transaction narrations (e.g. 'CRED CREDIT CARD', 'SBI CARD', 'EMI') from
+    misclassifying a Savings/Current account statement as a Credit Card or Loan.
+    """
+    header_lines: List[str] = []
+    for raw_line in str(text).splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if header_lines and _TX_ROW_DATE_PREFIX_RE.match(line):
+            break
+        if _TX_NARRATION_LINE_RE.search(line):
+            continue
+        header_lines.append(line)
+        if len(header_lines) >= max_lines:
+            break
+    return "\n".join(header_lines) if header_lines else str(text)[:2000]
+
+
 def detect_account_type_from_text(text: Optional[str]) -> str:
     """
-    Detects the bank account type from statement text.
+    Detects the bank account type from statement header/metadata text.
     Returns: 'CREDIT_CARD', 'CURRENT', 'OVERDRAFT', 'LOAN', 'SALARY', or 'SAVINGS'.
     """
     if not text:
         return "SAVINGS"
-    upper = str(text).upper()
-    if any(k in upper for k in ["CREDIT CARD", "CARD STATEMENT", "SBI CARD", "MINIMUM AMOUNT DUE", "PAYMENT DUE DATE", "TOTAL AMOUNT DUE", "CREDIT LIMIT", "AVAILABLE CREDIT"]):
+    header_upper = _extract_statement_header_block(text).upper()
+
+    has_strong_cc_billing = any(
+        k in header_upper
+        for k in (
+            "CREDIT CARD STATEMENT",
+            "MINIMUM AMOUNT DUE",
+            "TOTAL AMOUNT DUE",
+            "PAYMENT DUE DATE",
+            "CREDIT LIMIT",
+            "AVAILABLE CREDIT",
+        )
+    )
+    has_explicit_deposit = any(
+        k in header_upper
+        for k in (
+            "SAVINGS ACCOUNT",
+            "SAVINGS BANK",
+            "SAVING ACCOUNT",
+            "REGULAR SB",
+            "SB A/C",
+            "SB ACCOUNT",
+            "SB ACC",
+            "CURRENT ACCOUNT",
+            "CURRENT A/C",
+            "CURRENT ACC",
+            "SALARY ACCOUNT",
+            "CORPORATE SALARY",
+            "SALARY SB",
+        )
+    )
+
+    if has_strong_cc_billing and not has_explicit_deposit:
         return "CREDIT_CARD"
-    if any(k in upper for k in ["CURRENT ACCOUNT", "CURRENT A/C", "CA-", "CA -", "CURRENT ACC", "CA A/C"]):
+    if not has_explicit_deposit and any(k in header_upper for k in ("CREDIT CARD", "CARD STATEMENT", "SBI CARD")):
+        return "CREDIT_CARD"
+    if any(k in header_upper for k in ("CURRENT ACCOUNT", "CURRENT A/C", "CURRENT ACC", "CA A/C")) or re.search(
+        r"\bCA\s*[-:]", header_upper
+    ):
         return "CURRENT"
-    if any(k in upper for k in ["OVERDRAFT", "OD A/C", "CASH CREDIT", "OD-", "OD ACCOUNT"]):
+    if any(k in header_upper for k in ("OVERDRAFT", "OD A/C", "CASH CREDIT", "OD ACCOUNT")) or re.search(
+        r"\bOD\s*[-:]", header_upper
+    ):
         return "OVERDRAFT"
-    if any(k in upper for k in ["LOAN ACCOUNT", "TERM LOAN", "HOME LOAN", "PERSONAL LOAN", "AUTO LOAN", "EMI"]):
+    if any(k in header_upper for k in ("LOAN ACCOUNT", "TERM LOAN", "HOME LOAN", "PERSONAL LOAN", "AUTO LOAN")):
         return "LOAN"
-    if any(k in upper for k in ["SALARY ACCOUNT", "CORPORATE SALARY", "SALARY SB"]):
+    if any(k in header_upper for k in ("SALARY ACCOUNT", "CORPORATE SALARY", "SALARY SB")):
         return "SALARY"
-    if any(k in upper for k in ["SAVINGS", "SAVING", "SB-", "SB -", "REGULAR SB", "SAVINGS BANK", "SB A/C", "SB ACC"]):
+    if any(k in header_upper for k in ("SAVINGS", "SAVING", "REGULAR SB", "SAVINGS BANK", "SB A/C", "SB ACC")) or re.search(
+        r"\bSB\s*[-:]", header_upper
+    ):
         return "SAVINGS"
     return "SAVINGS"
 
@@ -504,6 +573,42 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                 ref_no = cleaned_cells[col_map["ref"]] if "ref" in col_map and col_map["ref"] < len(cleaned_cells) else None
                 if ref_no == "-" or ref_no == "":
                     ref_no = None
+
+                # If mapped narration column is blank (e.g. split YONO header where descriptive text
+                # landed in "Transaction Reference" or an unmapped column), recover the real narration.
+                if not narration or narration.upper() in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"):
+                    _DESCRIPTIVE_REF_RE = re.compile(
+                        r"\b(?:UPI|NEFT|IMPS|RTGS|POS|ATM|TRANSFER|NACH|ACH|ECS|CASH|CSH|INTEREST|SALARY|DIVIDEND|REFUND|REV|REVERSAL|CHARGE|FEE|EMI|CARD|CHQ|CHEQUE|SWEEP|WDL|DEP)\b",
+                        re.IGNORECASE,
+                    )
+                    if ref_no and (
+                        "/" in ref_no
+                        or " " in ref_no
+                        or "@" in ref_no
+                        or len(ref_no) > 20
+                        or _DESCRIPTIVE_REF_RE.search(ref_no)
+                    ):
+                        narration = ref_no
+                        ref_no = extract_transaction_reference(narration)
+                    else:
+                        mapped_indices = set(col_map.values())
+                        extra_parts = []
+                        for c_idx, c_val in enumerate(cleaned_cells):
+                            if c_idx in mapped_indices:
+                                continue
+                            cv = c_val.strip()
+                            if not cv or cv.upper() in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"):
+                                continue
+                            if parse_date_fn(cv):
+                                continue
+                            if re.match(r"^[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?$", cv.replace("₹", "").strip()):
+                                continue
+                            extra_parts.append(cv)
+                        if extra_parts:
+                            narration = " ".join(extra_parts).strip()
+                        elif ref_no and any(ch.isalpha() for ch in ref_no) and not re.match(r"^(?:UTR|REF|CHQ)?[A-Z0-9]{6,20}$", ref_no.strip().upper()):
+                            narration = ref_no
+                            ref_no = extract_transaction_reference(narration)
 
                 debit_amt = Decimal("0.00")
                 credit_amt = Decimal("0.00")

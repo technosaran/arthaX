@@ -800,18 +800,25 @@ export default function AppleWalletCard({
     "amex",
     "sc",
     "au",
+    "upi",
+    "ppf",
+    "epf",
+    "nps",
+    "fd",
+    "rd",
+    "nre",
+    "nro",
   ]);
 
   const displayName = account.name
     .split(" ")
+    .filter(Boolean)
     .map((word) => {
       const lower = word.toLowerCase();
       if (acronyms.has(lower)) {
         return lower === "kotak" ? "Kotak" : lower === "axis" ? "Axis" : lower.toUpperCase();
       }
-      return word.length <= 4 && !lower.includes("bank")
-        ? word.toUpperCase()
-        : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
     })
     .join(" ");
 
@@ -930,6 +937,10 @@ export default function AppleWalletCard({
                   ? "CASH IN HAND"
                   : computedIsDemat
                   ? "INVESTMENT • DEMAT & TRADING"
+                  : ccMetrics.isCreditCard
+                  ? "CREDIT • CREDIT CARD"
+                  : account.classification === "liability"
+                  ? `LIABILITY • ${account.type}`
                   : `DEBIT • ${account.type}`}
               </span>
             </div>
@@ -946,7 +957,7 @@ export default function AppleWalletCard({
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {!isCash && !computedIsDemat && <ContactlessWave className="text-white/60 drop-shadow-sm" />}
 
-          {!isCash && onEditCard && (
+          {onEditCard && (
             <button
               type="button"
               onClick={(e) => {

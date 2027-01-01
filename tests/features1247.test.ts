@@ -10,6 +10,7 @@ import { formatTransactionDisplay } from "../src/utils/transactionDisplay";
 import { analyzeUnbudgetedSpending, buildCategoryCards } from "../src/utils/budgetUtils";
 import { computeCreditCardMetrics } from "../src/utils/creditCardMetrics";
 import { aggregateMerchantsFromExpenses } from "../src/app/api/v1/merchants/route";
+import { needsMerchantCleanup } from "../src/utils/merchantCleanup";
 
 describe("Feature 1: Split Transactions & Semantics Round-Trip", () => {
   it("encodes and parses splits, refunds, and exclude flags via tags cleanly", () => {
@@ -256,5 +257,24 @@ describe("Feature 7: Merchant Directory Aggregation", () => {
     expect(swiggy?.count).toBe(2);
     expect(swiggy?.totalSpent).toBe(900);
     expect(swiggy?.lastDate).toBe("2026-12-05");
+  });
+
+  it("identifies noisy or unmerged payees for cleanup and excludes unified merchants", () => {
+    expect(needsMerchantCleanup({ displayName: "Zerodha", rawTitles: ["Zerodha"] })).toBe(false);
+    expect(needsMerchantCleanup({ displayName: "Amazon.in", rawTitles: ["Amazon.in"] })).toBe(false);
+    expect(needsMerchantCleanup({ displayName: "7-Eleven", rawTitles: ["7-Eleven"] })).toBe(false);
+    expect(needsMerchantCleanup({ displayName: "Rk Agencies,Xxxxx", rawTitles: ["Rk Agencies,Xxxxx"] })).toBe(true);
+    expect(
+      needsMerchantCleanup({
+        displayName: "Sbipmopad.02Ple0000046841-1234",
+        rawTitles: ["Sbipmopad.02Ple0000046841-1234"],
+      })
+    ).toBe(true);
+    expect(
+      needsMerchantCleanup({
+        displayName: "Swiggy",
+        rawTitles: ["RAZORPAY*SWIGGY", "Swiggy"],
+      })
+    ).toBe(true);
   });
 });

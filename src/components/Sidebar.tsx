@@ -5,15 +5,11 @@ import {
   LayoutDashboard,
   Landmark,
   CandlestickChart,
-  TrendingUp,
-  TrendingDown,
   Target,
   BookOpen,
   Users,
   Settings,
-  Zap,
   Coins,
-  Gem,
   ShieldCheck,
   Bitcoin,
   ChevronLeft,
@@ -21,15 +17,9 @@ import {
   X,
   Trophy,
   ReceiptIndianRupee,
-  Scissors,
   Percent,
-  ArrowLeftRight,
-  BarChart3,
   PieChart,
-  Camera,
   Building2,
-  Calculator,
-  ShieldAlert,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
@@ -57,38 +47,50 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: "accounts", label: "Accounts", icon: Landmark, group: "finance", section: "Overview" },
 
   // Cash Flow
-  { id: "income", label: "Income", icon: TrendingUp, group: "finance", section: "Cash Flow" },
-  { id: "expenses", label: "Expenses", icon: TrendingDown, group: "finance", section: "Cash Flow" },
+  { id: "ledger", label: "Transactions", icon: BookOpen, group: "finance", section: "Cash Flow" },
   { id: "budgets", label: "Budgets", icon: Target, group: "finance", section: "Cash Flow" },
-  { id: "money-insights", label: "Money Insights", icon: BarChart3, group: "finance", section: "Cash Flow" },
-  { id: "ledger", label: "Ledger", icon: BookOpen, group: "finance", section: "Cash Flow" },
 
   // Investments
-  { id: "allocation", label: "Allocation", icon: PieChart, group: "finance", section: "Investments" },
-  { id: "stocks", label: "Stocks", icon: CandlestickChart, group: "finance", section: "Investments" },
+  { id: "allocation", label: "Portfolio", icon: PieChart, group: "finance", section: "Investments" },
+  { id: "stocks", label: "Stocks & Trading", icon: CandlestickChart, group: "finance", section: "Investments" },
   { id: "mutual-funds", label: "Mutual Funds", icon: Coins, group: "finance", section: "Investments" },
-  { id: "bonds", label: "Bonds", icon: ShieldCheck, group: "finance", section: "Investments" },
-  { id: "gold-silver", label: "Gold & Silver", icon: Gem, group: "finance", section: "Investments" },
-  { id: "wealth-vault", label: "Real Estate & EPF", icon: Building2, group: "finance", section: "Investments" },
-  { id: "snapshots", label: "Snapshots", icon: Camera, group: "finance", section: "Investments" },
+  { id: "bonds", label: "Bonds & Bullion", icon: ShieldCheck, group: "finance", section: "Investments" },
+  { id: "wealth-vault", label: "Vault & Protection", icon: Building2, group: "finance", section: "Investments" },
   { id: "crypto", label: "Crypto", icon: Bitcoin, group: "finance", section: "Investments" },
-  { id: "fno", label: "Futures & Options", icon: Zap, group: "finance", section: "Investments" },
-  { id: "forex", label: "Forex", icon: ArrowLeftRight, group: "finance", section: "Investments" },
 
-  // Planning
-  { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning" },
-  { id: "loans", label: "Loans", icon: Percent, group: "finance", section: "Planning" },
-  { id: "essentials", label: "Essentials", icon: ShieldAlert, group: "finance", section: "Planning" },
-  { id: "calculators", label: "Calculators", icon: Calculator, group: "finance", section: "Planning" },
-  { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning" },
-
-  // Tax & Harvesting
-  { id: "tax", label: "Tax Overview", icon: ReceiptIndianRupee, group: "tax", section: "Tax & Harvesting" },
-  { id: "tax-harvesting", label: "Tax Harvesting", icon: Scissors, group: "tax", section: "Tax & Harvesting" },
+  // Planning & Tax
+  { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning & Tax" },
+  { id: "loans", label: "Loans", icon: Percent, group: "finance", section: "Planning & Tax" },
+  { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning & Tax" },
+  { id: "tax", label: "Tax & Harvesting", icon: ReceiptIndianRupee, group: "tax", section: "Planning & Tax" },
 
   // Workspace
   { id: "settings", label: "Settings", icon: Settings, group: "system", section: "Workspace" },
 ];
+
+const TAB_TO_SIDEBAR_ID: Record<string, string> = {
+  income: "ledger",
+  expenses: "ledger",
+  "money-insights": "ledger",
+  ledger: "ledger",
+  snapshots: "allocation",
+  allocation: "allocation",
+  fno: "stocks",
+  forex: "stocks",
+  stocks: "stocks",
+  "gold-silver": "bonds",
+  bonds: "bonds",
+  essentials: "wealth-vault",
+  "wealth-vault": "wealth-vault",
+  "tax-harvesting": "tax",
+  tax: "tax",
+  profile: "settings",
+  settings: "settings",
+};
+
+export function resolveSidebarNavId(tabId: string): string {
+  return TAB_TO_SIDEBAR_ID[tabId] || tabId;
+}
 
 export default function Sidebar({
   activeTab,
@@ -120,33 +122,21 @@ export default function Sidebar({
     }
   };
 
+  const resolvedActiveNavId = resolveSidebarNavId(activeTab);
+
   const overviewItems = NAV_ITEMS.filter((item) => ["dashboard", "accounts"].includes(item.id));
-  const cashFlowItems = NAV_ITEMS.filter((item) =>
-    ["income", "expenses", "budgets", "money-insights", "ledger"].includes(item.id)
-  );
+  const cashFlowItems = NAV_ITEMS.filter((item) => ["ledger", "budgets"].includes(item.id));
   const investmentItems = NAV_ITEMS.filter((item) =>
-    [
-      "allocation",
-      "stocks",
-      "mutual-funds",
-      "bonds",
-      "gold-silver",
-      "wealth-vault",
-      "snapshots",
-      "crypto",
-      "fno",
-      "forex",
-    ].includes(item.id)
+    ["allocation", "stocks", "mutual-funds", "bonds", "wealth-vault", "crypto"].includes(item.id)
   );
   const planningItems = NAV_ITEMS.filter((item) =>
-    ["goals", "loans", "essentials", "calculators", "family"].includes(item.id)
+    ["goals", "loans", "family", "tax"].includes(item.id)
   );
-  const taxItems = NAV_ITEMS.filter((item) => item.group === "tax");
   const systemItems = NAV_ITEMS.filter((item) => item.group === "system");
 
   const renderNavButton = (item: NavItemDef) => {
     const Icon = item.icon;
-    const isSelected = activeTab === item.id;
+    const isSelected = resolvedActiveNavId === item.id;
 
     return (
       <div key={item.id} className="relative">
@@ -313,11 +303,11 @@ export default function Sidebar({
             </div>
           </div>
 
-          {/* Section 4: PLANNING */}
+          {/* Section 4: PLANNING & TAX */}
           <div>
             {!collapsed ? (
               <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Planning
+                Planning &amp; Tax
               </div>
             ) : (
               <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
@@ -327,21 +317,7 @@ export default function Sidebar({
             </div>
           </div>
 
-          {/* Section 5: TAX & HARVESTING */}
-          <div>
-            {!collapsed ? (
-              <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Tax & Harvesting
-              </div>
-            ) : (
-              <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
-            )}
-            <div className="space-y-0.5">
-              {taxItems.map(renderNavButton)}
-            </div>
-          </div>
-
-          {/* Section 6: WORKSPACE */}
+          {/* Section 5: WORKSPACE */}
           <div>
             {!collapsed ? (
               <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">

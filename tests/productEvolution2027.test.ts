@@ -227,11 +227,12 @@ describe("ArthaX 2027 Product Evolution & Security Fixes", () => {
     expect(Number(cf.cash_flow_analysis.total_expense)).toBe(20000);
   });
 
-  it("registers Forex tab in Sidebar NAV_ITEMS and omits removed Wealth Vault", async () => {
-    const { NAV_ITEMS } = await import("@/components/Sidebar");
-    const forexTab = NAV_ITEMS.find((item) => item.id === "forex");
-    expect(forexTab).toBeDefined();
-    expect(forexTab?.label).toBe("Forex");
+  it("routes Forex tab into consolidated Stocks & Trading hub and omits removed Wealth Vault", async () => {
+    const { NAV_ITEMS, resolveSidebarNavId } = await import("@/components/Sidebar");
+    expect(resolveSidebarNavId("forex")).toBe("stocks");
+    const stocksTab = NAV_ITEMS.find((item) => item.id === "stocks");
+    expect(stocksTab).toBeDefined();
+    expect(stocksTab?.label).toBe("Stocks & Trading");
     expect(NAV_ITEMS.find((item) => item.id === "wealth")).toBeUndefined();
   });
 });

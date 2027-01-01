@@ -39,7 +39,15 @@ def _safe_parse_header_amount(match: Optional[re.Match], default: Optional[Decim
 
 
 _CC_HEADER_RE = re.compile(
-    r"(?:credit\s+card\s+statement|total\s+amount\s+due|minimum\s+amount\s+due|payment\s+due\s+date|card\s+no\.?|sbi\s+card)",
+    r"(?:credit\s+card\s+(?:statement|no\.?)|total\s+amount\s+due|minimum\s+amount\s+due|payment\s+due\s+date|sbi\s+card\s+statement|credit\s+limit|available\s+credit)",
+    re.IGNORECASE,
+)
+_CC_STRONG_BILLING_RE = re.compile(
+    r"(?:total\s+amount\s+due|minimum\s+amount\s+due|credit\s+limit|available\s+credit)",
+    re.IGNORECASE,
+)
+_DEPOSIT_HEADER_RE = re.compile(
+    r"(?:savings\s+account|savings\s+bank|sb\s+a/c|current\s+account|salary\s+account)",
     re.IGNORECASE,
 )
 _TAD_RE = re.compile(
@@ -146,9 +154,13 @@ class CreditCardStatementAdapter(BaseBankAdapter):
             return True
         if fn.endswith(".csv"):
             head = content[:2500].decode("utf-8", errors="ignore")
+            if _DEPOSIT_HEADER_RE.search(head) and not _CC_STRONG_BILLING_RE.search(head):
+                return False
             return bool(_CC_HEADER_RE.search(head))
         if fn.endswith(".pdf") or content.startswith(b"%PDF"):
             head = content[:4000].decode("latin-1", errors="ignore")
+            if _DEPOSIT_HEADER_RE.search(head) and not _CC_STRONG_BILLING_RE.search(head):
+                return False
             return bool(_CC_HEADER_RE.search(head))
         return False
 

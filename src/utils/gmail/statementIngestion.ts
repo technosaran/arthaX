@@ -13,10 +13,12 @@ import { resolveStatementAccountMatch } from "@/utils/gmail/accountMatcher";
 import {
   resolveNextFailureMeta as computeFailureMeta,
   updateAccountBalanceIfLatest,
+  upsertStatementAttachmentJob,
 } from "@/utils/gmail/statementHelpers";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { filterRowsFromLaunchCutoff, isBeforeLaunchCutoff, isLaunchCutoffActive } from "@/utils/launchCutoff";
 import { isStatementFatalFailure } from "@/utils/gmail/checkpoint";
+import { settlePriorAttachmentJobs } from "@/utils/gmail/attachmentJobSettlement";
 import type {
   CachedGmailAccount,
   GmailStatementPayload,
@@ -85,30 +87,20 @@ export async function ingestBankStatementsFromGmail(params: {
         stmt.email_metadata || {},
         fileName
       );
-      const { error: failJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
-        {
-          user_id: userId,
-          message_id: messageId,
-          attachment_id: attachmentId,
-          filename: fileName,
-          file_hash: stmt.file_hash || null,
-          bank_name: bankName,
-          status: "FAILED",
-          error_code: resolvedErrorCode,
-          error_message: stmtErrList.join("; ") || "Statement ingestion failed",
-          retry_count: failMeta.retryCount,
-          metadata: failMeta.metadata,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,message_id,attachment_id" }
-      );
-      if (failJobErr) {
-        logger.error("Failed to persist failed statement attachment job", "GmailService", failJobErr, {
-          userId,
-          messageId,
-          attachmentId,
-        });
-      }
+      await upsertStatementAttachmentJob({
+        userId,
+        messageId,
+        attachmentId,
+        filename: fileName,
+        fileHash: stmt.file_hash || null,
+        bankName,
+        status: "FAILED",
+        errorCode: resolvedErrorCode,
+        errorMessage: stmtErrList.join("; ") || "Statement ingestion failed",
+        retryCount: failMeta.retryCount,
+        metadata: failMeta.metadata,
+        logContext: "Failed to persist failed statement attachment job",
+      });
       continue;
     }
 
@@ -153,30 +145,20 @@ export async function ingestBankStatementsFromGmail(params: {
         },
         fileName
       );
-      const { error: blockJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
-        {
-          user_id: userId,
-          message_id: messageId,
-          attachment_id: attachmentId,
-          filename: fileName,
-          file_hash: fileHash || null,
-          bank_name: bankName,
-          status: "FAILED",
-          error_code: blockCode,
-          error_message: errList.join("; "),
-          retry_count: blockMeta.retryCount,
-          metadata: blockMeta.metadata,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,message_id,attachment_id" }
-      );
-      if (blockJobErr) {
-        logger.error("Failed to record blocked statement attachment job", "GmailService", blockJobErr, {
-          userId,
-          messageId,
-          attachmentId,
-        });
-      }
+      await upsertStatementAttachmentJob({
+        userId,
+        messageId,
+        attachmentId,
+        filename: fileName,
+        fileHash: fileHash || null,
+        bankName,
+        status: "FAILED",
+        errorCode: blockCode,
+        errorMessage: errList.join("; "),
+        retryCount: blockMeta.retryCount,
+        metadata: blockMeta.metadata,
+        logContext: "Failed to record blocked statement attachment job",
+      });
       persistenceFailedStatements.push({
         file_name: fileName,
         bank_name: bankName,
@@ -194,30 +176,20 @@ export async function ingestBankStatementsFromGmail(params: {
         reconciliation_status: "REVIEW_REQUIRED",
         import_eligible: false,
       });
-      const { error: unidJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
-        {
-          user_id: userId,
-          message_id: messageId,
-          attachment_id: attachmentId,
-          filename: fileName,
-          file_hash: fileHash || null,
-          bank_name: bankName,
-          status: "FAILED",
-          error_code: "BANK_UNIDENTIFIED",
-          error_message: unidentifiedMsg,
-          retry_count: unidMeta.retryCount,
-          metadata: unidMeta.metadata,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,message_id,attachment_id" }
-      );
-      if (unidJobErr) {
-        logger.error("Failed to record unidentified-bank statement attachment job", "GmailService", unidJobErr, {
-          userId,
-          messageId,
-          attachmentId,
-        });
-      }
+      await upsertStatementAttachmentJob({
+        userId,
+        messageId,
+        attachmentId,
+        filename: fileName,
+        fileHash: fileHash || null,
+        bankName,
+        status: "FAILED",
+        errorCode: "BANK_UNIDENTIFIED",
+        errorMessage: unidentifiedMsg,
+        retryCount: unidMeta.retryCount,
+        metadata: unidMeta.metadata,
+        logContext: "Failed to record unidentified-bank statement attachment job",
+      });
       persistenceFailedStatements.push({
         file_name: fileName,
         bank_name: bankName,
@@ -247,23 +219,26 @@ export async function ingestBankStatementsFromGmail(params: {
       ((meta.statement_period_end && isBeforeLaunchCutoff(meta.statement_period_end)) ||
         (allEnrichedTxs.length > 0 && enrichedTxs.length === 0))
     ) {
-      await supabaseAdmin.from("statement_attachment_jobs").upsert(
-        {
-          user_id: userId,
-          message_id: messageId,
-          attachment_id: attachmentId,
-          filename: fileName,
-          file_hash: fileHash,
-          bank_name: bankName,
-          status: "RECONCILED",
-          metadata: {
-            ...(stmt.email_metadata || {}),
-            skipped_reason: "PRE_LAUNCH_CUTOFF_2027_01_01",
-          },
-          updated_at: new Date().toISOString(),
+      await upsertStatementAttachmentJob({
+        userId,
+        messageId,
+        attachmentId,
+        filename: fileName,
+        fileHash,
+        bankName,
+        status: "RECONCILED",
+        metadata: {
+          ...(stmt.email_metadata || {}),
+          skipped_reason: "PRE_LAUNCH_CUTOFF_2027_01_01",
         },
-        { onConflict: "user_id,message_id,attachment_id" }
-      );
+      });
+      await settlePriorAttachmentJobs({
+        userId,
+        messageId,
+        filename: fileName,
+        fileHash,
+        status: "RECONCILED",
+      });
       totalDuplicates += allEnrichedTxs.length;
       continue;
     }
@@ -372,21 +347,25 @@ export async function ingestBankStatementsFromGmail(params: {
         const { data: atomicData, error: atomicErr } = rpcRes;
         if (!atomicErr && atomicData) {
           if (atomicData.duplicate) {
-            await supabaseAdmin.from("statement_attachment_jobs").upsert(
-              {
-                user_id: userId,
-                message_id: messageId,
-                attachment_id: attachmentId,
-                filename: fileName,
-                file_hash: fileHash,
-                bank_name: bankName,
-                status: "RECONCILED",
-                statement_id: atomicData.statement_id || null,
-                metadata: stmt.email_metadata || {},
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: "user_id,message_id,attachment_id" }
-            );
+            await upsertStatementAttachmentJob({
+              userId,
+              messageId,
+              attachmentId,
+              filename: fileName,
+              fileHash,
+              bankName,
+              status: "RECONCILED",
+              statementId: atomicData.statement_id || null,
+              metadata: stmt.email_metadata || {},
+            });
+            await settlePriorAttachmentJobs({
+              userId,
+              messageId,
+              filename: fileName,
+              fileHash,
+              statementId: atomicData.statement_id || null,
+              status: "RECONCILED",
+            });
             continue;
           }
           if (atomicData.success === true && !atomicData.blocked) {
@@ -431,28 +410,28 @@ export async function ingestBankStatementsFromGmail(params: {
               });
             }
 
-            const { error: attJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
-              {
-                user_id: userId,
-                message_id: messageId,
-                attachment_id: attachmentId,
-                filename: fileName,
-                file_hash: fileHash,
-                bank_name: bankName,
-                status: atomicData.balance_conflict === true ? "FAILED" : "RECONCILED",
-                error_code: atomicData.balance_conflict === true ? "STATEMENT_BALANCE_CONFLICT" : null,
-                error_message: atomicData.balance_conflict === true ? balanceConflictMessage : null,
-                statement_id: stmtId,
-                metadata: stmt.email_metadata || {},
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: "user_id,message_id,attachment_id" }
-            );
-            if (attJobErr) {
-              logger.error("Failed to update statement attachment job status", "GmailService", attJobErr, {
+            await upsertStatementAttachmentJob({
+              userId,
+              messageId,
+              attachmentId,
+              filename: fileName,
+              fileHash,
+              bankName,
+              status: atomicData.balance_conflict === true ? "FAILED" : "RECONCILED",
+              errorCode: atomicData.balance_conflict === true ? "STATEMENT_BALANCE_CONFLICT" : null,
+              errorMessage: atomicData.balance_conflict === true ? balanceConflictMessage : null,
+              statementId: stmtId,
+              metadata: stmt.email_metadata || {},
+              logContext: "Failed to update statement attachment job status",
+            });
+            if (atomicData.balance_conflict !== true) {
+              await settlePriorAttachmentJobs({
                 userId,
                 messageId,
-                attachmentId,
+                filename: fileName,
+                fileHash,
+                statementId: stmtId || null,
+                status: "RECONCILED",
               });
             }
             continue;
@@ -464,29 +443,19 @@ export async function ingestBankStatementsFromGmail(params: {
               : "Statement was blocked from automatic import by atomic verification.";
           const blockedCode =
             atomicData.balance_conflict === true ? "STATEMENT_BALANCE_CONFLICT" : "STATEMENT_BLOCKED";
-          const { error: blockedJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
-            {
-              user_id: userId,
-              message_id: messageId,
-              attachment_id: attachmentId,
-              filename: fileName,
-              file_hash: fileHash,
-              bank_name: bankName,
-              status: "FAILED",
-              error_code: blockedCode,
-              error_message: blockedError,
-              metadata: stmt.email_metadata || {},
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "user_id,message_id,attachment_id" }
-          );
-          if (blockedJobErr) {
-            logger.error("Failed to record blocked statement attachment job", "GmailService", blockedJobErr, {
-              userId,
-              messageId,
-              attachmentId,
-            });
-          }
+          await upsertStatementAttachmentJob({
+            userId,
+            messageId,
+            attachmentId,
+            filename: fileName,
+            fileHash,
+            bankName,
+            status: "FAILED",
+            errorCode: blockedCode,
+            errorMessage: blockedError,
+            metadata: stmt.email_metadata || {},
+            logContext: "Failed to record blocked statement attachment job",
+          });
           persistenceFailedStatements.push({
             file_name: fileName,
             bank_name: bankName,
@@ -615,28 +584,27 @@ export async function ingestBankStatementsFromGmail(params: {
     }
 
     const stmtId = stmtRecord?.id;
-    const { error: attJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
-      {
-        user_id: userId,
-        message_id: messageId,
-        attachment_id: attachmentId,
-        filename: fileName,
-        file_hash: fileHash,
-        bank_name: bankName,
-        status: validation.is_valid ? "RECONCILED" : "IMPORTED",
-        statement_id: stmtId,
-        metadata: stmt.email_metadata || {},
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,message_id,attachment_id" }
-    );
-    if (attJobErr) {
-      logger.error("Failed to update statement attachment job status", "GmailService", attJobErr, {
-        userId,
-        messageId,
-        attachmentId,
-      });
-    }
+    const jobStatus = validation.is_valid ? "RECONCILED" : "IMPORTED";
+    await upsertStatementAttachmentJob({
+      userId,
+      messageId,
+      attachmentId,
+      filename: fileName,
+      fileHash,
+      bankName,
+      status: jobStatus,
+      statementId: stmtId,
+      metadata: stmt.email_metadata || {},
+      logContext: "Failed to update statement attachment job status",
+    });
+    await settlePriorAttachmentJobs({
+      userId,
+      messageId,
+      filename: fileName,
+      fileHash,
+      statementId: stmtId || null,
+      status: jobStatus,
+    });
 
     const occurrenceCounter = new Map<string, number>();
     const canonicalRows: Array<Record<string, unknown>> = [];
@@ -726,23 +694,19 @@ export async function ingestBankStatementsFromGmail(params: {
 
       if (txErr) {
         logger.error("Failed to upsert canonical transactions", "GmailService", txErr, { userId, statementId: stmtId });
-        await supabaseAdmin.from("statement_attachment_jobs").upsert(
-          {
-            user_id: userId,
-            message_id: messageId,
-            attachment_id: attachmentId,
-            filename: fileName,
-            file_hash: fileHash,
-            bank_name: bankName,
-            status: "FAILED",
-            error_code: "CANONICAL_TX_SAVE_FAILED",
-            error_message: txErr.message || "Failed to persist statement transactions",
-            statement_id: stmtId,
-            metadata: stmt.email_metadata || {},
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "user_id,message_id,attachment_id" }
-        );
+        await upsertStatementAttachmentJob({
+          userId,
+          messageId,
+          attachmentId,
+          filename: fileName,
+          fileHash,
+          bankName,
+          status: "FAILED",
+          errorCode: "CANONICAL_TX_SAVE_FAILED",
+          errorMessage: txErr.message || "Failed to persist statement transactions",
+          statementId: stmtId,
+          metadata: stmt.email_metadata || {},
+        });
         persistenceFailedStatements.push({
           file_name: fileName,
           bank_name: bankName,
@@ -776,23 +740,19 @@ export async function ingestBankStatementsFromGmail(params: {
           errors: syncResult.errors,
         });
         if (insertedCount > 0) {
-          await supabaseAdmin.from("statement_attachment_jobs").upsert(
-            {
-              user_id: userId,
-              message_id: messageId,
-              attachment_id: attachmentId,
-              filename: fileName,
-              file_hash: fileHash,
-              bank_name: bankName,
-              status: "FAILED",
-              error_code: "LEDGER_SYNC_FAILED",
-              error_message: syncResult.errors.join("; "),
-              statement_id: stmtId,
-              metadata: stmt.email_metadata || {},
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "user_id,message_id,attachment_id" }
-          );
+          await upsertStatementAttachmentJob({
+            userId,
+            messageId,
+            attachmentId,
+            filename: fileName,
+            fileHash,
+            bankName,
+            status: "FAILED",
+            errorCode: "LEDGER_SYNC_FAILED",
+            errorMessage: syncResult.errors.join("; "),
+            statementId: stmtId,
+            metadata: stmt.email_metadata || {},
+          });
           persistenceFailedStatements.push({
             file_name: fileName,
             bank_name: bankName,

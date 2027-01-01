@@ -177,8 +177,9 @@ export default function LedgerSection() {
   } | null>(null);
   const [loadingJournals, setLoadingJournals] = useState(false);
   const [journalError, setJournalError] = useState<string | null>(null);
-  const inFlightRef = useRef<boolean>(false);
-  const pendingRefetchRef = useRef<boolean>(false);
+  const ledgerRequestSeqRef = useRef<number>(0);
+  const ledgerAbortRef = useRef<AbortController | null>(null);
+  const loadedQueryKeyRef = useRef<string | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
 
@@ -189,9 +190,11 @@ export default function LedgerSection() {
     };
   }, []);
 
+  const [serverEarliestMonth, setServerEarliestMonth] = useState<string | null>(null);
   const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
   if (trackedUserId !== (user?.id ?? null)) {
     setTrackedUserId(user?.id ?? null);
+    setServerEarliestMonth(null);
     if (!user) {
       setIncomes([]);
       setExpenses([]);
@@ -210,15 +213,16 @@ export default function LedgerSection() {
   const [rawSelectedMonthYear, setSelectedMonthYear] = useState<string>(() => getCurrentMonthYear());
   const [isAllTime, setIsAllTime] = useState<boolean>(false);
 
-  // Compute earliest month that actually has ledger records (including transfers)
+  // Compute earliest month that actually has ledger records (including transfers and DB-wide earliest month)
   const earliestMonthYear = useMemo(() => {
     const dates = [
+      ...(serverEarliestMonth ? [serverEarliestMonth] : []),
       ...incomes.map((i) => i.received_date),
       ...expenses.map((e) => e.expense_date),
       ...transfers.map((t) => t.transfer_date),
     ];
     return getEarliestDataMonth(dates, currentMonthYear);
-  }, [incomes, expenses, transfers, currentMonthYear]);
+  }, [serverEarliestMonth, incomes, expenses, transfers, currentMonthYear]);
 
   const selectedMonthYear =
     rawSelectedMonthYear > currentMonthYear
@@ -230,6 +234,17 @@ export default function LedgerSection() {
   const canGoPrev = selectedMonthYear > earliestMonthYear;
   const canGoNext = selectedMonthYear < currentMonthYear;
   const isCurrentMonth = selectedMonthYear === currentMonthYear;
+
+  const latestQueryRef = useRef({
+    isAllTime,
+    selectedMonthYear,
+  });
+  useEffect(() => {
+    latestQueryRef.current = {
+      isAllTime,
+      selectedMonthYear,
+    };
+  }, [isAllTime, selectedMonthYear]);
 
   const monthDisplayTitle = useMemo(() => {
     return formatMonthDisplay(selectedMonthYear);
@@ -257,6 +272,9 @@ export default function LedgerSection() {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [entryToDelete, setEntryToDelete] = useState<LedgerEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [assigningEntryId, setAssigningEntryId] = useState<string | null>(null);
+  const [bulkAssignAccountId, setBulkAssignAccountId] = useState<string>("");
+  const [bulkAssigning, setBulkAssigning] = useState(false);
 
   // Format currency into Indian Numbering System
 
@@ -278,7 +296,7 @@ export default function LedgerSection() {
   };
 
   // Invalidate Redis caches across all related user-scoped keys
-  const invalidateAllCaches = async (affectedMonth?: string) => {
+  const invalidateAllCaches = useCallback(async (affectedMonth?: string) => {
     if (user?.id) {
       await invalidateAllFinancialCache(user.id, {
         monthPrefixes: affectedMonth ? [affectedMonth] : undefined,
@@ -290,7 +308,7 @@ export default function LedgerSection() {
       redisExpensesKey,
       redisAccountsKey,
     ]);
-  };
+  }, [user, redisLedgerKey, redisIncomeKey, redisExpensesKey, redisAccountsKey]);
 
   const mapRawIncomeRows = useCallback((rows: Record<string, unknown>[]): RawIncomeItem[] => {
     return rows
@@ -350,132 +368,181 @@ export default function LedgerSection() {
   const fetchAllData = useCallback(async (skipCache = false) => {
     if (!user) return;
     const reqUserId = user.id;
-    if (inFlightRef.current) {
-      pendingRefetchRef.current = true;
-      return;
-    }
-    inFlightRef.current = true;
+    const reqId = ++ledgerRequestSeqRef.current;
+    ledgerAbortRef.current?.abort();
+    const controller = new AbortController();
+    ledgerAbortRef.current = controller;
 
-    const isDefaultMonth = !isAllTime && selectedMonthYear === currentMonthYear;
-    let shouldBypassCache = skipCache || !isDefaultMonth;
+    const { isAllTime: queryAllTime, selectedMonthYear: queryMonthYear } = latestQueryRef.current;
+    const queryKey = `${reqUserId}|${queryAllTime ? "all" : queryMonthYear}`;
+    const isQueryTransition = loadedQueryKeyRef.current !== queryKey;
+    const isDefaultMonth = !queryAllTime && queryMonthYear === currentMonthYear;
+    const shouldBypassCache = skipCache || !isDefaultMonth;
+
     try {
       await Promise.resolve();
-      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (
+        controller.signal.aborted ||
+        reqId !== ledgerRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== reqUserId
+      ) {
+        return;
+      }
       setErrorMsg(null);
 
-      let keepFetching = true;
-      while (keepFetching) {
-        keepFetching = false;
-        if (!shouldBypassCache) {
-          const cached = getFromLocalCache<{
-            incomes: RawIncomeItem[];
-            expenses: RawExpenseItem[];
-            transfers?: RawTransferItem[];
-            accounts: AccountItem[];
-          }>(redisLedgerKey);
-          if (cached) {
-            if (Array.isArray(cached.incomes)) setIncomes(cached.incomes);
-            if (Array.isArray(cached.expenses)) setExpenses(cached.expenses);
-            if (Array.isArray(cached.transfers)) setTransfers(cached.transfers);
-            if (Array.isArray(cached.accounts)) setAccounts(cached.accounts);
-            setLoading(false);
-          }
-        }
-
-        const monthParam = isAllTime ? undefined : selectedMonthYear;
-        const [accHttpRes, incRes, expRes, trRes] = await Promise.all([
-          fetchWithNetworkRetry("/api/v1/accounts"),
-          fetchTransactionsPage<Record<string, unknown>>({ type: "income", limit: 100, month: monthParam }),
-          fetchTransactionsPage<Record<string, unknown>>({ type: "expense", limit: 100, month: monthParam }),
-          fetchTransfersPage<Record<string, unknown>>({ limit: 100, month: monthParam }),
-        ]);
-        const accJson = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(accHttpRes);
-
-        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-
-        if (!accHttpRes.ok || !accJson?.success || !Array.isArray(accJson.data) || !incRes.ok || !expRes.ok || !trRes.ok) {
-          setErrorMsg("Unable to synchronize complete ledger. Check network connectivity.");
-        } else {
-          const mappedAccounts: AccountItem[] = accJson.data.map((a) => {
-            const name = String(a.name || "");
-            const type = String(a.type || "Savings Account");
-            const rawClass = a.classification as "asset" | "liability" | undefined;
-            return {
-              id: String(a.id),
-              name,
-              type,
-              balance: Number(a.balance) || 0,
-              classification:
-                rawClass ||
-                (type.toLowerCase().includes("credit") ||
-                name.toLowerCase().includes("credit") ||
-                type.toLowerCase().includes("loan")
-                  ? "liability"
-                  : "asset"),
-              last_four: a.last_four ? String(a.last_four) : undefined,
-              created_at: a.created_at ? String(a.created_at) : undefined,
-            };
-          });
-
-          mappedAccounts.sort((a, b) => {
-            if (a.id === DEFAULT_CASH_ID || a.type === "Liquid Cash") return -1;
-            if (b.id === DEFAULT_CASH_ID || b.type === "Liquid Cash") return 1;
-            return a.name.localeCompare(b.name);
-          });
-
-          const mappedIncome = mapRawIncomeRows(incRes.data);
-          const mappedExpenses = mapRawExpenseRows(expRes.data);
-          const mappedTransfers = mapRawTransferRows(trRes.data);
-
-          setAccounts(mappedAccounts);
-          setIncomes(mappedIncome);
-          setExpenses(mappedExpenses);
-          setTransfers(mappedTransfers);
-          setNextCursors({
-            income: incRes.nextCursor,
-            expense: expRes.nextCursor,
-            transfer: trRes.nextCursor,
-          });
-
-          if (isDefaultMonth) {
-            saveToCache(
-              redisLedgerKey,
-              {
-                incomes: mappedIncome,
-                expenses: mappedExpenses,
-                transfers: mappedTransfers,
-                accounts: mappedAccounts,
-              },
-              3600
-            );
-          }
-        }
-
-        if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === reqUserId) {
-          pendingRefetchRef.current = false;
-          shouldBypassCache = true;
-          keepFetching = true;
+      let servedFromCache = false;
+      if (!shouldBypassCache) {
+        const cached = getFromLocalCache<{
+          incomes: RawIncomeItem[];
+          expenses: RawExpenseItem[];
+          transfers?: RawTransferItem[];
+          accounts: AccountItem[];
+        }>(redisLedgerKey);
+        if (cached) {
+          if (Array.isArray(cached.incomes)) setIncomes(cached.incomes);
+          if (Array.isArray(cached.expenses)) setExpenses(cached.expenses);
+          if (Array.isArray(cached.transfers)) setTransfers(cached.transfers);
+          if (Array.isArray(cached.accounts)) setAccounts(cached.accounts);
+          setLoading(false);
+          servedFromCache = true;
         }
       }
-    } catch {
+      if (isQueryTransition && !servedFromCache) {
+        setLoading(true);
+        setNextCursors({ income: null, expense: null, transfer: null });
+      }
+
+      const monthParam = queryAllTime ? undefined : queryMonthYear;
+      const [accHttpRes, incRes, expRes, trRes] = await Promise.all([
+        fetchWithNetworkRetry("/api/v1/accounts", { signal: controller.signal }),
+        fetchTransactionsPage<Record<string, unknown>>({
+          type: "income",
+          limit: 100,
+          month: monthParam,
+          signal: controller.signal,
+        }),
+        fetchTransactionsPage<Record<string, unknown>>({
+          type: "expense",
+          limit: 100,
+          month: monthParam,
+          signal: controller.signal,
+        }),
+        fetchTransfersPage<Record<string, unknown>>({
+          limit: 100,
+          month: monthParam,
+          signal: controller.signal,
+        }),
+      ]);
+      const accJson = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(accHttpRes);
+
+      if (
+        controller.signal.aborted ||
+        reqId !== ledgerRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== reqUserId
+      ) {
+        return;
+      }
+
+      if (!accHttpRes.ok || !accJson?.success || !Array.isArray(accJson.data) || !incRes.ok || !expRes.ok || !trRes.ok) {
+        setErrorMsg("Unable to synchronize complete ledger. Check network connectivity.");
+      } else {
+        const mappedAccounts: AccountItem[] = accJson.data.map((a) => {
+          const name = String(a.name || "");
+          const type = String(a.type || "Savings Account");
+          const rawClass = a.classification as "asset" | "liability" | undefined;
+          return {
+            id: String(a.id),
+            name,
+            type,
+            balance: Number(a.balance) || 0,
+            classification:
+              rawClass ||
+              (type.toLowerCase().includes("credit") ||
+              name.toLowerCase().includes("credit") ||
+              type.toLowerCase().includes("loan")
+                ? "liability"
+                : "asset"),
+            last_four: a.last_four ? String(a.last_four) : undefined,
+            created_at: a.created_at ? String(a.created_at) : undefined,
+          };
+        });
+
+        mappedAccounts.sort((a, b) => {
+          if (a.id === DEFAULT_CASH_ID || a.type === "Liquid Cash") return -1;
+          if (b.id === DEFAULT_CASH_ID || b.type === "Liquid Cash") return 1;
+          return a.name.localeCompare(b.name);
+        });
+
+        const mappedIncome = mapRawIncomeRows(incRes.data);
+        const mappedExpenses = mapRawExpenseRows(expRes.data);
+        const mappedTransfers = mapRawTransferRows(trRes.data);
+
+        loadedQueryKeyRef.current = queryKey;
+        setAccounts(mappedAccounts);
+        setIncomes(mappedIncome);
+        setExpenses(mappedExpenses);
+        setTransfers(mappedTransfers);
+        const earliestCandidates = [
+          incRes.earliestMonth,
+          expRes.earliestMonth,
+          trRes.earliestMonth,
+        ].filter((m): m is string => Boolean(m && /^\d{4}-\d{2}$/.test(m)));
+        earliestCandidates.sort();
+        setServerEarliestMonth(earliestCandidates[0] ?? null);
+        setNextCursors({
+          income: incRes.nextCursor,
+          expense: expRes.nextCursor,
+          transfer: trRes.nextCursor,
+        });
+
+        if (isDefaultMonth) {
+          saveToCache(
+            redisLedgerKey,
+            {
+              incomes: mappedIncome,
+              expenses: mappedExpenses,
+              transfers: mappedTransfers,
+              accounts: mappedAccounts,
+            },
+            3600
+          );
+        }
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        reqId !== ledgerRequestSeqRef.current
+      ) {
+        return;
+      }
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setErrorMsg("Unable to load ledger entries. Please try again.");
       }
     } finally {
-      inFlightRef.current = false;
-      pendingRefetchRef.current = false;
-      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+      if (ledgerAbortRef.current === controller) {
+        ledgerAbortRef.current = null;
+      }
+      if (
+        reqId === ledgerRequestSeqRef.current &&
+        isMountedRef.current &&
+        activeUserIdRef.current === reqUserId
+      ) {
         setLoading(false);
       }
     }
-  }, [user, redisLedgerKey, isAllTime, selectedMonthYear, currentMonthYear, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
+  }, [user, redisLedgerKey, currentMonthYear, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
 
   const loadMoreLedgerEntries = useCallback(async () => {
     if (!user || loadingMore) return;
     if (!nextCursors.income && !nextCursors.expense && !nextCursors.transfer) return;
+    const seqAtStart = ledgerRequestSeqRef.current;
+    const { isAllTime: queryAllTime, selectedMonthYear: queryMonthYear } = latestQueryRef.current;
     setLoadingMore(true);
     try {
-      const monthParam = isAllTime ? undefined : selectedMonthYear;
+      const monthParam = queryAllTime ? undefined : queryMonthYear;
       const [incRes, expRes, trRes] = await Promise.all([
         nextCursors.income
           ? fetchTransactionsPage<Record<string, unknown>>({
@@ -502,7 +569,13 @@ export default function LedgerSection() {
           : Promise.resolve(null),
       ]);
 
-      if (!isMountedRef.current || activeUserIdRef.current !== user.id) return;
+      if (
+        seqAtStart !== ledgerRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== user.id
+      ) {
+        return;
+      }
 
       if (incRes && incRes.ok) {
         const rows = mapRawIncomeRows(incRes.data);
@@ -531,7 +604,7 @@ export default function LedgerSection() {
     } finally {
       if (isMountedRef.current) setLoadingMore(false);
     }
-  }, [user, loadingMore, nextCursors, isAllTime, selectedMonthYear, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
+  }, [user, loadingMore, nextCursors, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
 
   const loadLedgerJournals = useCallback(async () => {
     if (!user) return;
@@ -566,6 +639,13 @@ export default function LedgerSection() {
     const initTimer = setTimeout(() => {
       void fetchAllData();
     }, 0);
+    return () => {
+      clearTimeout(initTimer);
+    };
+  }, [user, isAllTime, selectedMonthYear, fetchAllData]);
+
+  useEffect(() => {
+    if (!user) return;
 
     let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleLedgerRefresh = () => {
@@ -586,8 +666,8 @@ export default function LedgerSection() {
       .subscribe();
 
     return () => {
-      clearTimeout(initTimer);
       if (realtimeTimer) clearTimeout(realtimeTimer);
+      ledgerAbortRef.current?.abort();
       supabase.removeChannel(channel);
     };
   }, [user, fetchAllData]);
@@ -732,6 +812,128 @@ export default function LedgerSection() {
   const handleSelectVoucher = useCallback((entry: LedgerEntry) => {
     setSelectedVoucher(entry);
   }, []);
+
+  const unallocatedEntries = useMemo(
+    () => ledgerEntries.filter((e) => e.sourceType !== "transfer" && !e.account),
+    [ledgerEntries]
+  );
+
+  const patchTransactionAccount = useCallback(
+    async (entry: LedgerEntry, accountId: string) => {
+      const res = await fetch("/api/v1/transactions", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: entry.id,
+          type: entry.sourceType,
+          title: entry.title,
+          amount: entry.amount,
+          category: entry.category,
+          account_id: accountId,
+          date: entry.date,
+          frequency: entry.frequency || "Monthly",
+          notes: entry.notes || null,
+          tags: entry.tags || [],
+        }),
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not assign account."));
+      }
+    },
+    []
+  );
+
+  const handleAssignAccount = useCallback(
+    async (entry: LedgerEntry, accountId: string) => {
+      if (!user || !accountId || entry.sourceType === "transfer" || assigningEntryId) return;
+      setAssigningEntryId(entry.id);
+      try {
+        await patchTransactionAccount(entry, accountId);
+        const targetAcc = accountsMap.get(accountId) || null;
+        if (selectedVoucher?.id === entry.id) {
+          setSelectedVoucher((prev) => (prev ? { ...prev, account_id: accountId, account: targetAcc } : prev));
+        }
+        await invalidateAllCaches(entry.date?.slice(0, 7));
+        await fetchAllData(true);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+        }
+        showToast(
+          "Account Assigned",
+          `Linked "${entry.title}" to ${targetAcc?.name || "selected account"}.`,
+          "success"
+        );
+      } catch (err) {
+        showToast(
+          "Assignment Failed",
+          err instanceof Error ? err.message : "Could not assign account.",
+          "error"
+        );
+      } finally {
+        if (isMountedRef.current) setAssigningEntryId(null);
+      }
+    },
+    [
+      user,
+      assigningEntryId,
+      patchTransactionAccount,
+      accountsMap,
+      selectedVoucher,
+      invalidateAllCaches,
+      fetchAllData,
+      showToast,
+    ]
+  );
+
+  const handleBulkAssignUnallocated = useCallback(async () => {
+    if (!user || !bulkAssignAccountId || unallocatedEntries.length === 0 || bulkAssigning) return;
+    setBulkAssigning(true);
+    let updatedCount = 0;
+    const months = new Set<string>();
+    try {
+      for (const entry of unallocatedEntries) {
+        await patchTransactionAccount(entry, bulkAssignAccountId);
+        updatedCount += 1;
+        if (entry.date) months.add(entry.date.slice(0, 7));
+      }
+      const targetAcc = accountsMap.get(bulkAssignAccountId) || null;
+      for (const m of months) {
+        await invalidateAllCaches(m);
+      }
+      await fetchAllData(true);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+      }
+      setBulkAssignAccountId("");
+      showToast(
+        "Accounts Linked",
+        `Assigned ${updatedCount} unallocated transaction(s) to ${targetAcc?.name || "selected account"}.`,
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Bulk Assignment Incomplete",
+        err instanceof Error ? err.message : "Failed assigning all entries.",
+        "error"
+      );
+      if (updatedCount > 0) {
+        await fetchAllData(true);
+      }
+    } finally {
+      if (isMountedRef.current) setBulkAssigning(false);
+    }
+  }, [
+    user,
+    bulkAssignAccountId,
+    unallocatedEntries,
+    bulkAssigning,
+    patchTransactionAccount,
+    accountsMap,
+    invalidateAllCaches,
+    fetchAllData,
+    showToast,
+  ]);
 
   const hasMoreLedger = Boolean(nextCursors.income || nextCursors.expense || nextCursors.transfer);
 
@@ -1157,6 +1359,45 @@ export default function LedgerSection() {
       ) : (
         /* RESPONSIVE MOBILE CARDS + DESKTOP JOURNAL TABLE */
         <>
+          {unallocatedEntries.length > 0 && accounts.length > 0 && (
+            <div className="mb-3 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 text-amber-200">
+                <Wallet size={14} className="text-amber-400 shrink-0" />
+                <span>
+                  <strong>{unallocatedEntries.length}</strong> unallocated{" "}
+                  {unallocatedEntries.length === 1 ? "entry has" : "entries have"} no bank/card account linked yet.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  aria-label="Select account for all unallocated entries"
+                  value={bulkAssignAccountId}
+                  onChange={(e) => setBulkAssignAccountId(e.target.value)}
+                  disabled={bulkAssigning}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                >
+                  <option value="">Select account...</option>
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name}
+                      {acc.last_four && /^\d+$/.test(acc.last_four.trim()) ? ` (••${acc.last_four.slice(-4)})` : ""}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="primary"
+                  loading={bulkAssigning}
+                  disabled={!bulkAssignAccountId || bulkAssigning}
+                  onClick={() => void handleBulkAssignUnallocated()}
+                >
+                  Assign All
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="xl:hidden space-y-2.5">
             {ledgerEntries.map((entry) => (
               <LedgerMobileRow
@@ -1196,6 +1437,9 @@ export default function LedgerSection() {
                     key={entry.id}
                     entry={entry}
                     relTag={getRelativeDateTag(entry.date)}
+                    accounts={accounts}
+                    assigningEntryId={assigningEntryId}
+                    onAssignAccount={handleAssignAccount}
                     onSelect={handleSelectVoucher}
                     onDelete={promptDeleteEntry}
                     formatDate={formatDateDisplay}
@@ -1323,6 +1567,27 @@ export default function LedgerSection() {
                       </>
                     )}
                   </div>
+                ) : accounts.length > 0 && selectedVoucher.sourceType !== "transfer" ? (
+                  <select
+                    aria-label={`Assign account for ${selectedVoucher.title}`}
+                    value=""
+                    disabled={assigningEntryId === selectedVoucher.id}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val) void handleAssignAccount(selectedVoucher, val);
+                    }}
+                    className="text-[11px] px-2 py-1 rounded-md border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="">
+                      {assigningEntryId === selectedVoucher.id ? "Assigning..." : "Unallocated · Assign account..."}
+                    </option>
+                    {accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                        {acc.last_four && /^\d+$/.test(acc.last_four.trim()) ? ` (••${acc.last_four.slice(-4)})` : ""}
+                      </option>
+                    ))}
+                  </select>
                 ) : (
                   <span className="opacity-50 italic text-[11px]">None / Unallocated</span>
                 )}
@@ -1550,12 +1815,18 @@ const LedgerMobileRow = memo(function LedgerMobileRow({
 const LedgerDesktopRow = memo(function LedgerDesktopRow({
   entry,
   relTag,
+  accounts,
+  assigningEntryId,
+  onAssignAccount,
   onSelect,
   onDelete,
   formatDate,
 }: {
   entry: LedgerEntry;
   relTag: string | null;
+  accounts: AccountItem[];
+  assigningEntryId: string | null;
+  onAssignAccount: (entry: LedgerEntry, accountId: string) => void;
   onSelect: (entry: LedgerEntry) => void;
   onDelete: (entry: LedgerEntry, e?: React.MouseEvent) => void;
   formatDate: (d: string) => string;
@@ -1684,6 +1955,29 @@ const LedgerDesktopRow = memo(function LedgerDesktopRow({
                 </span>
               )}
           </div>
+        ) : accounts.length > 0 && !isTransfer ? (
+          <select
+            aria-label={`Assign account for ${entry.title}`}
+            value=""
+            disabled={assigningEntryId === entry.id}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val) void onAssignAccount(entry, val);
+            }}
+            className="w-full max-w-[155px] text-[11px] px-2 py-1 rounded-md border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:border-[var(--app-border)] focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+          >
+            <option value="">
+              {assigningEntryId === entry.id ? "Assigning..." : "Unallocated ▾"}
+            </option>
+            {accounts.map((acc) => (
+              <option key={acc.id} value={acc.id}>
+                {acc.name}
+                {acc.last_four && /^\d+$/.test(acc.last_four.trim()) ? ` (••${acc.last_four.slice(-4)})` : ""}
+              </option>
+            ))}
+          </select>
         ) : (
           <span className="text-xs opacity-50 italic">Unallocated</span>
         )}

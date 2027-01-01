@@ -246,4 +246,73 @@ describe("Frontend Phase 2: Pagination, Memoization, Empty/Skeleton & Chart A11y
     expect(forex).toContain("StatCardSkeleton");
     expect(forex).toContain("CardSkeleton");
   });
+
+  it("propagates meta.earliestMonth through paginated clients and month steppers", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: [],
+            meta: { nextCursor: null, total: 0, earliestMonth: "2026-10" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { transfers: [] },
+            meta: { nextCursor: null, earliestMonth: null },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const txRes = await fetchTransactionsPage({ type: "expense", month: "2027-01" });
+    expect(txRes).toEqual({
+      ok: true,
+      data: [],
+      nextCursor: null,
+      total: 0,
+      earliestMonth: "2026-10",
+    });
+
+    const trRes = await fetchTransfersPage({ month: "2027-01" });
+    expect(trRes).toEqual({
+      ok: true,
+      data: [],
+      nextCursor: null,
+      earliestMonth: null,
+    });
+
+    for (const file of [
+      "src/components/ExpensesSection.tsx",
+      "src/components/IncomeSection.tsx",
+      "src/components/LedgerSection.tsx",
+    ]) {
+      const content = readRepoFile(file);
+      expect(content).toContain("serverEarliestMonth");
+      expect(content).toContain("earliestMonth");
+      expect(content).toContain("latestQueryRef");
+      expect(content).toContain("AbortController");
+    }
+  });
+
+  it("aborts superseded paginated transaction fetches without retrying", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const mockFetch = vi.fn().mockRejectedValue(new DOMException("Aborted", "AbortError"));
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    await expect(
+      fetchTransactionsPage({ type: "income", month: "2026-09", signal: controller.signal })
+    ).rejects.toThrow();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(init.signal).toBe(controller.signal);
+  });
 });

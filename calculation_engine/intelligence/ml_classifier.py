@@ -35,7 +35,13 @@ _BOILERPLATE_TOKENS = frozenset({
     "axl", "ptybl", "paytm", "icici", "hdfc", "hdfcbank", "axis", "axisbank", "sbi",
     "kotak", "indus", "yesbank", "federal", "apl", "rapl", "barodampay", "paytmqr",
     "bharatpe", "phonepe", "gpay", "misc", "other", "remarks", "na",
+    "debit", "credit", "withdrawal", "deposit", "unknown", "merchant",
 })
+
+_GENERIC_PLACEHOLDER_RE = re.compile(
+    r"^(?:bank\s+(?:debit|credit)|unknown(?:\s+merchant)?|other\s+(?:expense|inflow|income)|card\s+purchase|upi\s+payment|cash\s+withdrawal|atm\s+withdrawal)$",
+    re.IGNORECASE,
+)
 
 _IFSC_RE = re.compile(r"\b[a-z]{4}0[a-z0-9]{6}\b")
 _VPA_SUFFIX_RE = re.compile(r"@([a-z0-9.-]{2,32})\b")
@@ -334,6 +340,8 @@ class TransactionMLClassifier:
         Predict category for an unseen transaction narration.
         Returns None when evidence is too weak or ambiguous (abstains safely).
         """
+        if not narration or _GENERIC_PLACEHOLDER_RE.match(" ".join(str(narration).split())):
+            return None
         feats = extract_ml_features(narration, amount=amount, tx_date=tx_date)
         text_feats = [f for f in feats if not f.startswith(("amt:", "cal:", "ch:"))]
         if len(text_feats) < 2:

@@ -302,7 +302,15 @@ export function formatTransactionDisplay(params: {
       (direction === "CREDIT" ? `${category} Credit` : `${category} Expense`);
   }
 
-  let displaySubtitle = rawNotes || `${category} ${direction === "CREDIT" ? "Inflow" : "Outflow"}`;
+  const fallbackCategoryLabel =
+    direction === "CREDIT"
+      ? /inflow$/i.test(category)
+        ? category
+        : `${category} Inflow`
+      : /outflow$/i.test(category)
+      ? category
+      : `${category} Outflow`;
+  let displaySubtitle = rawNotes || fallbackCategoryLabel;
   if (isStatementImport) {
     const parts: string[] = [];
     if (parsed.channel) parts.push(parsed.channel);
@@ -317,7 +325,7 @@ export function formatTransactionDisplay(params: {
     } else if (strippedNarration && strippedNarration.toLowerCase() !== displayTitle.toLowerCase()) {
       displaySubtitle = stripTrailingDrCr(strippedNarration);
     } else {
-      displaySubtitle = `${category} ${direction === "CREDIT" ? "Inflow" : "Outflow"}`;
+      displaySubtitle = fallbackCategoryLabel;
     }
   }
 

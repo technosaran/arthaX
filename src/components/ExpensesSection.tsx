@@ -137,8 +137,11 @@ export default function ExpensesSection() {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState<number | null>(null);
-  const inFlightRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
-  const pendingRefetchRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
+  const inFlightRef = useRef<{ accounts: boolean }>({ accounts: false });
+  const pendingRefetchRef = useRef<{ accounts: boolean }>({ accounts: false });
+  const expensesRequestSeqRef = useRef<number>(0);
+  const expensesAbortRef = useRef<AbortController | null>(null);
+  const loadedQueryKeyRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -150,6 +153,21 @@ export default function ExpensesSection() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [reviewOnly, setReviewOnly] = useState(false);
+
+  const latestQueryRef = useRef({
+    isAllTime,
+    selectedMonthYear,
+    categoryFilter,
+    debouncedSearch,
+  });
+  useEffect(() => {
+    latestQueryRef.current = {
+      isAllTime,
+      selectedMonthYear,
+      categoryFilter,
+      debouncedSearch,
+    };
+  }, [isAllTime, selectedMonthYear, categoryFilter, debouncedSearch]);
 
   const { data: analyticsData } = useAnalyticsQuery(currentMonthYear);
 
@@ -226,9 +244,11 @@ export default function ExpensesSection() {
     };
   }, []);
 
+  const [serverEarliestMonth, setServerEarliestMonth] = useState<string | null>(null);
   const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
   if (trackedUserId !== (user?.id ?? null)) {
     setTrackedUserId(user?.id ?? null);
+    setServerEarliestMonth(null);
     if (!user) {
       setExpenses([]);
       setAccounts([]);
@@ -241,11 +261,14 @@ export default function ExpensesSection() {
     activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
-  // Earliest data month
+  // Earliest data month (includes DB-wide earliest month so paginated month views can step back when older data exists)
   const earliestMonthYear = useMemo(() => {
-    const dates = expenses.map((e) => e.expense_date).filter(Boolean);
-    return getEarliestDataMonth(dates);
-  }, [expenses]);
+    const dates = [
+      ...(serverEarliestMonth ? [serverEarliestMonth] : []),
+      ...expenses.map((e) => e.expense_date),
+    ].filter(Boolean);
+    return getEarliestDataMonth(dates, currentMonthYear);
+  }, [serverEarliestMonth, expenses, currentMonthYear]);
 
   const canGoPrev = useMemo(() => {
     if (isAllTime) return false;
@@ -422,85 +445,134 @@ export default function ExpensesSection() {
   const fetchExpenses = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
     const reqUserId = user.id;
-    if (inFlightRef.current.expenses) {
-      pendingRefetchRef.current.expenses = true;
-      return;
-    }
-    inFlightRef.current.expenses = true;
+    const reqId = ++expensesRequestSeqRef.current;
+    expensesAbortRef.current?.abort();
+    const controller = new AbortController();
+    expensesAbortRef.current = controller;
 
+    const {
+      isAllTime: queryAllTime,
+      selectedMonthYear: queryMonthYear,
+      categoryFilter: queryCategory,
+      debouncedSearch: querySearch,
+    } = latestQueryRef.current;
+    const queryKey = `${reqUserId}|${queryAllTime ? "all" : queryMonthYear}|${queryCategory}|${querySearch}`;
+    const isQueryTransition = loadedQueryKeyRef.current !== queryKey;
     const isDefaultQuery =
-      !isAllTime && selectedMonthYear === currentMonthYear && categoryFilter === "all" && !debouncedSearch;
-    let shouldBypassCache = skipCache || !isDefaultQuery;
+      !queryAllTime && queryMonthYear === currentMonthYear && queryCategory === "all" && !querySearch;
+    const shouldBypassCache = skipCache || !isDefaultQuery;
+
     try {
       await Promise.resolve();
-      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (
+        controller.signal.aborted ||
+        reqId !== expensesRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== reqUserId
+      ) {
+        return;
+      }
       setErrorMsg(null);
 
-      let keepFetching = true;
-      while (keepFetching) {
-        keepFetching = false;
-        if (!shouldBypassCache) {
-          const cached = getFromLocalCache<ExpenseItem[]>(redisExpensesKey);
-          if (cached && Array.isArray(cached) && cached.length > 0) {
-            setExpenses(cached);
-            setLoading(false);
-          }
-        }
-
-        const expRes = await fetchTransactionsPage<Record<string, unknown>>({
-          type: "expense",
-          limit: 100,
-          month: isAllTime ? undefined : selectedMonthYear,
-          category: categoryFilter !== "all" ? categoryFilter : undefined,
-          search: debouncedSearch || undefined,
-        });
-
-        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-
-        if (!expRes.ok) {
-          setErrorMsg("Unable to retrieve expense records. Please try again.");
-        } else {
-          const mapped = mapRawExpenses(expRes.data);
-          setExpenses(mapped);
-          setNextCursor(expRes.nextCursor);
-          setTotalCount(typeof expRes.total === "number" ? expRes.total : null);
-          if (isDefaultQuery) {
-            saveToCache(redisExpensesKey, mapped, 3600);
-          }
-        }
-
-        if (pendingRefetchRef.current.expenses && isMountedRef.current && activeUserIdRef.current === reqUserId) {
-          pendingRefetchRef.current.expenses = false;
-          shouldBypassCache = true;
-          keepFetching = true;
+      let servedFromCache = false;
+      if (!shouldBypassCache) {
+        const cached = getFromLocalCache<ExpenseItem[]>(redisExpensesKey);
+        if (cached && Array.isArray(cached) && cached.length > 0) {
+          setExpenses(cached);
+          setLoading(false);
+          servedFromCache = true;
         }
       }
-    } catch {
+      if (isQueryTransition && !servedFromCache) {
+        setLoading(true);
+        setNextCursor(null);
+        setTotalCount(null);
+      }
+
+      const expRes = await fetchTransactionsPage<Record<string, unknown>>({
+        type: "expense",
+        limit: 100,
+        month: queryAllTime ? undefined : queryMonthYear,
+        category: queryCategory !== "all" ? queryCategory : undefined,
+        search: querySearch || undefined,
+        signal: controller.signal,
+      });
+
+      if (
+        controller.signal.aborted ||
+        reqId !== expensesRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== reqUserId
+      ) {
+        return;
+      }
+
+      if (!expRes.ok) {
+        setErrorMsg("Unable to retrieve expense records. Please try again.");
+      } else {
+        const mapped = mapRawExpenses(expRes.data);
+        loadedQueryKeyRef.current = queryKey;
+        setExpenses(mapped);
+        setNextCursor(expRes.nextCursor);
+        setTotalCount(typeof expRes.total === "number" ? expRes.total : null);
+        if ("earliestMonth" in expRes) {
+          setServerEarliestMonth(expRes.earliestMonth ?? null);
+        }
+        if (isDefaultQuery) {
+          saveToCache(redisExpensesKey, mapped, 3600);
+        }
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        reqId !== expensesRequestSeqRef.current
+      ) {
+        return;
+      }
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setErrorMsg("Unable to load expenses.");
       }
     } finally {
-      inFlightRef.current.expenses = false;
-      pendingRefetchRef.current.expenses = false;
-      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+      if (expensesAbortRef.current === controller) {
+        expensesAbortRef.current = null;
+      }
+      if (
+        reqId === expensesRequestSeqRef.current &&
+        isMountedRef.current &&
+        activeUserIdRef.current === reqUserId
+      ) {
         setLoading(false);
       }
     }
-  }, [user, redisExpensesKey, isAllTime, selectedMonthYear, currentMonthYear, categoryFilter, debouncedSearch, mapRawExpenses]);
+  }, [user, redisExpensesKey, currentMonthYear, mapRawExpenses]);
 
   const loadMoreExpenses = useCallback(async () => {
     if (!user || !nextCursor || loadingMore) return;
+    const seqAtStart = expensesRequestSeqRef.current;
+    const {
+      isAllTime: queryAllTime,
+      selectedMonthYear: queryMonthYear,
+      categoryFilter: queryCategory,
+      debouncedSearch: querySearch,
+    } = latestQueryRef.current;
     setLoadingMore(true);
     try {
       const res = await fetchTransactionsPage<Record<string, unknown>>({
         type: "expense",
         limit: 100,
         cursor: nextCursor,
-        month: isAllTime ? undefined : selectedMonthYear,
-        category: categoryFilter !== "all" ? categoryFilter : undefined,
-        search: debouncedSearch || undefined,
+        month: queryAllTime ? undefined : queryMonthYear,
+        category: queryCategory !== "all" ? queryCategory : undefined,
+        search: querySearch || undefined,
       });
-      if (!isMountedRef.current || activeUserIdRef.current !== user.id) return;
+      if (
+        seqAtStart !== expensesRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== user.id
+      ) {
+        return;
+      }
       if (!res.ok) {
         showToast("Load More Failed", res.error, "error");
         return;
@@ -521,12 +593,21 @@ export default function ExpensesSection() {
     } finally {
       if (isMountedRef.current) setLoadingMore(false);
     }
-  }, [user, nextCursor, loadingMore, isAllTime, selectedMonthYear, categoryFilter, debouncedSearch, mapRawExpenses, showToast]);
+  }, [user, nextCursor, loadingMore, mapRawExpenses, showToast]);
 
   useEffect(() => {
     if (!user) return;
     const initTimer = setTimeout(() => {
       void fetchExpenses();
+    }, 0);
+    return () => {
+      clearTimeout(initTimer);
+    };
+  }, [user, isAllTime, selectedMonthYear, categoryFilter, debouncedSearch, fetchExpenses]);
+
+  useEffect(() => {
+    if (!user) return;
+    const initTimer = setTimeout(() => {
       void fetchAccounts();
     }, 0);
 
@@ -576,6 +657,7 @@ export default function ExpensesSection() {
       clearTimeout(initTimer);
       if (expTimer) clearTimeout(expTimer);
       if (accTimer) clearTimeout(accTimer);
+      expensesAbortRef.current?.abort();
       supabase.removeChannel(channel);
     };
   }, [user, fetchExpenses, fetchAccounts]);
@@ -1280,6 +1362,12 @@ export default function ExpensesSection() {
             formatter={formatINR}
             type="expense"
             emptyMessage="No expense records found in the last 6 months."
+            selectedKey={isAllTime ? null : selectedMonthYear}
+            onPointSelect={(point) => {
+              if (!point.key) return;
+              setIsAllTime(false);
+              setSelectedMonthYear(point.key);
+            }}
           />
         </div>
 
@@ -2188,7 +2276,13 @@ const ExpenseRowItem = memo(function ExpenseRowItem({
                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase"
                   >
                     <AlertTriangle size={9} />
-                    {anomalyInfo.type === "duplicate_charge" ? "Duplicate" : "Spike"}
+                    {anomalyInfo.type === "duplicate_charge"
+                      ? "Duplicate"
+                      : anomalyInfo.type === "velocity_burst"
+                        ? "Burst"
+                        : anomalyInfo.type === "price_creep"
+                          ? "Price Jump"
+                          : "Spike"}
                   </span>
                 )}
                 {display.visibleTags.slice(0, 3).map((t) => (

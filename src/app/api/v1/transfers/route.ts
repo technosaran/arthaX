@@ -70,9 +70,22 @@ export const GET = createApiRoute({
       q = q.or(`from_account_id.eq.${accountId},to_account_id.eq.${accountId}`);
     }
 
-    const [transfersRes, accountsRes] = await Promise.all([
+    let earliestTrQ = supabaseAdmin
+      .from("transfers")
+      .select("transfer_date")
+      .eq("user_id", userId!)
+      .order("transfer_date", { ascending: true })
+      .limit(1);
+    if (accountId) {
+      earliestTrQ = earliestTrQ.or(`from_account_id.eq.${accountId},to_account_id.eq.${accountId}`);
+    }
+
+    const [transfersRes, accountsRes, earliestTrRes] = await Promise.all([
       q,
       supabaseAdmin.from("accounts").select("id, name, type, last_four, classification").eq("user_id", userId!),
+      cursorDate
+        ? Promise.resolve({ data: null, error: null })
+        : earliestTrQ.maybeSingle(),
     ]);
 
     if (transfersRes.error) {
@@ -89,6 +102,12 @@ export const GET = createApiRoute({
         ? `${String(lastTr.transfer_date).slice(0, 10)}|${String(lastTr.id)}`
         : null;
 
+    const rawEarliestTransfer = (earliestTrRes as { data?: { transfer_date?: string } | null })?.data?.transfer_date;
+    const earliestMonth =
+      rawEarliestTransfer && /^\d{4}-\d{2}/.test(String(rawEarliestTransfer))
+        ? String(rawEarliestTransfer).slice(0, 7)
+        : null;
+
     const accountMap = new Map((accountsRes.data || []).map((a) => [a.id, a]));
     const transfers = pagedTransfers.map((tr) => ({
       ...tr,
@@ -96,9 +115,17 @@ export const GET = createApiRoute({
       to_account: accountMap.get(tr.to_account_id) || null,
     }));
 
+    const meta =
+      nextCursor || !cursorDate
+        ? {
+            ...(nextCursor ? { nextCursor } : {}),
+            ...(!cursorDate ? { earliestMonth } : {}),
+          }
+        : undefined;
+
     return apiSuccess(
       { transfers, count: transfers.length, ...(reconciliation ? { reconciliation } : {}) },
-      nextCursor ? { nextCursor } : undefined,
+      meta,
       200,
       req
     );

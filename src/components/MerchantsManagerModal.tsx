@@ -6,12 +6,25 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Badge } from "@/components/ui/Badge";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import EntityLogo from "@/components/EntityLogo";
 import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, readJsonSafe } from "@/utils/apiClient";
 import { MASTER_EXPENSE_CATEGORIES } from "@/utils/categoryTaxonomy";
+import { needsMerchantCleanup } from "@/utils/merchantCleanup";
 import { formatINRFlex as formatINR } from "@/utils/money";
-import { CheckSquare, GitMerge, Loader2, Store, Square, RefreshCw } from "lucide-react";
+import {
+  CheckCircle2,
+  CheckSquare,
+  GitMerge,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Square,
+  Store,
+  X,
+} from "lucide-react";
 
 interface MerchantSummary {
   key: string;
@@ -39,7 +52,9 @@ export default function MerchantsManagerModal({
   const [merchants, setMerchants] = useState<MerchantSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [merging, setMerging] = useState(false);
-  const [searchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"cleanup" | "all">("cleanup");
+  const hasAutoSelectedTabRef = React.useRef(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   // Merge form
@@ -56,7 +71,13 @@ export default function MerchantsManagerModal({
       const res = await fetch("/api/v1/merchants");
       const json = (await readJsonSafe(res)) as { success?: boolean; data?: { merchants?: MerchantSummary[] } } | null;
       if (res.ok && json?.success && Array.isArray(json.data?.merchants)) {
-        setMerchants(json.data.merchants);
+        const loaded = json.data.merchants;
+        setMerchants(loaded);
+        if (!hasAutoSelectedTabRef.current) {
+          hasAutoSelectedTabRef.current = true;
+          const hasCleanupItems = loaded.some((m) => needsMerchantCleanup(m));
+          setViewMode(hasCleanupItems ? "cleanup" : "all");
+        }
       } else {
         showToast("Load Failed", extractApiErrorMessage(json, "Could not load merchant directory."), "error");
       }
@@ -68,23 +89,38 @@ export default function MerchantsManagerModal({
   }, [showToast]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      hasAutoSelectedTabRef.current = false;
+      return;
+    }
     const t = setTimeout(() => {
+      setSearchQuery("");
       void loadMerchants();
     }, 0);
     return () => clearTimeout(t);
   }, [isOpen, loadMerchants]);
 
+  const cleanupMerchants = useMemo(
+    () => merchants.filter((m) => needsMerchantCleanup(m)),
+    [merchants]
+  );
+
+  const cleanupKeySet = useMemo(
+    () => new Set(cleanupMerchants.map((m) => m.key)),
+    [cleanupMerchants]
+  );
+
   const filteredMerchants = useMemo(() => {
+    const base = viewMode === "cleanup" ? cleanupMerchants : merchants;
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return merchants;
-    return merchants.filter(
+    if (!q) return base;
+    return base.filter(
       (m) =>
         m.displayName.toLowerCase().includes(q) ||
         m.topCategory.toLowerCase().includes(q) ||
         m.rawTitles.some((r) => r.toLowerCase().includes(q))
     );
-  }, [merchants, searchQuery]);
+  }, [merchants, cleanupMerchants, viewMode, searchQuery]);
 
   const selectedMerchants = useMemo(
     () => merchants.filter((m) => selectedKeys.has(m.key)),
@@ -187,6 +223,58 @@ export default function MerchantsManagerModal({
           </Button>
         </div>
 
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <SegmentedControl
+            size="sm"
+            ariaLabel="Merchant directory filter"
+            value={viewMode}
+            onChange={(nextMode) => {
+              setViewMode(nextMode);
+              setSelectedKeys(new Set());
+              setTargetName("");
+            }}
+            options={[
+              {
+                value: "cleanup",
+                label: `Needs Cleanup (${cleanupMerchants.length})`,
+                icon: <Sparkles size={12} />,
+              },
+              {
+                value: "all",
+                label: `All Payees (${merchants.length})`,
+                icon: <Store size={12} />,
+              },
+            ]}
+          />
+
+          <div className="w-full sm:w-56">
+            <Input
+              placeholder="Search payee or category..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              leftIcon={<Search size={13} />}
+              rightIcon={
+                searchQuery ? (
+                  <button
+                    type="button"
+                    aria-label="Clear merchant search"
+                    onClick={() => setSearchQuery("")}
+                    className="p-1.5 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+                  >
+                    <X size={12} />
+                  </button>
+                ) : undefined
+              }
+            />
+          </div>
+        </div>
+
+        <p className="text-[11px] text-[var(--app-muted)]">
+          {viewMode === "cleanup"
+            ? "Showing payees with noisy bank/UPI strings or multiple raw variants. Merged payees move to All Payees."
+            : "Showing every tracked payee across your expenses, including already unified merchants."}
+        </p>
+
 
         {selectedMerchants.length > 0 && (
           <form
@@ -272,13 +360,34 @@ export default function MerchantsManagerModal({
               <span>Aggregating merchant spend...</span>
             </div>
           ) : filteredMerchants.length === 0 ? (
-            <div className="py-10 px-4 text-center text-xs text-[var(--app-muted)]">
-              <Store size={20} className="mx-auto mb-2 opacity-60" />
-              No merchants match your filter.
+            <div className="py-10 px-4 text-center text-xs text-[var(--app-muted)] space-y-2">
+              {viewMode === "cleanup" && !searchQuery.trim() ? (
+                <>
+                  <CheckCircle2 size={22} className="mx-auto text-emerald-400 opacity-90" />
+                  <p className="font-semibold text-[var(--app-fg)]">All payees are cleaned up</p>
+                  <p>No unmerged or noisy merchant names remain.</p>
+                  {merchants.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setViewMode("all")}
+                    >
+                      View All {merchants.length} Payees
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Store size={20} className="mx-auto mb-2 opacity-60" />
+                  <p>No merchants match your filter.</p>
+                </>
+              )}
             </div>
           ) : (
             filteredMerchants.map((merchant) => {
               const isSelected = selectedKeys.has(merchant.key);
+              const isNeedsCleanup = cleanupKeySet.has(merchant.key);
               return (
                 <div
                   key={merchant.key}
@@ -319,6 +428,11 @@ export default function MerchantsManagerModal({
                         <Badge variant="neutral" size="xs">
                           {merchant.count} txns
                         </Badge>
+                        {viewMode === "all" && isNeedsCleanup && (
+                          <Badge variant="amber" size="xs">
+                            Cleanup
+                          </Badge>
+                        )}
                         <span className="text-[10px] text-[var(--app-muted)] truncate">
                           {merchant.topCategory}
                         </span>

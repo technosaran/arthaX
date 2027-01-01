@@ -7,7 +7,6 @@ import {
   Bitcoin,
   RefreshCw,
   ShieldCheck,
-  CheckCircle2,
   AlertCircle,
   Key,
   Wallet,
@@ -19,8 +18,6 @@ import {
   ArrowRightLeft,
   History,
   DollarSign,
-  Zap,
-  Flame,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -32,8 +29,6 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { formatUSD as formatUsdShared, formatINRWhole as formatInrWholeShared } from "@/utils/money";
 import { formatDisplayDate } from "@/utils/monthUtils";
-import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import CryptoLogo from "@/components/CryptoLogo";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -42,8 +37,6 @@ import {
   CryptoTradeStats,
   ExitedCryptoAsset,
 } from "@/utils/binance";
-
-const DONUT_COLORS = DISTINCT_CHART_PALETTE;
 
 interface CryptoSectionProps {
   onNavigate?: (tab: string) => void;
@@ -67,7 +60,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   // Search & live FX reference rate state
   const [searchQuery] = useState("");
   const [usdInrRate, setUsdInrRate] = useState<number | null>(null);
-  const [marketPulseTab, setMarketPulseTab] = useState<"gainers" | "losers" | "volume">("volume");
 
   // Portfolio state
   const [portfolio, setPortfolio] = useState<{
@@ -100,29 +92,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     canTrade: false,
     canWithdraw: false,
     canDeposit: false,
-  });
-
-  // Market data
-  interface CryptoMarketTicker {
-    symbol: string;
-    baseAsset?: string;
-    name?: string;
-    lastPrice: number;
-    change24h: number;
-    quoteVolumeUsd?: number;
-  }
-
-  const [marketData, setMarketData] = useState<{
-    marketSummary: {
-      totalListedPairs: number;
-      activeQuoteAsset: string;
-      topGainers: CryptoMarketTicker[];
-      topLosers: CryptoMarketTicker[];
-      highVolume: CryptoMarketTicker[];
-      allTickers: CryptoMarketTicker[];
-    } | null;
-  }>({
-    marketSummary: null,
   });
 
   // Trades state
@@ -230,21 +199,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     }
   }, [showToast]);
 
-  // Fetch Market data
-  const fetchMarket = useCallback(async () => {
-    try {
-      const url = "/api/v1/crypto/market";
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Market HTTP error ${res.status}`);
-      const json = await readJsonSafe<{ success?: boolean; data?: typeof marketData }>(res);
-      if (isMountedRef.current && json?.success && json.data) {
-        setMarketData(json.data);
-      }
-    } catch (err) {
-      console.warn("Failed to fetch market data:", err);
-    }
-  }, []);
-
   // Fetch Trades data
   const fetchTrades = useCallback(async (notifyOnError = false) => {
     const reqUserId = activeUserIdRef.current;
@@ -294,12 +248,11 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     if (!user) return;
     const initTimer = setTimeout(() => {
       void fetchHoldings(true);
-      void fetchMarket();
       void fetchTrades();
       void fetchLiveFxRate();
     }, 0);
     return () => clearTimeout(initTimer);
-  }, [user, fetchHoldings, fetchMarket, fetchTrades, fetchLiveFxRate]);
+  }, [user, fetchHoldings, fetchTrades, fetchLiveFxRate]);
 
   useEffect(() => {
     if (!user) return;
@@ -381,36 +334,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       (a) => a.asset.toLowerCase().includes(q) || a.name.toLowerCase().includes(q)
     );
   }, [portfolio.assets, searchQuery]);
-
-  // Donut chart segments
-  const chartSegments: DonutSegment[] = useMemo(() => {
-    if (!portfolio.assets || portfolio.assets.length === 0) return [];
-
-    const top5 = portfolio.assets.slice(0, 5);
-    const others = portfolio.assets.slice(5);
-
-    const segments: DonutSegment[] = top5.map((item, idx) => ({
-      label: item.asset,
-      value: item.totalValueUsd,
-      color: DONUT_COLORS[idx % DONUT_COLORS.length],
-      percentage: item.allocationPercent,
-      subtitle: formatUSD(item.totalValueUsd),
-    }));
-
-    if (others.length > 0) {
-      const othersTotal = others.reduce((acc, curr) => acc + curr.totalValueUsd, 0);
-      const othersPct = others.reduce((acc, curr) => acc + curr.allocationPercent, 0);
-      segments.push({
-        label: "Others",
-        value: othersTotal,
-        color: "#94A3B8",
-        percentage: othersPct,
-        subtitle: formatUSD(othersTotal),
-      });
-    }
-
-    return ensureDistinctSegmentColors(segments);
-  }, [portfolio.assets, formatUSD]);
 
   return (
     <div
@@ -615,9 +538,9 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       {activeView === "holdings" && (
         <div className="space-y-6 sm:space-y-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
-            {/* Left Column: Holdings Table (7 cols) */}
+            {/* Holdings Table */}
             <div
-              className="lg:col-span-7 rounded-2xl border p-5 sm:p-6 space-y-4"
+              className="lg:col-span-12 rounded-2xl border p-5 sm:p-6 space-y-4"
               style={{
                 backgroundColor: "var(--app-card)",
                 borderColor: "var(--app-border)",
@@ -771,224 +694,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                 </div>
               )}
             </div>
-
-            {/* Right Column: Donut & Account Permissions (5 cols) */}
-            <div className="lg:col-span-5 space-y-6">
-              {/* Donut Chart Card */}
-              <div
-                className="rounded-2xl border p-5 sm:p-6"
-                style={{
-                  backgroundColor: "var(--app-card)",
-                  borderColor: "var(--app-border)",
-                }}
-              >
-                <h2 className="text-base sm:text-lg font-bold text-[var(--app-fg)] mb-2">
-                  Portfolio Allocation
-                </h2>
-                <p className="text-xs text-[var(--app-muted)] mb-5">
-                  Weight distribution of cryptocurrency holdings
-                </p>
-
-                <InteractiveDonutChart
-                  title=""
-                  totalLabel="Crypto Value (USD)"
-                  totalValue={portfolio.totalPortfolioUsd}
-                  segments={chartSegments}
-                  formatter={formatUSD}
-                  emptyMessage="No cryptocurrency holdings"
-                  emptySubMessage="Connect Binance to view your visual coin distribution."
-                />
-              </div>
-
-              {/* Binance Account Metadata & Permissions */}
-              <div
-                className="rounded-2xl border p-5 sm:p-6 space-y-4"
-                style={{
-                  backgroundColor: "var(--app-card)",
-                  borderColor: "var(--app-border)",
-                }}
-              >
-                <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border)]">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck size={18} className="text-sky-400" />
-                    <h3 className="text-sm font-bold text-[var(--app-fg)]">
-                      Binance Account Details
-                    </h3>
-                  </div>
-                  <Badge variant="outline" className="text-[10px] font-mono">
-                    API v3 Account
-                  </Badge>
-                </div>
-
-                {portfolio.isBinanceConnected ? (
-                  <>
-                    <div className="grid grid-cols-2 gap-3 text-xs">
-                      <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] space-y-1">
-                        <div className="text-[10px] uppercase font-mono text-[var(--app-muted)]">
-                          Account Type
-                        </div>
-                        <div className="font-bold text-[var(--app-fg)]">
-                          {portfolio.accountType || "SPOT"}
-                        </div>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] space-y-1">
-                        <div className="text-[10px] uppercase font-mono text-[var(--app-muted)]">
-                          Trading Status
-                        </div>
-                        <div className={`flex items-center gap-1.5 font-bold ${portfolio.canTrade ? "text-emerald-400" : "text-amber-400"}`}>
-                          <CheckCircle2 size={13} />
-                          <span>{portfolio.canTrade ? "Active" : "Read-Only"}</span>
-                        </div>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] space-y-1">
-                        <div className="text-[10px] uppercase font-mono text-[var(--app-muted)]">
-                          Maker / Taker Fee
-                        </div>
-                        <div className="font-mono font-bold text-[var(--app-fg)]">
-                          {((portfolio.commissions?.maker ?? 0.1)).toFixed(4)}% / {((portfolio.commissions?.taker ?? 0.1)).toFixed(4)}%
-                        </div>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] space-y-1">
-                        <div className="text-[10px] uppercase font-mono text-[var(--app-muted)]">
-                          Deposits / Withdrawals
-                        </div>
-                        <div className="font-bold text-[var(--app-fg)] flex items-center gap-1">
-                          <Zap size={12} className="text-amber-400" />
-                          <span>
-                            {portfolio.canDeposit ? "Deposit On" : "Deposit Off"} · {portfolio.canWithdraw ? "Withdraw On" : "Withdraw Off"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-2">
-                      <div className="text-[10px] uppercase font-mono text-[var(--app-muted)] mb-2">
-                        Enabled Permissions
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(portfolio.permissions && portfolio.permissions.length > 0 ? portfolio.permissions : ["SPOT"]).map((perm) => (
-                          <span
-                            key={perm}
-                            className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-sky-500/10 text-sky-400 border border-sky-500/20"
-                          >
-                            {perm}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="p-4 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] text-center space-y-2.5">
-                    <p className="text-xs text-[var(--app-muted)]">
-                      Connect your Binance read-only API credentials in Settings to view live account permissions and fee tiers.
-                    </p>
-                    <Button variant="secondary" size="xs" onClick={navigateToBinanceSettings} className="gap-1.5">
-                      <Key size={12} />
-                      <span>Configure Binance API</span>
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
           </div>
-
-          {/* Live Binance Market Pulse from /api/v1/crypto/market */}
-          {marketData.marketSummary && (
-            <div
-              className="rounded-2xl border p-5 sm:p-6 space-y-4"
-              style={{
-                backgroundColor: "var(--app-card)",
-                borderColor: "var(--app-border)",
-              }}
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--app-border)]">
-                <div>
-                  <h3 className="text-base font-bold text-[var(--app-fg)] flex items-center gap-2">
-                    <Flame size={16} className="text-amber-400" />
-                    <span>Live Binance Market Pulse</span>
-                  </h3>
-                  <p className="text-xs text-[var(--app-muted)]">
-                    Tracking {marketData.marketSummary.totalListedPairs || 0} USDT pairs (real-time 24hr tickers)
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-xs">
-                  {(
-                    [
-                      { key: "volume", label: "High Volume" },
-                      { key: "gainers", label: "Top Gainers" },
-                      { key: "losers", label: "Top Losers" },
-                    ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.key}
-                      type="button"
-                      onClick={() => setMarketPulseTab(t.key)}
-                      className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
-                        marketPulseTab === t.key
-                          ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
-                          : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {(marketPulseTab === "gainers"
-                  ? marketData.marketSummary.topGainers
-                  : marketPulseTab === "losers"
-                  ? marketData.marketSummary.topLosers
-                  : marketData.marketSummary.highVolume
-                )
-                  .slice(0, 5)
-                  .map((ticker: {
-                    symbol: string;
-                    baseAsset?: string;
-                    name?: string;
-                    lastPrice: number;
-                    change24h: number;
-                    quoteVolumeUsd?: number;
-                  }) => {
-                    const base = ticker.baseAsset || String(ticker.symbol || "").replace(/USDT$/, "");
-                    const up = Number(ticker.change24h) >= 0;
-                    return (
-                      <div
-                        key={ticker.symbol}
-                        className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <CryptoLogo symbol={base} size={22} className="rounded-lg" />
-                            <span className="font-bold text-xs text-[var(--app-fg)] truncate">{base}</span>
-                          </div>
-                          <span
-                            className={`text-[11px] font-mono font-bold ${
-                              up ? "text-emerald-400" : "text-rose-400"
-                            }`}
-                          >
-                            {up ? "+" : ""}
-                            {Number(ticker.change24h || 0).toFixed(2)}%
-                          </span>
-                        </div>
-                        <div className="text-sm font-mono font-bold text-[var(--app-fg)]">
-                          {formatUSD(Number(ticker.lastPrice || 0))}
-                        </div>
-                        {ticker.quoteVolumeUsd ? (
-                          <div className="text-[10px] text-[var(--app-muted)] font-mono">
-                            24h Vol: ${Math.round(Number(ticker.quoteVolumeUsd) / 1_000_000).toLocaleString("en-US")}M
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

@@ -166,3 +166,23 @@ def test_ml_classifier_normalization_subwords_margin_and_entropy():
     assert isinstance(pred.needs_user_confirmation, bool)
 
     assert ml_classifier.predict("XYZ9182 QWER9912 ABCD1234", amount=500.0) is None
+    assert ml_classifier.predict("Bank Debit", amount=35.0) is None
+    assert ml_classifier.predict("Bank Credit", amount=110.0) is None
+
+
+def test_detect_advanced_anomalies_ignores_generic_placeholders_and_micro_bursts():
+    txs = [
+        {"id": "b1", "title": "Bank Debit", "category": "Other Expense", "amount": 1.0, "date": "2026-11-02"},
+        {"id": "b2", "title": "Bank Debit", "category": "Other Expense", "amount": 20.0, "date": "2026-11-02"},
+        {"id": "b3", "title": "Bank Debit", "category": "Other Expense", "amount": 24.0, "date": "2026-11-02"},
+        {"id": "b4", "title": "Bank Debit", "category": "Other Expense", "amount": 35.0, "date": "2026-11-02"},
+        {"id": "b5", "title": "Bank Debit", "category": "Other Expense", "amount": 60.0, "date": "2026-11-02"},
+        {"id": "b6", "title": "Bank Debit", "category": "Other Expense", "amount": 130.0, "date": "2026-11-02"},
+    ]
+    res = detect_advanced_anomalies(txs)
+    flagged = {item["id"]: item for item in res["items"]}
+    assert "b1" not in flagged
+    assert "b2" not in flagged
+    assert "b3" not in flagged
+    assert "b4" not in flagged
+    assert "b5" not in flagged

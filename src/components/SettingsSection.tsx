@@ -865,10 +865,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
     }
   }, [userId, getSettingsAuthHeaders]);
 
-  const fetchAutomationStatus = useCallback(async (notify = false) => {
+  const fetchAutomationStatus = useCallback(async (notify = false, forceRefresh = false) => {
     try {
       const headers = await getSettingsAuthHeaders();
-      const res = await fetch("/api/v1/automation/status", { headers });
+      const url = notify || forceRefresh ? "/api/v1/automation/status?refresh=true" : "/api/v1/automation/status";
+      const res = await fetch(url, { headers, cache: "no-store" });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -1355,18 +1356,30 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
   const handleSyncGmail = async (overrideOptions?: {
     bankPasswords?: Record<string, string>;
     storePasswords?: boolean;
+    retrySavedPasswords?: boolean;
+    lookbackDays?: number;
   }) => {
     setSyncingGmail(true);
     setLastSyncResult(null);
     try {
       const headers = await getSettingsAuthHeaders(true);
 
-      const bodyPayload: Record<string, unknown> = { lookbackDays: gmailLookbackDays };
+      const shouldRetrySaved = Boolean(
+        overrideOptions?.retrySavedPasswords ||
+          (automationStatus?.pendingAttachments?.passwordRequiredCount ?? 0) > 0
+      );
+      const bodyPayload: Record<string, unknown> = {
+        lookbackDays: overrideOptions?.lookbackDays ?? gmailLookbackDays,
+      };
       if (overrideOptions?.bankPasswords) {
         bodyPayload.bankPasswords = overrideOptions.bankPasswords;
       }
       if (overrideOptions?.storePasswords !== undefined) {
         bodyPayload.storePasswords = overrideOptions.storePasswords;
+      }
+      if (shouldRetrySaved) {
+        bodyPayload.retrySavedPasswords = true;
+        bodyPayload.maxMessages = 50;
       }
 
       const res = await fetch("/api/v1/integrations/gmail/sync", {
@@ -1433,7 +1446,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
           detectedFiles: detectedFilesMap,
           noticeMessage: rawErrMsg || undefined,
         });
-        await fetchAutomationStatus();
+        await fetchAutomationStatus(false, true);
         return;
       }
 
@@ -1550,7 +1563,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       refreshCounts();
       await fetchGmailStatus(false);
       await fetchStoredBankPasswords();
-      await fetchAutomationStatus();
+      await fetchAutomationStatus(false, true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : null;
       showToast("Sync Error", msg || "Error syncing Gmail statements", "error");
@@ -1667,6 +1680,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       setAccountNumberInput("");
       await fetchGmailStatus(true);
       await fetchStoredBankPasswords();
+      await fetchAutomationStatus(false, true);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+      }
+      if (gmailStatus.connected && (automationStatus?.pendingAttachments?.passwordRequiredCount ?? 0) > 0) {
+        void handleSyncGmail({
+          retrySavedPasswords: true,
+          lookbackDays: gmailLookbackDays === 0 ? 0 : Math.max(gmailLookbackDays || 0, 365),
+        });
+      }
     } catch (err: unknown) {
       showToast("Error", err instanceof Error ? err.message : "Failed to save identity.", "error");
     } finally {
@@ -1701,6 +1724,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       setNewBankPassword("");
       await fetchStoredBankPasswords();
       await fetchGmailStatus(false);
+      await fetchAutomationStatus(false, true);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+      }
+      if (gmailStatus.connected && (automationStatus?.pendingAttachments?.passwordRequiredCount ?? 0) > 0) {
+        void handleSyncGmail({
+          retrySavedPasswords: true,
+          lookbackDays: gmailLookbackDays === 0 ? 0 : Math.max(gmailLookbackDays || 0, 365),
+        });
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : null;
       showToast("Error", msg || "Failed to save bank password.", "error");

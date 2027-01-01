@@ -130,8 +130,11 @@ export const GET = createApiRoute({
     const offset = cursorDate ? 0 : (page - 1) * limit;
 
     type SupabaseListResult = { data: Record<string, unknown>[] | null; count: number | null; error: { message: string } | null };
+    type EarliestDateResult = { data: Record<string, unknown> | null; error: { message: string } | null };
     let expensesPromise: Promise<SupabaseListResult> = Promise.resolve({ data: [], count: 0, error: null });
     let incomePromise: Promise<SupabaseListResult> = Promise.resolve({ data: [], count: 0, error: null });
+    let earliestExpensePromise: Promise<EarliestDateResult> = Promise.resolve({ data: null, error: null });
+    let earliestIncomePromise: Promise<EarliestDateResult> = Promise.resolve({ data: null, error: null });
 
     if (type === "all" || type === "expense") {
       let expQuery = supabaseAdmin
@@ -157,6 +160,17 @@ export const GET = createApiRoute({
       const queryStart = cursorDate || type === "all" ? 0 : offset;
       const queryEnd = cursorDate ? limit : offset + limit - 1;
       expensesPromise = expQuery.range(queryStart, queryEnd) as unknown as Promise<SupabaseListResult>;
+
+      if (!cursorDate) {
+        let earliestExpQ = supabaseAdmin
+          .from("expenses")
+          .select("expense_date")
+          .eq("user_id", userId!)
+          .order("expense_date", { ascending: true })
+          .limit(1);
+        if (accountId) earliestExpQ = earliestExpQ.eq("account_id", accountId);
+        earliestExpensePromise = earliestExpQ.maybeSingle() as unknown as Promise<EarliestDateResult>;
+      }
     }
 
     if (type === "all" || type === "income") {
@@ -183,9 +197,25 @@ export const GET = createApiRoute({
       const queryStart = cursorDate || type === "all" ? 0 : offset;
       const queryEnd = cursorDate ? limit : offset + limit - 1;
       incomePromise = incQuery.range(queryStart, queryEnd) as unknown as Promise<SupabaseListResult>;
+
+      if (!cursorDate) {
+        let earliestIncQ = supabaseAdmin
+          .from("income")
+          .select("received_date")
+          .eq("user_id", userId!)
+          .order("received_date", { ascending: true })
+          .limit(1);
+        if (accountId) earliestIncQ = earliestIncQ.eq("account_id", accountId);
+        earliestIncomePromise = earliestIncQ.maybeSingle() as unknown as Promise<EarliestDateResult>;
+      }
     }
 
-    const [expRes, incRes] = await Promise.all([expensesPromise, incomePromise]);
+    const [expRes, incRes, earliestExpRes, earliestIncRes] = await Promise.all([
+      expensesPromise,
+      incomePromise,
+      earliestExpensePromise,
+      earliestIncomePromise,
+    ]);
 
     if (expRes.error) {
       logger.error("Failed to fetch expenses", "TransactionsAPI", { error: expRes.error.message });
@@ -228,12 +258,19 @@ export const GET = createApiRoute({
     const nextCursor =
       hasMore && lastItem?.date && lastItem?.id ? `${String(lastItem.date).slice(0, 10)}|${String(lastItem.id)}` : null;
 
+    const earliestMonths = [
+      earliestExpRes.data?.expense_date ? String(earliestExpRes.data.expense_date).slice(0, 7) : null,
+      earliestIncRes.data?.received_date ? String(earliestIncRes.data.received_date).slice(0, 7) : null,
+    ].filter((m): m is string => Boolean(m && /^\d{4}-\d{2}$/.test(m)));
+    earliestMonths.sort();
+    const earliestMonth = earliestMonths[0] ?? null;
+
     return apiSuccess(
       paginatedItems,
       {
         page,
         limit,
-        ...(cursorDate ? {} : { total: (expRes.count || 0) + (incRes.count || 0) }),
+        ...(cursorDate ? {} : { total: (expRes.count || 0) + (incRes.count || 0), earliestMonth }),
         ...(nextCursor ? { nextCursor } : {}),
       },
       200,

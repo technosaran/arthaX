@@ -6,6 +6,8 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 import { logger } from "@/utils/logger";
+import { backfillUnallocatedGmailAlerts } from "@/utils/gmail/unallocatedBackfill";
+import type { CachedGmailAccount } from "@/utils/gmail/types";
 import {
   getUserAccountCreditMetaMap,
   isMissingColumnError,
@@ -171,12 +173,30 @@ export const POST = createApiRoute({
 
     const merged = mergeAccountRowWithCreditMeta(inserted, hasCcPatch ? ccPatch : undefined);
 
+    let backfilledCount = 0;
+    try {
+      const { data: userAccounts } = await supabaseAdmin
+        .from("accounts")
+        .select("id, name, type, last_four, classification")
+        .eq("user_id", userId!);
+      if (Array.isArray(userAccounts) && userAccounts.length > 0) {
+        const bf = await backfillUnallocatedGmailAlerts({
+          userId: userId!,
+          accounts: userAccounts as CachedGmailAccount[],
+        });
+        backfilledCount = bf.linkedExpenses + bf.linkedIncome;
+      }
+    } catch {
+      // Non-fatal alert backfill
+    }
+
     await invalidateUserCaches(userId, [
       "ACCOUNTS",
       "TRANSFERS",
       "PORTFOLIO",
       "LEDGER",
       "ANALYTICS",
+      ...(backfilledCount > 0 ? (["EXPENSES", "INCOME"] as const) : []),
     ]);
 
     return apiSuccess({ account: merged }, undefined, 201, req);

@@ -3,21 +3,26 @@ import { logger } from "@/utils/logger";
 import { hasConflictingMerchantSignals } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
-import { normalizeBankName } from "@/utils/gmailHelpers";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
+import {
+  resolveAlertAccountMatch,
+  buildAccountSpecForAlert,
+  backfillUnallocatedGmailAlerts,
+} from "@/utils/gmail/unallocatedBackfill";
 import type { CachedGmailAccount, GmailTransactionPayload } from "@/utils/gmail/types";
 
 export async function ingestBankAlertTransactionsFromGmail(params: {
   userId: string;
   pyAlertTransactions: GmailTransactionPayload[];
   getOrLoadUserAccounts: () => Promise<CachedGmailAccount[]>;
+  appendCachedAccount?: (acc: CachedGmailAccount) => void;
 }): Promise<{
   alertTransactionsImported: number;
   importedCount: number;
   duplicatesSkipped: number;
 }> {
-  const { userId, pyAlertTransactions, getOrLoadUserAccounts } = params;
+  const { userId, pyAlertTransactions, getOrLoadUserAccounts, appendCachedAccount } = params;
   let alertTransactionsImported = 0;
   let importedCount = 0;
   let duplicatesSkipped = 0;
@@ -33,54 +38,53 @@ export async function ingestBankAlertTransactionsFromGmail(params: {
     logger.warn("Alert enrichment fallback triggered", "GmailService", { error: String(enrichAlertErr) });
   }
 
-  const userAccounts = await getOrLoadUserAccounts();
-  const resolveAlertAccountId = (alertTx: GmailTransactionPayload): string | null => {
-    const isCard = Boolean(alertTx.is_card);
-    const cardType = String(alertTx.card_type || alertTx.channel || "").toUpperCase();
-    const acctLast4 = isCard ? "" : String(alertTx.account_last_four || alertTx.account_last4 || "").trim();
-    const cardLast4 = String(
-      alertTx.card_last_four || alertTx.card_last4 || (isCard ? alertTx.account_last_four || "" : "")
-    ).trim();
-    const bankNorm = normalizeBankName(String(alertTx.bank_name || "BANK")).key.toLowerCase();
-    const bankToken = bankNorm.includes("state_bank") || bankNorm === "sbi" ? "sbi" : bankNorm.split(/[_\s]+/)[0];
+  const userAccounts = [...(await getOrLoadUserAccounts())];
 
-    if (cardType === "CREDIT_CARD" && cardLast4) {
-      const cardMatch =
-        userAccounts.find(
-          (a) =>
-            a.last_four === cardLast4 &&
-            (String(a.type || "").toUpperCase() === "CREDIT_CARD" ||
-              String(a.classification || "").toUpperCase() === "LIABILITY")
-        ) || userAccounts.find((a) => a.last_four === cardLast4);
-      if (cardMatch) return cardMatch.id;
-    }
+  const resolveOrCreateAlertAccountId = async (alertTx: GmailTransactionPayload): Promise<string | null> => {
+    const hints = {
+      bankName: alertTx.bank_name,
+      isCard: Boolean(alertTx.is_card),
+      cardType: alertTx.card_type,
+      channel: alertTx.channel,
+      accountLastFour: alertTx.account_last_four || alertTx.account_last4,
+      cardLastFour: alertTx.card_last_four || alertTx.card_last4,
+    };
+    const matched = resolveAlertAccountMatch(userAccounts, hints);
+    if (matched) return matched;
 
-    if (acctLast4) {
-      const acctMatch =
-        userAccounts.find(
-          (a) => a.last_four === acctLast4 && bankToken && a.name.toLowerCase().includes(bankToken)
-        ) || userAccounts.find((a) => a.last_four === acctLast4);
-      if (acctMatch) return acctMatch.id;
-    }
+    const spec = buildAccountSpecForAlert(hints);
+    if (!spec) return null;
 
-    if (cardLast4) {
-      const exactCardAcc = userAccounts.find((a) => a.last_four === cardLast4);
-      if (exactCardAcc) return exactCardAcc.id;
-    }
+    try {
+      const accTable = supabaseAdmin.from("accounts");
+      if (!accTable || typeof accTable.insert !== "function") return null;
+      const insertAttempt = accTable.insert({
+        user_id: userId,
+        name: spec.name,
+        type: spec.type,
+        classification: spec.classification,
+        balance: 0,
+        last_four: spec.last_four,
+      });
+      if (!insertAttempt || typeof insertAttempt.select !== "function") return null;
+      const { data: createdAcc, error: createErr } = await insertAttempt
+        .select("id, name, type, last_four, classification")
+        .single();
+      if (createErr || !createdAcc?.id) return null;
 
-    const nonLiabilityAccounts = userAccounts.filter(
-      (a) =>
-        String(a.type || "").toUpperCase() !== "CREDIT_CARD" &&
-        String(a.classification || "").toUpperCase() !== "LIABILITY"
-    );
-    if (bankToken) {
-      const bankMatches = nonLiabilityAccounts.filter((a) => a.name.toLowerCase().includes(bankToken));
-      if (bankMatches.length === 1) return bankMatches[0].id;
+      const cachedAcc: CachedGmailAccount = {
+        id: String(createdAcc.id),
+        name: String(createdAcc.name || spec.name),
+        type: String(createdAcc.type || spec.type),
+        last_four: (createdAcc.last_four as string | null | undefined) ?? spec.last_four,
+        classification: (createdAcc.classification as string | null | undefined) ?? spec.classification,
+      };
+      userAccounts.push(cachedAcc);
+      appendCachedAccount?.(cachedAcc);
+      return cachedAcc.id;
+    } catch {
+      return null;
     }
-    if (nonLiabilityAccounts.length === 1) {
-      return nonLiabilityAccounts[0].id;
-    }
-    return null;
   };
 
   const validAlertDates = enrichedAlerts
@@ -163,7 +167,7 @@ export async function ingestBankAlertTransactionsFromGmail(params: {
       });
       if (parsedAmount <= 0) continue;
 
-      const targetAccountId = resolveAlertAccountId(tx);
+      const targetAccountId = await resolveOrCreateAlertAccountId(tx);
       const dir = String(tx.direction || "DEBIT").toUpperCase() === "CREDIT" ? "CREDIT" : "DEBIT";
       const ref = String(tx.transaction_reference || "").trim().toLowerCase();
       const txPaise = Math.round(parsedAmount * 100);
@@ -189,9 +193,9 @@ export async function ingestBankAlertTransactionsFromGmail(params: {
         .filter((v) => typeof v === "string" && v.trim())
         .join(" ");
       const txDateMs = Date.parse(`${txDate}T00:00:00Z`);
-      const isDup =
+      const matchingDupExpense =
         dir === "DEBIT"
-          ? existingExpensesWindow.some((row) => {
+          ? existingExpensesWindow.find((row) => {
               const rowPaise = Math.round((Number(row.amount) || 0) * 100);
               if (rowPaise <= 0 || rowPaise !== txPaise) return false;
               const rowNotes = String(row.notes || "").toLowerCase();
@@ -211,7 +215,10 @@ export async function ingestBankAlertTransactionsFromGmail(params: {
               }
               return false;
             })
-          : existingIncomeWindow.some((row) => {
+          : undefined;
+      const matchingDupIncome =
+        dir === "CREDIT"
+          ? existingIncomeWindow.find((row) => {
               const rowPaise = Math.round((Number(row.amount) || 0) * 100);
               if (rowPaise <= 0 || rowPaise !== txPaise) return false;
               const rowNotes = String(row.notes || "").toLowerCase();
@@ -230,9 +237,20 @@ export async function ingestBankAlertTransactionsFromGmail(params: {
                 }
               }
               return false;
-            });
+            })
+          : undefined;
+      const isDup = Boolean(matchingDupExpense || matchingDupIncome);
 
       if (isDup) {
+        const dupRow = matchingDupExpense || matchingDupIncome;
+        if (dupRow?.id && !dupRow.account_id && targetAccountId) {
+          const tblName = dir === "DEBIT" ? "expenses" : "income";
+          const tbl = supabaseAdmin.from(tblName);
+          if (tbl && typeof tbl.update === "function") {
+            await tbl.update({ account_id: targetAccountId }).eq("id", dupRow.id).eq("user_id", userId);
+            dupRow.account_id = targetAccountId;
+          }
+        }
         duplicatesSkipped += 1;
         if (msgId) {
           processedAlertMessages.set(msgId, { bankName, subject: alertSubject, emailMeta: alertMeta });
@@ -380,6 +398,8 @@ export async function ingestBankAlertTransactionsFromGmail(params: {
       { onConflict: "user_id,message_id,attachment_id" }
     );
   }
+
+  await backfillUnallocatedGmailAlerts({ userId, accounts: userAccounts });
 
   return { alertTransactionsImported, importedCount, duplicatesSkipped };
 }

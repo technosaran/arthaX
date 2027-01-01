@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { bumpUserCacheVersion } from "@/utils/coalesce";
 import { syncUserGmailStatements } from "@/utils/gmail";
 import { clampDateStringToLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
@@ -84,6 +85,7 @@ const GmailSyncRequestSchema = z
       .refine((obj) => Object.keys(obj).length <= 25, "At most 25 bank password entries allowed")
       .optional(),
     storePasswords: z.boolean().optional(),
+    retrySavedPasswords: z.boolean().optional(),
   })
   .strict();
 
@@ -142,6 +144,7 @@ export const POST = createApiRoute({
       ...(passwords !== undefined ? { passwords } : {}),
       ...(bankPasswords !== undefined ? { bankPasswords } : {}),
       ...(passwords !== undefined || bankPasswords !== undefined ? { storePasswords } : {}),
+      ...(requestBody.retrySavedPasswords ? { retrySavedPasswords: true } : {}),
     };
 
     const syncResult = await syncUserGmailStatements(userId!, syncOptions);
@@ -166,6 +169,9 @@ export const POST = createApiRoute({
         "TRANSFERS",
         "ANALYTICS",
       ]);
+    } else {
+      // Attachment job states (e.g. settled/duplicate/updated retry status) can change even without new ledger rows.
+      await bumpUserCacheVersion(userId!, "automation").catch(() => {});
     }
 
     if (!syncResult.success && syncResult.status === "FAILED") {

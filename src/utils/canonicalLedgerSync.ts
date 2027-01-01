@@ -340,7 +340,7 @@ async function deduplicateUnlinkedDirectionAlerts(params: {
     return 0;
   }
 
-  const duplicateIds = new Set<string>();
+  const duplicateRows = new Map<string, { accountId: string | null }>();
   const consumedTxIndices = new Set<number>();
   for (const row of unlinkedRows as unknown as Array<Record<string, unknown>>) {
     const rowAmt = Math.round((Number(row.amount) || 0) * 100);
@@ -352,7 +352,7 @@ async function deduplicateUnlinkedDirectionAlerts(params: {
     const rowFamId = extractFamilyMemberIdFromTags(rowTags);
     const rowDateStr = String(row[dateColumn] || "");
     const rowDateMs = rowDateStr ? Date.parse(`${rowDateStr}T00:00:00Z`) : NaN;
-    const rowAccountId = typeof row.account_id === "string" ? row.account_id : null;
+    const rowAccountId = typeof row.account_id === "string" && row.account_id.trim() ? row.account_id : null;
 
     for (let txIdx = 0; txIdx < rows.length; txIdx += 1) {
       if (consumedTxIndices.has(txIdx)) continue;
@@ -393,23 +393,66 @@ async function deduplicateUnlinkedDirectionAlerts(params: {
       const gmailAlertMatch = hasGmailAlertTag && dayDiff <= 1 && accountMatch;
 
       if (refMatch || famMatch || gmailAlertMatch) {
-        duplicateIds.add(String(row.id));
+        duplicateRows.set(String(row.id), { accountId: rowAccountId });
         consumedTxIndices.add(txIdx);
         break;
       }
     }
   }
 
-  if (duplicateIds.size === 0) return 0;
+  if (duplicateRows.size === 0) return 0;
 
-  const { error: delErr } = await supabaseAdmin
-    .from(table)
-    .delete()
-    .eq("user_id", userId)
-    .is("canonical_transaction_id", null)
-    .in("id", Array.from(duplicateIds));
+  // If a duplicate alert was previously charged to a different account (e.g. Cash in Hand),
+  // reverse its balance effect atomically before removing it. Rows on the statement's own
+  // account already have their balance overwritten by the statement closing_balance.
+  const crossAccountIds: string[] = [];
+  const directDeleteIds: string[] = [];
+  for (const [id, meta] of duplicateRows.entries()) {
+    if (meta.accountId && accountId && meta.accountId !== accountId) {
+      crossAccountIds.push(id);
+    } else {
+      directDeleteIds.push(id);
+    }
+  }
 
-  return delErr ? 0 : duplicateIds.size;
+  let removedCount = 0;
+  const rpcFn = (supabaseAdmin as unknown as { rpc?: unknown }).rpc;
+  if (crossAccountIds.length > 0 && typeof rpcFn === "function") {
+    const rpcName = table === "expenses" ? "fn_delete_expense_atomic" : "fn_delete_income_atomic";
+    const idParam = table === "expenses" ? "p_expense_id" : "p_income_id";
+    for (const id of crossAccountIds) {
+      try {
+        const { error: rpcErr } = await supabaseAdmin.rpc(rpcName, {
+          [idParam]: id,
+          p_user_id: userId,
+        });
+        if (!rpcErr) {
+          removedCount += 1;
+        } else {
+          directDeleteIds.push(id);
+        }
+      } catch {
+        directDeleteIds.push(id);
+      }
+    }
+  } else {
+    directDeleteIds.push(...crossAccountIds);
+  }
+
+  if (directDeleteIds.length > 0) {
+    const { error: delErr } = await supabaseAdmin
+      .from(table)
+      .delete()
+      .eq("user_id", userId)
+      .is("canonical_transaction_id", null)
+      .in("id", directDeleteIds);
+
+    if (!delErr) {
+      removedCount += directDeleteIds.length;
+    }
+  }
+
+  return removedCount;
 }
 
 export async function deduplicateUnlinkedExpensesAfterStatementImport(params: {

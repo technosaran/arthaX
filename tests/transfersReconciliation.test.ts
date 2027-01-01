@@ -559,6 +559,40 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       ["R Saran"]
     );
     expect(ev5.isMatch).toBe(false);
+
+    // 6. Composite UPI path in transaction_reference vs plain 12-digit RRN on counterpart -> 0.99 match
+    const ev6 = evaluateTransferEvidence(
+      {
+        account_id: "acc-ib",
+        original_narration: "SBIN0014619/R SARAN,XXXXX57740/IAMSARAN.AI@OKAXIS,UPI/633068077747/UPI, UPI DR",
+        transaction_reference: "633068077747",
+      },
+      {
+        account_id: "acc-sbi",
+        original_narration: "Bank Credit",
+        transaction_reference: "UPI/CR/633068077747/Mr R Saran/IDIB/saransci20/UPI",
+      },
+      accMap
+    );
+    expect(ev6.isMatch).toBe(true);
+    expect(ev6.confidence).toBe(0.99);
+
+    // 7. Composite UPI path with DIFFERENT 12-digit RRN than counterpart -> strictly rejected
+    const ev7 = evaluateTransferEvidence(
+      {
+        account_id: "acc-ib",
+        original_narration: "SBIN0014619/R SARAN/UPI DR",
+        transaction_reference: "633068077747",
+      },
+      {
+        account_id: "acc-sbi",
+        original_narration: "Bank Credit",
+        transaction_reference: "UPI/CR/999999999999/Mr R Saran/IDIB/saransci20/UPI",
+      },
+      accMap
+    );
+    expect(ev7.isMatch).toBe(false);
+    expect(ev7.confidence).toBe(0);
   });
 
   it("runs TypeScript cross-bank IFSC/owner pass even when RPC succeeds with 0 matches", async () => {

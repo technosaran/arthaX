@@ -6,6 +6,7 @@ import { formatINRWhole as formatINR, roundMoney, subMoney, sumMoney } from "@/u
 import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import {
   Users,
+  UserPlus,
   Trash2,
   Pencil,
   Phone,
@@ -106,9 +107,22 @@ export default function FamilySection() {
   const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; name: string } | null>(null);
   const [deleteTransferTarget, setDeleteTransferTarget] = useState<FamilyExpenseItem | null>(null);
 
-  // Edit Member Modal
+  // Add / Edit Member Modal
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
+
+  const openAddMemberModal = useCallback(() => {
+    setEditingMember(null);
+    setMemberModalOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const handleOpenAddEvent = () => {
+      openAddMemberModal();
+    };
+    window.addEventListener("arthax:open-add-family", handleOpenAddEvent);
+    return () => window.removeEventListener("arthax:open-add-family", handleOpenAddEvent);
+  }, [openAddMemberModal]);
 
   // Reset Spending Cycle Modal
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -616,7 +630,7 @@ export default function FamilySection() {
   // Member Operations
   const handleSaveMember = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!user || submitting || !editingMember) return;
+    if (!user || submitting) return;
     setSubmitting(true);
 
     const formData = new FormData(e.currentTarget);
@@ -689,22 +703,26 @@ export default function FamilySection() {
     const hasUniqueIdentifier = parsedVpas.length > 0 || Boolean(normalizePhone10(phone));
 
     try {
+      const payload = {
+        name,
+        relationship,
+        role,
+        monthly_allowance,
+        avatar_color,
+        phone,
+        email,
+        notes,
+        upi_vpa,
+        aliases,
+      };
+
       if (editingMember) {
         const res = await fetchWithNetworkRetry("/api/v1/family", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             id: editingMember.id,
-            name,
-            relationship,
-            role,
-            monthly_allowance,
-            avatar_color,
-            phone,
-            email,
-            notes,
-            upi_vpa,
-            aliases,
+            ...payload,
           }),
         });
         const json = await readJsonSafe<{ success?: boolean }>(res);
@@ -712,6 +730,20 @@ export default function FamilySection() {
           throw new Error(extractApiErrorMessage(json, "Could not save family member details."));
         }
         showToast("Member Updated", `${name} (${relationship}) has been updated successfully.`, "success");
+      } else {
+        const res = await fetchWithNetworkRetry("/api/v1/family", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_member",
+            ...payload,
+          }),
+        });
+        const json = await readJsonSafe<{ success?: boolean }>(res);
+        if (!res.ok || !json?.success) {
+          throw new Error(extractApiErrorMessage(json, "Could not create family member."));
+        }
+        showToast("Family Member Added", `${name} (${relationship}) has been added to family tracking.`, "success");
       }
       const wasEditing = Boolean(editingMember);
       setMemberModalOpen(false);
@@ -730,7 +762,11 @@ export default function FamilySection() {
       }
     } catch (err) {
       console.error(err);
-      showToast("Save Failed", "Could not save family member details. Please try again.", "error");
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not save family member details. Please try again.";
+      showToast("Save Failed", message, "error");
     } finally {
       setSubmitting(false);
     }
@@ -943,6 +979,15 @@ export default function FamilySection() {
               {familyScope === "household" ? "Household Mode" : "Individual Mode"}
             </Button>
 
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<UserPlus size={14} />}
+              onClick={openAddMemberModal}
+            >
+              Add Member
+            </Button>
+
           </div>
         }
       />
@@ -1032,6 +1077,12 @@ export default function FamilySection() {
               formatter={formatINR}
               type="expense"
               emptyMessage="No family transfers recorded in the last 6 months."
+              selectedKey={isAllTime ? null : selectedMonthYear}
+              onPointSelect={(point) => {
+                if (!point.key) return;
+                setIsAllTime(false);
+                setSelectedMonthYear(point.key);
+              }}
             />
           </Card>
 
@@ -1165,7 +1216,17 @@ export default function FamilySection() {
               <EmptyState
                 icon={<Users size={28} className="text-emerald-400" />}
                 title="No Family Members Tracked Yet"
-                description="Family members synced automatically will appear here for tracking regular financial support, allowances, and money sent to them."
+                description="Add family members with their UPI ID, phone number, or bank aliases to automatically track regular financial support, allowances, and transfers sent to them."
+                action={
+                  <Button
+                    variant="primary"
+                    size="md"
+                    icon={<UserPlus size={15} />}
+                    onClick={openAddMemberModal}
+                  >
+                    Add First Member
+                  </Button>
+                }
               />
             ) : viewMode === "grid" ? (
               /* GRID / CARDS VIEW */
@@ -1775,16 +1836,19 @@ export default function FamilySection() {
         )}
       </div>
 
-      {/* MODAL 1: EDIT FAMILY MEMBER */}
+      {/* MODAL 1: ADD / EDIT FAMILY MEMBER */}
       <Modal
         isOpen={memberModalOpen}
         onClose={() => {
-          if (!submitting) setMemberModalOpen(false);
+          if (!submitting) {
+            setMemberModalOpen(false);
+            setEditingMember(null);
+          }
         }}
-        title="Edit Family Member"
+        title={editingMember ? "Edit Family Member" : "Add Family Member"}
         size="md"
       >
-        <form onSubmit={handleSaveMember} className="space-y-2.5">
+        <form key={editingMember?.id ?? "new"} onSubmit={handleSaveMember} className="space-y-2.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
               label="Full Name *"
@@ -1931,7 +1995,7 @@ export default function FamilySection() {
                 size="sm"
                 loading={submitting}
               >
-                Save Member
+                {editingMember ? "Save Member" : "Add Member"}
               </Button>
             </div>
           </div>

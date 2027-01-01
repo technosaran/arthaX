@@ -96,3 +96,46 @@ export async function updateAccountBalanceIfLatest(params: {
     }
   }
 }
+
+export async function upsertStatementAttachmentJob(params: {
+  userId: string;
+  messageId: string;
+  attachmentId: string;
+  filename: string;
+  fileHash?: string | null;
+  bankName: string;
+  status: string;
+  statementId?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  retryCount?: number;
+  metadata?: Record<string, unknown>;
+  logContext?: string;
+}): Promise<void> {
+  const payload: Record<string, unknown> = {
+    user_id: params.userId,
+    message_id: params.messageId,
+    attachment_id: params.attachmentId,
+    filename: params.filename,
+    file_hash: params.fileHash ?? null,
+    bank_name: params.bankName,
+    status: params.status,
+    metadata: params.metadata || {},
+    updated_at: new Date().toISOString(),
+  };
+  if (params.statementId !== undefined) payload.statement_id = params.statementId;
+  if (params.errorCode !== undefined) payload.error_code = params.errorCode;
+  if (params.errorMessage !== undefined) payload.error_message = params.errorMessage;
+  if (params.retryCount !== undefined) payload.retry_count = params.retryCount;
+
+  const { error } = await supabaseAdmin
+    .from("statement_attachment_jobs")
+    .upsert(payload, { onConflict: "user_id,message_id,attachment_id" });
+  if (error) {
+    logger.error(params.logContext || "Failed to upsert statement attachment job", "GmailService", error, {
+      userId: params.userId,
+      messageId: params.messageId,
+      attachmentId: params.attachmentId,
+    });
+  }
+}

@@ -469,8 +469,8 @@ describe("Forex API Routes & Navigation Wiring", () => {
     const readRepo = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
     const sidebar = readRepo("src/components/Sidebar.tsx");
-    expect(sidebar).toContain('id: "forex"');
-    expect(sidebar).toContain('"forex"');
+    expect(sidebar).toContain('forex: "stocks"');
+    expect(sidebar).toContain('id: "stocks"');
 
     const homeClient = readRepo("src/app/HomeClient.tsx");
     expect(homeClient).toContain('import("@/components/ForexSection")');
@@ -479,7 +479,7 @@ describe("Forex API Routes & Navigation Wiring", () => {
 
     const mobileNav = readRepo("src/components/MobileBottomNav.tsx");
     expect(mobileNav).toContain('case "forex":');
-    expect(mobileNav).toContain('handleSelectModule("forex")');
+    expect(mobileNav).toContain('activeTab === "forex"');
 
   });
 });

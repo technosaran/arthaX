@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
+import { settlePriorAttachmentJobs } from "@/utils/gmail/attachmentJobSettlement";
 import type {
   GmailCasItem,
   GmailStatementPayload,
@@ -100,6 +101,15 @@ export async function ingestCasStatementsFromGmail(params: {
           messageId,
           attachmentId,
           error: attErr.message,
+        });
+      }
+      if (status === "RECONCILED" || status === "PARSED") {
+        await settlePriorAttachmentJobs({
+          userId,
+          messageId,
+          filename: fileName,
+          fileHash: item?.file_hash || null,
+          status,
         });
       }
     } catch (jobErr) {

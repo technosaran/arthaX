@@ -9,7 +9,9 @@ import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
-import { fetchUserPasswordCandidates, isGenericBankIdentifier, normalizeBankName } from "@/utils/gmail";
+import { fetchUserPasswordCandidates, isGenericBankIdentifier } from "@/utils/gmail";
+import { resolveStatementAccountMatch } from "@/utils/gmail/accountMatcher";
+import type { CachedGmailAccount } from "@/utils/gmail/types";
 import { getCalculationEngineUnreachableMessage } from "@/utils/pythonService";
 import { postPythonStatementRequest } from "@/lib/backend/pythonStatementBridge";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
@@ -19,6 +21,9 @@ import { recordParserTelemetry } from "@/utils/telemetry";
 import { emitDurableParserTelemetry } from "@/lib/backend/durableTelemetry";
 import { buildStatementRawMetadata } from "@/lib/backend/statementRawMetadata";
 import { isMissingRpcError } from "@/utils/supabaseErrors";
+import { settlePriorAttachmentJobs } from "@/utils/gmail/attachmentJobSettlement";
+import { backfillUnallocatedGmailAlerts } from "@/utils/gmail/unallocatedBackfill";
+import { bumpUserCacheVersion } from "@/utils/coalesce";
 import {
   filterRowsFromLaunchCutoff,
   isBeforeLaunchCutoff,
@@ -140,6 +145,14 @@ export const POST = createApiRoute({
         .maybeSingle();
 
       if (existingStmt) {
+        await settlePriorAttachmentJobs({
+          userId: userId!,
+          fileHash,
+          filename: sanitizedFilename,
+          statementId: existingStmt.id,
+          status: "RECONCILED",
+        });
+        await bumpUserCacheVersion(userId!, "automation").catch(() => {});
         return NextResponse.json(
           {
             success: false,
@@ -444,44 +457,23 @@ export const POST = createApiRoute({
 
         const { data: accounts } = await supabaseAdmin
           .from("accounts")
-          .select("id, name, type, last_four")
+          .select("id, name, type, last_four, classification")
           .eq("user_id", userId!);
 
-        const bankNorm = normalizeBankName(parseResult.bank_name || "BANK");
-        const bankSpaceKey = bankNorm.key.replace(/_/g, " ");
-        const extractedDigits = metadata.account_number_masked?.replace(/\D/g, "") || "";
-        const lastFour = extractedDigits.length >= 3 ? extractedDigits.slice(-4) : null;
+        const resolvedAcc = resolveStatementAccountMatch({
+          accounts: (accounts || []) as CachedGmailAccount[],
+          bankName: parseResult.bank_name || "BANK",
+          meta: metadata || {},
+        });
 
-        const matchedByLastFour = lastFour
-          ? (accounts || []).find(
-              (a) =>
-                a.last_four === lastFour &&
-                (a.name.toLowerCase().includes(bankNorm.key) || a.name.toLowerCase().includes(bankSpaceKey))
-            )
-          : undefined;
-
-        const matchedAccount =
-          matchedByLastFour ||
-          (accounts || []).find((a) => {
-            if (lastFour && a.last_four && a.last_four !== lastFour) return false;
-            const lowerName = a.name.toLowerCase();
-            return (
-              lowerName.includes(bankNorm.key) ||
-              lowerName.includes(bankSpaceKey) ||
-              lowerName.includes(parseResult.bank_name.toLowerCase())
-            );
-          });
-
-        if (matchedAccount) {
-          targetAccountId = matchedAccount.id;
-        } else {
-          const rawAccType = String(metadata.account_type || "").toUpperCase();
-          const isCard = rawAccType === "CREDIT_CARD" || String(parseResult.bank_name || "").toLowerCase().includes("card");
+        if (resolvedAcc.targetAccountId) {
+          targetAccountId = resolvedAcc.targetAccountId;
+        } else if (resolvedAcc.newAccountSpec) {
           newAccountSpec = {
-            name: bankNorm.displayName,
-            type: isCard ? "Credit Card" : "Savings Account",
-            classification: isCard ? "liability" : "asset",
-            last_four: lastFour,
+            name: resolvedAcc.newAccountSpec.name,
+            type: resolvedAcc.newAccountSpec.type,
+            classification: resolvedAcc.newAccountSpec.classification,
+            last_four: resolvedAcc.newAccountSpec.lastFour,
           };
         }
       }
@@ -706,6 +698,14 @@ export const POST = createApiRoute({
 
         if (!atomicErr && atomicData) {
           if (atomicData.duplicate === true) {
+            await settlePriorAttachmentJobs({
+              userId: userId!,
+              fileHash,
+              filename: sanitizedFilename,
+              statementId: atomicData.statement_id || null,
+              status: "RECONCILED",
+            });
+            await bumpUserCacheVersion(userId!, "automation").catch(() => {});
             return NextResponse.json(
               {
                 success: false,
@@ -987,7 +987,28 @@ export const POST = createApiRoute({
         logger.warn("Automated transfer reconciliation notice in StatementUpload", "StatementUpload", { error: String(recErr) });
       }
 
-      // 7. Invalidate multi-tier caches to trigger immediate UI consistency
+      // 7. Settle any matching Gmail attachment job, backfill unallocated alerts & invalidate multi-tier caches
+      await settlePriorAttachmentJobs({
+        userId: userId!,
+        fileHash,
+        filename: sanitizedFilename,
+        statementId: typeof stmtRecord?.id === "string" ? stmtRecord.id : null,
+        status: validation?.is_valid ? "RECONCILED" : "IMPORTED",
+      });
+      try {
+        const { data: userAccounts } = await supabaseAdmin
+          .from("accounts")
+          .select("id, name, type, last_four, classification")
+          .eq("user_id", userId!);
+        if (Array.isArray(userAccounts) && userAccounts.length > 0) {
+          await backfillUnallocatedGmailAlerts({
+            userId: userId!,
+            accounts: userAccounts as CachedGmailAccount[],
+          });
+        }
+      } catch {
+        // Non-fatal alert backfill
+      }
       await invalidateUserCaches(userId!, ["ACCOUNTS", "EXPENSES", "INCOME", "PORTFOLIO", "LEDGER", "TRANSFERS", "BUDGETS", "ANALYTICS"]);
 
       const parserOutcome = validation?.is_valid ? "reconciled" : "quarantined";

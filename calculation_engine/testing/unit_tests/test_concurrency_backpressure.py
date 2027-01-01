@@ -188,3 +188,18 @@ def test_multi_event_loop_isolation_and_weakref_gc_cleanup(monkeypatch):
     assert len(_CONCURRENCY_LIMITER._loop_semaphores) <= 1
     assert py_api.get_concurrency_snapshot()["active_requests"] == 0
     assert len(_CONCURRENCY_LIMITER._loop_semaphores) == 0
+
+
+def test_long_running_statement_routes_have_higher_default_timeout(monkeypatch):
+    from calculation_engine.api.concurrency import ConcurrencyLimiter, _LONG_RUNNING_PATHS
+
+    monkeypatch.delenv("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("ARTHAX_PY_LONG_REQUEST_TIMEOUT_SECONDS", raising=False)
+
+    assert ConcurrencyLimiter.request_timeout_seconds() == 45.0
+    assert ConcurrencyLimiter.long_request_timeout_seconds() == 105.0
+    assert "/api/py/statements/gmail/sync" in _LONG_RUNNING_PATHS
+    assert "/api/py/statements/parse" in _LONG_RUNNING_PATHS
+
+    monkeypatch.setenv("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", "12.0")
+    assert ConcurrencyLimiter.long_request_timeout_seconds() == 12.0

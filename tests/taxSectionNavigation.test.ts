@@ -13,14 +13,15 @@ describe("Sidebar Navigation & Tax Section Structure", () => {
     // Verify tax group is defined in NavItemDef
     expect(sidebarContent).toContain('group: "finance" | "tax" | "system"');
 
-    // Verify both Tax Overview and Tax Harvesting are configured in NAV_ITEMS under group: "tax"
-    expect(sidebarContent).toContain('{ id: "tax", label: "Tax Overview"');
+    // Verify consolidated Tax & Harvesting entry and tax-harvesting route mapping
+    expect(sidebarContent).toContain('{ id: "tax", label: "Tax & Harvesting"');
     expect(sidebarContent).toContain('group: "tax"');
-    expect(sidebarContent).toContain('{ id: "tax-harvesting", label: "Tax Harvesting"');
+    expect(sidebarContent).toContain('"tax-harvesting": "tax"');
+    expect(sidebarContent).toContain("resolveSidebarNavId");
 
-    // Verify the Tax & Harvesting section header is rendered in the nav
-    expect(sidebarContent).toContain("Tax & Harvesting");
-    expect(sidebarContent).toContain("taxItems.map(renderNavButton)");
+    // Verify the Planning & Tax section header is rendered in the nav
+    expect(sidebarContent).toContain("Planning &amp; Tax");
+    expect(sidebarContent).toContain("planningItems.map(renderNavButton)");
   });
 
   it("calculates Section 112A LTCG exemptions and loss harvesting correctly", () => {

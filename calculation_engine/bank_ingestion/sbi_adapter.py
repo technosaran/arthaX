@@ -484,6 +484,14 @@ class SbiBankAdapter(BaseBankAdapter):
             m_acc = re.search(r"Account\s+Number\s*[:\-]?\s*(\d{9,18})", full_text, re.IGNORECASE)
             if m_acc:
                 account_number = m_acc.group(1)
+            else:
+                m_masked_acc = re.search(
+                    r"(?:Account\s*(?:Number|No\.?)|A/?c\s*(?:Number|No\.?))\s*[:\-]?\s*[X*\d\-]{3,20}(\d{4})\b",
+                    full_text,
+                    re.IGNORECASE,
+                )
+                if m_masked_acc:
+                    account_number = m_masked_acc.group(1)
 
             ifsc = None
             m_ifsc = re.search(r"(SBIN\d{7})", full_text, re.IGNORECASE)

@@ -198,6 +198,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
 
   const queryClient = useQueryClient();
   const isMountedRef = useRef(true);
+  const forceRefreshNextRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -230,8 +231,11 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   } = useQuery<AutomationQueryPayload | null>({
     queryKey: ["automation_status", userId],
     queryFn: async () => {
+      const forceRefresh = forceRefreshNextRef.current;
+      forceRefreshNextRef.current = false;
       const headers = await getAuthHeaders(false);
-      const res = await fetch("/api/v1/automation/status", { headers, cache: "no-store" });
+      const url = forceRefresh ? "/api/v1/automation/status?refresh=true" : "/api/v1/automation/status";
+      const res = await fetch(url, { headers, cache: "no-store" });
       if (!res.ok) return null;
       const json = (await res.json().catch(() => null)) as {
         data?: { automation?: AutomationQueryPayload };
@@ -244,6 +248,28 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
     gcTime: 5 * 60_000,
     refetchOnWindowFocus: false,
   });
+
+  const pendingPasswordCount = Array.isArray(automationData?.pendingAttachments?.items)
+    ? automationData.pendingAttachments.items.filter(isPasswordErrorCode).length
+    : 0;
+
+  const { data: savedPasswordBanksData } = useQuery<string[]>({
+    queryKey: ["saved_bank_passwords_list", userId],
+    queryFn: async () => {
+      const headers = await getAuthHeaders(false);
+      const res = await fetch("/api/v1/user/bank-passwords", { headers, cache: "no-store" });
+      if (!res.ok) return [];
+      const json = (await res.json().catch(() => null)) as {
+        data?: { bankPasswords?: Array<{ bank?: string }> };
+      } | null;
+      const list = json?.data?.bankPasswords || [];
+      return list.map((b) => String(b.bank || "").trim()).filter(Boolean);
+    },
+    enabled: Boolean(userId) && pendingPasswordCount > 0,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const savedPasswordBanks = useMemo(() => savedPasswordBanksData || [], [savedPasswordBanksData]);
 
   const [dismissedJobIds, setDismissedJobIds] = useState<string[]>([]);
 
@@ -286,14 +312,18 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
 
   const showConnectPrompt = rawShowConnectPrompt && !state.gmailConnected;
 
-  const fetchStatus = useCallback(async () => {
+  const fetchStatus = useCallback(async (forceRefresh = true) => {
     if (!userId) return;
+    if (forceRefresh) {
+      forceRefreshNextRef.current = true;
+    }
     await refetchAutomationStatus();
   }, [userId, refetchAutomationStatus]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleUpdate = () => {
+      forceRefreshNextRef.current = true;
       void queryClient.invalidateQueries({ queryKey: ["automation_status"] });
     };
     window.addEventListener("arthax:financial_data_updated", handleUpdate);
@@ -341,7 +371,12 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   }, [state.passwordRequiredJobs, state.passwordHints, scope]);
 
   const syncEmail = useCallback(
-    async (overrideOptions?: { bankPasswords?: Record<string, string>; storePasswords?: boolean; silent?: boolean }) => {
+    async (overrideOptions?: {
+      bankPasswords?: Record<string, string>;
+      storePasswords?: boolean;
+      retrySavedPasswords?: boolean;
+      silent?: boolean;
+    }) => {
       const isSilent = Boolean(overrideOptions?.silent);
       if (!state.gmailConnected && !loadingStatus) {
         if (!isSilent) {
@@ -358,7 +393,15 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
       setSyncing(true);
       try {
         const headers = await getAuthHeaders(true);
-        const bodyPayload: Record<string, unknown> = { lookbackDays: 90 };
+        const hasUnlockPasswords = Boolean(
+          (overrideOptions?.bankPasswords && Object.keys(overrideOptions.bankPasswords).length > 0) ||
+            overrideOptions?.retrySavedPasswords
+        );
+        const bodyPayload: Record<string, unknown> = {
+          lookbackDays: hasUnlockPasswords ? 365 : 90,
+          ...(hasUnlockPasswords ? { maxMessages: 50 } : {}),
+          ...(overrideOptions?.retrySavedPasswords ? { retrySavedPasswords: true } : {}),
+        };
         if (overrideOptions?.bankPasswords) {
           bodyPayload.bankPasswords = overrideOptions.bankPasswords;
         }
@@ -637,6 +680,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
 
   return {
     ...state,
+    savedPasswordBanks,
     userId,
     loadingStatus,
     syncing,
@@ -681,6 +725,7 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
     gmailSyncStatus,
     gmailEmail,
     passwordRequiredJobs,
+    savedPasswordBanks,
     otherPendingJobs,
     quarantinedInvestments,
     showConnectPrompt,
@@ -774,11 +819,13 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
                 : `${passwordRequiredJobs.length} ${scope === "investments" ? "investment" : "bank"} statements are password-protected`}
             </p>
             <p className="text-xs text-[var(--app-muted)] truncate">
-              Found in {gmailEmail || "your email"} ({passwordRequiredJobs[0].filename}). Unlock once to import automatically.
+              {savedPasswordBanks.length > 0
+                ? `Saved password(s) found (${savedPasswordBanks.join(", ")}). Click Retry with Saved Passwords to unlock ${passwordRequiredJobs[0].filename} and remaining files.`
+                : `Found in ${gmailEmail || "your email"} (${passwordRequiredJobs[0].filename}). Unlock once to import automatically.`}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-2 flex-shrink-0 flex-wrap">
             <Button
               variant="ghost"
               size="sm"
@@ -789,15 +836,41 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
             >
               Snooze 7d
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<KeyRound size={13} />}
-              onClick={openPasswordPrompt}
-              className="whitespace-nowrap font-semibold min-h-[36px]"
-            >
-              Unlock Statement
-            </Button>
+            {savedPasswordBanks.length > 0 ? (
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<RefreshCw size={13} className={syncing ? "animate-spin" : ""} />}
+                  loading={syncing}
+                  disabled={syncing}
+                  onClick={() => void syncEmail({ retrySavedPasswords: true })}
+                  className="whitespace-nowrap font-semibold min-h-[36px]"
+                >
+                  Retry with Saved Passwords
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<KeyRound size={13} />}
+                  disabled={syncing}
+                  onClick={openPasswordPrompt}
+                  className="whitespace-nowrap font-medium min-h-[36px]"
+                >
+                  Enter Password
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<KeyRound size={13} />}
+                onClick={openPasswordPrompt}
+                className="whitespace-nowrap font-semibold min-h-[36px]"
+              >
+                Unlock Statement
+              </Button>
+            )}
           </div>
         </div>
       )}

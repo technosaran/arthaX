@@ -23,7 +23,7 @@ import type { GmailIntegrationRow } from "@/utils/gmail/tokenManager";
 
 export async function loadProcessedGmailSkips(
   userId: string,
-  options?: { hasUserProvidedPasswords?: boolean }
+  options?: { hasUserProvidedPasswords?: boolean; retrySavedPasswords?: boolean }
 ): Promise<{
   skipMessageIds: string[];
   skipAttachmentKeys: string[];
@@ -34,6 +34,25 @@ export async function loadProcessedGmailSkips(
   const priorJobStates = new Map<string, PriorAttachmentJobState>();
   const msgStatus = new Map<string, { allSettled: boolean }>();
   const hasUserProvidedPasswords = Boolean(options?.hasUserProvidedPasswords);
+  const retrySavedPasswords = Boolean(options?.retrySavedPasswords);
+  let latestHintUpdatedMs = NaN;
+  try {
+    const hintsTable = supabaseAdmin.from("statement_password_hints");
+    if (hintsTable && typeof hintsTable.select === "function") {
+      const hintRes = await hintsTable.select("updated_at").eq("user_id", userId);
+      const hintRows = Array.isArray(hintRes?.data)
+        ? (hintRes.data as Array<{ updated_at?: string | null }>)
+        : [];
+      for (const hr of hintRows) {
+        const ts = hr?.updated_at ? Date.parse(String(hr.updated_at)) : NaN;
+        if (Number.isFinite(ts) && (!Number.isFinite(latestHintUpdatedMs) || ts > latestHintUpdatedMs)) {
+          latestHintUpdatedMs = ts;
+        }
+      }
+    }
+  } catch {
+    // Non-blocking hint freshness lookup
+  }
   try {
     const table = supabaseAdmin.from("statement_attachment_jobs");
     if (!table || typeof table.select !== "function") {
@@ -146,14 +165,18 @@ export async function loadProcessedGmailSkips(
       if (!isTerminalSettled && (status === "FAILED" || status === "RETRY_PENDING") && retryCount >= 1) {
         const isPasswordFailure = errCode === "PASSWORD_REQUIRED" || errCode === "PASSWORD_INCORRECT";
         const parserUpgraded = recordedParserVer !== expectedParserVer;
-        if (hasUserProvidedPasswords && isPasswordFailure) {
+        const updatedAtMs = row?.updated_at ? Date.parse(String(row.updated_at)) : NaN;
+        const hintUpdatedAfterFailure =
+          isPasswordFailure &&
+          Number.isFinite(latestHintUpdatedMs) &&
+          (!Number.isFinite(updatedAtMs) || latestHintUpdatedMs > updatedAtMs);
+        if (((hasUserProvidedPasswords || retrySavedPasswords) && isPasswordFailure) || hintUpdatedAfterFailure) {
           isRetryDeferredOrCapped = false;
         } else if (parserUpgraded) {
           isRetryDeferredOrCapped = false;
         } else if (retryCount >= MAX_ATTACHMENT_PARSE_RETRIES) {
           isRetryDeferredOrCapped = true;
         } else {
-          const updatedAtMs = row?.updated_at ? Date.parse(String(row.updated_at)) : NaN;
           if (Number.isFinite(updatedAtMs)) {
             const backoffMs = computeAttachmentRetryBackoffMs(retryCount);
             if (nowMs - updatedAtMs < backoffMs) {

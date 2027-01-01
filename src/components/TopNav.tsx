@@ -24,9 +24,11 @@ import {
   Upload,
   CheckCheck,
   X,
+  Users,
+  Calculator,
 } from "lucide-react";
 import Logo from "@/components/Logo";
-import { NAV_ITEMS } from "@/components/Sidebar";
+import { NAV_ITEMS, resolveSidebarNavId } from "@/components/Sidebar";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme, ThemeMode } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
@@ -153,11 +155,35 @@ export default function TopNav({
   const avatarError = Boolean(googleAvatarUrl && failedAvatarUrl === googleAvatarUrl);
   const initials = computeInitials(displayName);
 
-  const activeNavMeta = NAV_ITEMS.find((item) => item.id === activeTab);
+  const SUB_TAB_LABELS: Record<string, string> = {
+    income: "Income",
+    expenses: "Expenses",
+    "money-insights": "Insights",
+    ledger: "Passbook & Ledger",
+    allocation: "Allocation & SIP",
+    snapshots: "Snapshots",
+    stocks: "Stocks",
+    fno: "Futures & Options",
+    forex: "Forex",
+    bonds: "Bonds & FDs",
+    "gold-silver": "Gold & Silver",
+    "wealth-vault": "Real Estate & EPF",
+    essentials: "Protection & Runway",
+    tax: "Tax Overview",
+    "tax-harvesting": "Tax Harvesting",
+    calculators: "Calculators",
+    profile: "Account Profile",
+  };
+  const resolvedNavId = resolveSidebarNavId(activeTab);
+  const activeNavMeta = NAV_ITEMS.find((item) => item.id === resolvedNavId);
   const activeLabel =
-    activeTab === "profile" ? "Account Profile" : activeNavMeta?.label || "Dashboard";
+    SUB_TAB_LABELS[activeTab] || activeNavMeta?.label || "Dashboard";
   const activeSection =
-    activeTab === "profile" ? "Workspace" : activeNavMeta?.section || "Overview";
+    activeTab === "profile"
+      ? "Workspace"
+      : activeTab === "calculators"
+      ? "Planning & Tax"
+      : activeNavMeta?.section || "Overview";
 
   const togglePrivacyMask = useCallback(() => {
     const isMasked = toggleGlobalPrivacy();
@@ -310,7 +336,8 @@ export default function TopNav({
 
       {/* Right: Quick Controls & Profile Popover */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
-        {/* Global + Add Quick-Create Dropdown */}
+        {/* Global + Add Quick-Create Dropdown (hidden on Crypto) */}
+        {activeTab !== "crypto" && (
         <div className="relative" ref={quickAddRef}>
           <button
             type="button"
@@ -342,6 +369,7 @@ export default function TopNav({
                 { tab: "accounts", label: "Account / Transfer", icon: ArrowLeftRight, tone: "text-sky-500" },
                 { tab: "wealth-vault", label: "Asset / Real Estate / EPF", icon: Building2, tone: "text-amber-500" },
                 { tab: "loans", label: "Liability / Loan", icon: Percent, tone: "text-rose-400" },
+                { tab: "family", label: "Family Member", icon: Users, tone: "text-emerald-400" },
                 { tab: "settings", label: "Import Statement", icon: Upload, tone: "text-teal-500" },
               ].map((item) => {
                 const Icon = item.icon;
@@ -351,6 +379,10 @@ export default function TopNav({
                     type="button"
                     onClick={() => {
                       setIsQuickAddOpen(false);
+                      if (item.tab === "family" && activeTab === "family") {
+                        window.dispatchEvent(new CustomEvent("arthax:open-add-family"));
+                        return;
+                      }
                       setActiveTab(item.tab);
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-xl hover:bg-[var(--app-card-hover)] transition-colors cursor-pointer text-left"
@@ -363,6 +395,7 @@ export default function TopNav({
             </div>
           )}
         </div>
+        )}
 
         {/* Notifications Bell Popover */}
         <div className="relative" ref={notifRef}>
@@ -483,6 +516,22 @@ export default function TopNav({
             <Lock size={14} className="text-sky-400" />
           </button>
         )}
+
+        {/* Quick Financial Calculators Button */}
+        <button
+          type="button"
+          onClick={() => setActiveTab("calculators")}
+          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus ${
+            activeTab === "calculators"
+              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+              : "border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] opacity-90"
+          }`}
+          title="Financial Calculators (SIP, XIRR, EMI, Retirement)"
+          aria-label="Open financial calculators"
+          aria-pressed={activeTab === "calculators"}
+        >
+          <Calculator aria-hidden="true" size={14} />
+        </button>
 
         {/* Master Sync / Refresh All Button */}
         <button

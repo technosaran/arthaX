@@ -1,4 +1,5 @@
 import { validateMonetaryAmount } from "@/utils/money";
+import { isCashAccount } from "@/utils/accountGuards";
 import { isGenericBankIdentifier, normalizeBankName } from "@/utils/gmailHelpers";
 import type { CachedGmailAccount, GmailStatementPayload } from "@/utils/gmail/types";
 
@@ -8,6 +9,19 @@ export interface NewAccountSpec {
   classification: "asset" | "liability";
   initialBalance: number;
   lastFour: string | null;
+}
+
+function isLiabilityOrCardAccount(acc: CachedGmailAccount): boolean {
+  const cls = String(acc.classification || "").trim().toLowerCase();
+  const type = String(acc.type || "").trim().toLowerCase();
+  const name = String(acc.name || "").trim().toLowerCase();
+  return (
+    cls === "liability" ||
+    type.includes("credit") ||
+    type.includes("overdraft") ||
+    type.includes("loan") ||
+    name.includes("credit card")
+  );
 }
 
 export function resolveStatementAccountMatch(params: {
@@ -21,6 +35,8 @@ export function resolveStatementAccountMatch(params: {
   const rawAccType = String(meta.account_type || "").toUpperCase();
   const bankNameLower = (bankName || "").toLowerCase();
   const isCreditCard = rawAccType === "CREDIT_CARD" || bankNameLower.includes("card");
+  const isLiabilityStmt =
+    isCreditCard || rawAccType === "OVERDRAFT" || rawAccType === "LOAN";
 
   const bankSpaceKey = bankNorm.key.replace(/_/g, " ");
   const matchesBankKeyword = (accName: string) => {
@@ -41,7 +57,12 @@ export function resolveStatementAccountMatch(params: {
     );
   };
 
-  let targetAccountId = (accounts || []).find((a) => {
+  const compatibleAccounts = (accounts || []).filter((a) => {
+    if (isCashAccount(a)) return false;
+    return isLiabilityStmt ? isLiabilityOrCardAccount(a) : !isLiabilityOrCardAccount(a);
+  });
+
+  let targetAccountId = compatibleAccounts.find((a) => {
     if (maskedLastFour && a.last_four && a.last_four === maskedLastFour) {
       return matchesBankKeyword(a.name);
     }
@@ -49,7 +70,7 @@ export function resolveStatementAccountMatch(params: {
   })?.id;
 
   if (!targetAccountId) {
-    const candidates = (accounts || []).filter((a) => {
+    const candidates = compatibleAccounts.filter((a) => {
       if (maskedLastFour && a.last_four && a.last_four !== maskedLastFour) {
         return false;
       }

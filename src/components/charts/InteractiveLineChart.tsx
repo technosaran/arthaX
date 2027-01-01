@@ -32,6 +32,8 @@ export interface InteractiveLineChartProps {
   emptyMessage?: string;
   className?: string;
   type?: "expense" | "income" | "networth";
+  selectedKey?: string | null;
+  onPointSelect?: (point: LinePoint, index: number) => void;
 }
 
 function InteractiveLineChart({
@@ -49,6 +51,8 @@ function InteractiveLineChart({
   emptyMessage = "No historical trajectory data available for this period.",
   className = "",
   type = "income",
+  selectedKey = null,
+  onPointSelect,
 }: InteractiveLineChartProps) {
   const autoGradId = useId();
   const resolvedGradientId = gradientId || `interactiveChartGradient-${autoGradId}`;
@@ -157,12 +161,15 @@ function InteractiveLineChart({
   const barColumns = useMemo(() => {
     const count = points.length;
     if (count === 0) return [];
-    const colWidth = Math.min(38, Math.max(20, (plotWidth / count) * 0.46));
+    const slotWidth = plotWidth / count;
+    const colWidth = Math.min(38, Math.max(20, slotWidth * 0.46));
 
     return points.map((pt) => {
       const barHeight = Math.max(0, baselineY - pt.y);
       return {
         ...pt,
+        slotX: pt.x - slotWidth / 2,
+        slotWidth,
         barX: pt.x - colWidth / 2,
         barY: pt.y,
         barWidth: colWidth,
@@ -223,6 +230,13 @@ function InteractiveLineChart({
       case "Escape":
         e.preventDefault();
         setHoveredIdx(null);
+        break;
+      case "Enter":
+      case " ":
+        if (onPointSelect && points[idx]?.key) {
+          e.preventDefault();
+          onPointSelect(points[idx], idx);
+        }
         break;
     }
   };
@@ -370,7 +384,9 @@ function InteractiveLineChart({
             }
             aria-labelledby={chartTitleId}
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            className="w-full h-48 sm:h-52 overflow-visible cursor-crosshair touch-none"
+            className={`w-full h-48 sm:h-52 overflow-visible ${
+              onPointSelect ? "cursor-pointer touch-pan-y" : "cursor-crosshair touch-none"
+            }`}
             onMouseMove={(e) => handlePointerMove(e.clientX)}
             onMouseLeave={() => setHoveredIdx(null)}
             onTouchMove={(e) => {
@@ -463,6 +479,8 @@ function InteractiveLineChart({
                   const isHovered = hoveredIdx === idx;
                   const isPeak = idx === peakPointIndex;
                   const isZero = col.value === 0;
+                  const isInteractive = Boolean(onPointSelect && col.key);
+                  const isSelected = Boolean(selectedKey && col.key && col.key === selectedKey);
 
                   return (
                     <g
@@ -472,12 +490,29 @@ function InteractiveLineChart({
                       }}
                       tabIndex={0}
                       role="button"
-                      aria-label={`${col.fullLabel || col.label}: ${formatter(col.value)}${isPeak ? " (Peak)" : ""}`}
+                      aria-pressed={isInteractive ? isSelected : undefined}
+                      aria-label={`${col.fullLabel || col.label}: ${formatter(col.value)}${isPeak ? " (Peak)" : ""}${isSelected ? " (Selected)" : ""}`}
+                      onClick={() => {
+                        if (isInteractive && onPointSelect) {
+                          onPointSelect(col, idx);
+                        }
+                      }}
                       onFocus={() => setHoveredIdx(idx)}
                       onBlur={() => setHoveredIdx((prev) => (prev === idx ? null : prev))}
                       onKeyDown={(e) => handlePointKeyDown(idx, e)}
-                      className="transition-all duration-150 outline-none focus-visible:opacity-100"
+                      className={`transition-all duration-150 outline-none focus-visible:opacity-100 ${
+                        isInteractive ? "cursor-pointer" : ""
+                      }`}
                     >
+                      {/* Full-column hit target so tapping bar, slot, or X-axis label selects the month */}
+                      <rect
+                        x={col.slotX}
+                        y={paddingTop}
+                        width={col.slotWidth}
+                        height={svgHeight - paddingTop}
+                        fill="transparent"
+                      />
+
                       {/* Subtle background slot track */}
                       <rect
                         x={col.barX}
@@ -486,10 +521,10 @@ function InteractiveLineChart({
                         height={plotHeight}
                         rx="5"
                         fill={`url(#ghostSlot-${resolvedGradientId})`}
-                        stroke="var(--app-border-subtle)"
-                        strokeWidth="0.5"
-                        strokeDasharray={isZero ? "2 2" : undefined}
-                        opacity={isHovered ? 0.35 : 0.15}
+                        stroke={isSelected ? color : "var(--app-border-subtle)"}
+                        strokeWidth={isSelected ? 1 : 0.5}
+                        strokeDasharray={isZero && !isSelected ? "2 2" : undefined}
+                        opacity={isHovered || isSelected ? 0.45 : 0.15}
                       />
 
                       {/* Active colored bar or zero indicator */}
@@ -500,8 +535,8 @@ function InteractiveLineChart({
                           width="18"
                           height="2"
                           rx="1"
-                          fill="currentColor"
-                          opacity={isHovered ? 0.6 : 0.25}
+                          fill={isSelected ? color : "currentColor"}
+                          opacity={isSelected ? 0.9 : isHovered ? 0.6 : 0.25}
                         />
                       ) : (
                         <>
@@ -512,13 +547,16 @@ function InteractiveLineChart({
                             height={col.barHeight}
                             rx="4"
                             fill={`url(#barGradient-${resolvedGradientId})`}
-                            opacity={isHovered ? 1 : 0.85}
+                            stroke={isSelected ? color : undefined}
+                            strokeWidth={isSelected ? 1.25 : 0}
+                            opacity={isHovered || isSelected ? 1 : 0.85}
                             style={{
-                              filter: isHovered
-                                ? `drop-shadow(0 0 8px ${color})`
-                                : isPeak
-                                ? `drop-shadow(0 0 4px ${color}60)`
-                                : "none",
+                              filter:
+                                isHovered || isSelected
+                                  ? `drop-shadow(0 0 8px ${color})`
+                                  : isPeak
+                                  ? `drop-shadow(0 0 4px ${color}60)`
+                                  : "none",
                             }}
                           />
                           {/* Value tag above bar */}
@@ -526,8 +564,8 @@ function InteractiveLineChart({
                             x={col.x}
                             y={Math.max(paddingTop + 10, col.barY - 6)}
                             textAnchor="middle"
-                            className="text-[8.5px] font-mono font-bold fill-current opacity-85 select-none"
-                            style={{ fill: isPeak ? color : undefined }}
+                            className="text-[8.5px] font-mono font-bold fill-current opacity-85 select-none pointer-events-none"
+                            style={{ fill: isSelected || isPeak ? color : undefined }}
                           >
                             {abbreviateINR(col.value)}
                           </text>
@@ -541,17 +579,18 @@ function InteractiveLineChart({
             {/* Static Month Labels along the X-Axis */}
             {points.map((pt, idx) => {
               const isHovered = hoveredIdx === idx;
+              const isSelected = Boolean(selectedKey && pt.key && pt.key === selectedKey);
               return (
-                <g key={idx}>
-                  {isHovered && (
+                <g key={idx} className="pointer-events-none">
+                  {(isHovered || isSelected) && (
                     <rect
                       x={pt.x - 18}
                       y={svgHeight - 26}
                       width={36}
                       height={18}
                       rx={5}
-                      fill="var(--app-card)"
-                      stroke="var(--app-border)"
+                      fill={isSelected ? `${color}18` : "var(--app-card)"}
+                      stroke={isSelected ? color : "var(--app-border)"}
                       strokeWidth="1"
                     />
                   )}
@@ -560,11 +599,11 @@ function InteractiveLineChart({
                     y={svgHeight - 14}
                     textAnchor="middle"
                     className={`text-[10px] font-mono transition-all duration-150 select-none ${
-                      isHovered
+                      isHovered || isSelected
                         ? "font-bold fill-current opacity-100"
                         : "fill-current opacity-55"
                     }`}
-                    style={isHovered ? { fill: color } : undefined}
+                    style={isHovered || isSelected ? { fill: color } : undefined}
                   >
                     {pt.label}
                   </text>
@@ -690,6 +729,21 @@ function InteractiveLineChart({
                       <span className="inline-flex items-center gap-1 opacity-55 text-[9px]">
                         <Minus size={10} /> Flat (0.0%)
                       </span>
+                    )}
+                  </div>
+                )}
+
+                {onPointSelect && activePoint.key && (
+                  <div
+                    className="text-[9px] font-mono pt-1 mt-0.5 border-t flex items-center justify-between"
+                    style={{ borderColor: "var(--app-border-subtle)" }}
+                  >
+                    {selectedKey === activePoint.key ? (
+                      <span className="font-semibold" style={{ color }}>
+                        Viewing this month
+                      </span>
+                    ) : (
+                      <span className="opacity-60">Tap bar to open month</span>
                     )}
                   </div>
                 )}

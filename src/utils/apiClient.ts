@@ -64,7 +64,10 @@ export async function fetchWithNetworkRetry(
       return await fetch(input, reqInit);
     } catch (err) {
       lastErr = err;
-      if (attempt >= retries || !isTransientFetchError(err)) {
+      const isAborted =
+        Boolean(reqInit.signal?.aborted) ||
+        (err instanceof DOMException && err.name === "AbortError");
+      if (isAborted || attempt >= retries || !isTransientFetchError(err)) {
         throw err;
       }
       const isTestEnv = typeof process !== "undefined" && (process.env.NODE_ENV === "test" || Boolean(process.env.VITEST));
@@ -84,6 +87,7 @@ export interface PaginatedTransactionsOptions {
   category?: string | null;
   search?: string | null;
   accountId?: string | null;
+  signal?: AbortSignal;
 }
 
 export interface PaginatedTransactionsResult<T> {
@@ -91,6 +95,7 @@ export interface PaginatedTransactionsResult<T> {
   data: T[];
   nextCursor: string | null;
   total?: number;
+  earliestMonth?: string | null;
 }
 
 /**
@@ -109,11 +114,14 @@ export async function fetchTransactionsPage<T = Record<string, unknown>>(
   if (options.search?.trim()) qs.set("search", options.search.trim());
   if (options.accountId) qs.set("account_id", options.accountId);
 
-  const res = await fetchWithNetworkRetry(`/api/v1/transactions?${qs.toString()}`);
+  const res = await fetchWithNetworkRetry(
+    `/api/v1/transactions?${qs.toString()}`,
+    options.signal ? { signal: options.signal } : undefined
+  );
   const json = await readJsonSafe<{
     success?: boolean;
     data?: T[];
-    meta?: { nextCursor?: string | null; total?: number };
+    meta?: { nextCursor?: string | null; total?: number; earliestMonth?: string | null };
   }>(res);
 
   if (!res.ok || !json?.success || !Array.isArray(json.data)) {
@@ -123,11 +131,15 @@ export async function fetchTransactionsPage<T = Record<string, unknown>>(
     };
   }
 
+  const earliestMonth =
+    json.meta && "earliestMonth" in json.meta ? json.meta.earliestMonth ?? null : undefined;
+
   return {
     ok: true,
     data: json.data,
     nextCursor: json.meta?.nextCursor || null,
     total: typeof json.meta?.total === "number" ? json.meta.total : undefined,
+    ...(earliestMonth !== undefined ? { earliestMonth } : {}),
   };
 }
 
@@ -136,6 +148,7 @@ export interface PaginatedTransfersOptions {
   cursor?: string | null;
   month?: string | null;
   accountId?: string | null;
+  signal?: AbortSignal;
 }
 
 /**
@@ -143,7 +156,10 @@ export interface PaginatedTransfersOptions {
  */
 export async function fetchTransfersPage<T = Record<string, unknown>>(
   options?: PaginatedTransfersOptions
-): Promise<{ ok: true; data: T[]; nextCursor: string | null } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; data: T[]; nextCursor: string | null; earliestMonth?: string | null }
+  | { ok: false; error: string }
+> {
   const qs = new URLSearchParams({
     limit: String(Math.min(200, Math.max(1, options?.limit ?? 100))),
   });
@@ -151,11 +167,14 @@ export async function fetchTransfersPage<T = Record<string, unknown>>(
   if (options?.month) qs.set("month", options.month);
   if (options?.accountId) qs.set("account_id", options.accountId);
 
-  const res = await fetchWithNetworkRetry(`/api/v1/transfers?${qs.toString()}`);
+  const res = await fetchWithNetworkRetry(
+    `/api/v1/transfers?${qs.toString()}`,
+    options?.signal ? { signal: options.signal } : undefined
+  );
   const json = await readJsonSafe<{
     success?: boolean;
     data?: { transfers?: T[] };
-    meta?: { nextCursor?: string | null };
+    meta?: { nextCursor?: string | null; earliestMonth?: string | null };
   }>(res);
 
   const rows = json?.data?.transfers;
@@ -166,10 +185,14 @@ export async function fetchTransfersPage<T = Record<string, unknown>>(
     };
   }
 
+  const earliestMonth =
+    json.meta && "earliestMonth" in json.meta ? json.meta.earliestMonth ?? null : undefined;
+
   return {
     ok: true,
     data: rows,
     nextCursor: json.meta?.nextCursor || null,
+    ...(earliestMonth !== undefined ? { earliestMonth } : {}),
   };
 }
 
@@ -179,7 +202,7 @@ export async function fetchTransfersPage<T = Record<string, unknown>>(
  */
 export async function fetchAllTransactionsByType<T = Record<string, unknown>>(
   type: "expense" | "income",
-  options?: { maxPages?: number }
+  options?: { maxPages?: number; signal?: AbortSignal }
 ): Promise<{ ok: true; data: T[] } | { ok: false; error: string }> {
   const maxPages = options?.maxPages ?? 50;
   const collected: T[] = [];
@@ -190,7 +213,10 @@ export async function fetchAllTransactionsByType<T = Record<string, unknown>>(
     const qs = new URLSearchParams({ type, limit: "100" });
     if (cursor) qs.set("cursor", cursor);
 
-    const res = await fetchWithNetworkRetry(`/api/v1/transactions?${qs.toString()}`);
+    const res = await fetchWithNetworkRetry(
+      `/api/v1/transactions?${qs.toString()}`,
+      options?.signal ? { signal: options.signal } : undefined
+    );
     const json = await readJsonSafe<{
       success?: boolean;
       data?: T[];
@@ -221,7 +247,7 @@ export async function fetchAllTransactionsByType<T = Record<string, unknown>>(
  * endpoint without truncating histories beyond 200 entries.
  */
 export async function fetchAllTransfers<T = Record<string, unknown>>(
-  options?: { maxPages?: number }
+  options?: { maxPages?: number; signal?: AbortSignal }
 ): Promise<{ ok: true; data: T[] } | { ok: false; error: string }> {
   const maxPages = options?.maxPages ?? 50;
   const collected: T[] = [];
@@ -232,7 +258,10 @@ export async function fetchAllTransfers<T = Record<string, unknown>>(
     const qs = new URLSearchParams({ limit: "200" });
     if (cursor) qs.set("cursor", cursor);
 
-    const res = await fetchWithNetworkRetry(`/api/v1/transfers?${qs.toString()}`);
+    const res = await fetchWithNetworkRetry(
+    `/api/v1/transfers?${qs.toString()}`,
+    options?.signal ? { signal: options.signal } : undefined
+  );
     const json = await readJsonSafe<{
       success?: boolean;
       data?: { transfers?: T[] };

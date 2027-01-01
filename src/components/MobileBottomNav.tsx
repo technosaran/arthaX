@@ -10,27 +10,19 @@ import {
   CandlestickChart,
   Coins,
   ShieldCheck,
-  Gem,
   Bitcoin,
-  Zap,
-  TrendingUp,
-  TrendingDown,
   Target,
   Trophy,
   Users,
   BookOpen,
   ReceiptIndianRupee,
-  Scissors,
   Settings,
   X,
   ChevronRight,
   Download,
   Percent,
-  BarChart3,
-  Camera,
   Building2,
   Calculator,
-  ShieldAlert,
 } from "lucide-react";
 
 export type MobileNavGroup = "dashboard" | "portfolio" | "cashflow" | "more";
@@ -227,19 +219,19 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
               {/* Investments */}
               <div>
                 <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-emerald-700 dark:text-emerald-400 mb-2">
-                  Investments & Assets
+                  Investments &amp; Assets
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <ModuleItem
                     icon={PieChart}
-                    label="Allocation"
-                    active={activeTab === "allocation"}
+                    label="Portfolio"
+                    active={activeTab === "allocation" || activeTab === "snapshots"}
                     onClick={() => handleSelectModule("allocation")}
                   />
                   <ModuleItem
                     icon={CandlestickChart}
-                    label="Stocks"
-                    active={activeTab === "stocks"}
+                    label="Stocks & Trading"
+                    active={activeTab === "stocks" || activeTab === "fno" || activeTab === "forex"}
                     onClick={() => handleSelectModule("stocks")}
                   />
                   <ModuleItem
@@ -250,27 +242,15 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                   />
                   <ModuleItem
                     icon={ShieldCheck}
-                    label="Bonds"
-                    active={activeTab === "bonds"}
+                    label="Bonds & Bullion"
+                    active={activeTab === "bonds" || activeTab === "gold-silver"}
                     onClick={() => handleSelectModule("bonds")}
                   />
                   <ModuleItem
-                    icon={Gem}
-                    label="Gold & Silver"
-                    active={activeTab === "gold-silver"}
-                    onClick={() => handleSelectModule("gold-silver")}
-                  />
-                  <ModuleItem
                     icon={Building2}
-                    label="Real Estate & EPF"
-                    active={activeTab === "wealth-vault"}
+                    label="Vault & Protection"
+                    active={activeTab === "wealth-vault" || activeTab === "essentials"}
                     onClick={() => handleSelectModule("wealth-vault")}
-                  />
-                  <ModuleItem
-                    icon={Camera}
-                    label="Snapshots"
-                    active={activeTab === "snapshots"}
-                    onClick={() => handleSelectModule("snapshots")}
                   />
                   <ModuleItem
                     icon={Bitcoin}
@@ -278,25 +258,13 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     active={activeTab === "crypto"}
                     onClick={() => handleSelectModule("crypto")}
                   />
-                  <ModuleItem
-                    icon={Zap}
-                    label="Futures & Options"
-                    active={activeTab === "fno"}
-                    onClick={() => handleSelectModule("fno")}
-                  />
-                  <ModuleItem
-                    icon={ArrowLeftRight}
-                    label="Forex"
-                    active={activeTab === "forex"}
-                    onClick={() => handleSelectModule("forex")}
-                  />
                 </div>
               </div>
 
               {/* Cash Flow */}
               <div>
                 <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-sky-700 dark:text-sky-400 mb-2">
-                  Cash Flow & Ledger
+                  Cash Flow &amp; Ledger
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <ModuleItem
@@ -306,16 +274,15 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     onClick={() => handleSelectModule("accounts")}
                   />
                   <ModuleItem
-                    icon={TrendingDown}
-                    label="Expenses"
-                    active={activeTab === "expenses"}
+                    icon={BookOpen}
+                    label="Transactions"
+                    active={
+                      activeTab === "expenses" ||
+                      activeTab === "income" ||
+                      activeTab === "money-insights" ||
+                      activeTab === "ledger"
+                    }
                     onClick={() => handleSelectModule("expenses")}
-                  />
-                  <ModuleItem
-                    icon={TrendingUp}
-                    label="Income"
-                    active={activeTab === "income"}
-                    onClick={() => handleSelectModule("income")}
                   />
                   <ModuleItem
                     icon={Target}
@@ -323,39 +290,15 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     active={activeTab === "budgets"}
                     onClick={() => handleSelectModule("budgets")}
                   />
-                  <ModuleItem
-                    icon={BarChart3}
-                    label="Money Insights"
-                    active={activeTab === "money-insights"}
-                    onClick={() => handleSelectModule("money-insights")}
-                  />
-                  <ModuleItem
-                    icon={BookOpen}
-                    label="Ledger"
-                    active={activeTab === "ledger"}
-                    onClick={() => handleSelectModule("ledger")}
-                  />
                 </div>
               </div>
 
               {/* Tax & Workspace */}
               <div>
                 <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-amber-600 dark:text-amber-400 mb-2">
-                  Tax, Goals & Settings
+                  Planning, Tax &amp; Settings
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <ModuleItem
-                    icon={ReceiptIndianRupee}
-                    label="Tax Overview"
-                    active={activeTab === "tax"}
-                    onClick={() => handleSelectModule("tax")}
-                  />
-                  <ModuleItem
-                    icon={Scissors}
-                    label="Tax Harvesting"
-                    active={activeTab === "tax-harvesting"}
-                    onClick={() => handleSelectModule("tax-harvesting")}
-                  />
                   <ModuleItem
                     icon={Trophy}
                     label="Goals"
@@ -369,10 +312,16 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     onClick={() => handleSelectModule("loans")}
                   />
                   <ModuleItem
-                    icon={ShieldAlert}
-                    label="Essentials"
-                    active={activeTab === "essentials"}
-                    onClick={() => handleSelectModule("essentials")}
+                    icon={Users}
+                    label="Family"
+                    active={activeTab === "family"}
+                    onClick={() => handleSelectModule("family")}
+                  />
+                  <ModuleItem
+                    icon={ReceiptIndianRupee}
+                    label="Tax & Harvesting"
+                    active={activeTab === "tax" || activeTab === "tax-harvesting"}
+                    onClick={() => handleSelectModule("tax")}
                   />
                   <ModuleItem
                     icon={Calculator}
@@ -381,15 +330,9 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     onClick={() => handleSelectModule("calculators")}
                   />
                   <ModuleItem
-                    icon={Users}
-                    label="Family"
-                    active={activeTab === "family"}
-                    onClick={() => handleSelectModule("family")}
-                  />
-                  <ModuleItem
                     icon={Settings}
                     label="Settings"
-                    active={activeTab === "settings"}
+                    active={activeTab === "settings" || activeTab === "profile"}
                     onClick={() => handleSelectModule("settings")}
                   />
                 </div>

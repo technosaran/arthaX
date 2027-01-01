@@ -126,8 +126,11 @@ export default function IncomeSection() {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState<number | null>(null);
-  const inFlightRef = useRef<{ income: boolean; accounts: boolean }>({ income: false, accounts: false });
-  const pendingRefetchRef = useRef<{ income: boolean; accounts: boolean }>({ income: false, accounts: false });
+  const inFlightRef = useRef<{ accounts: boolean }>({ accounts: false });
+  const pendingRefetchRef = useRef<{ accounts: boolean }>({ accounts: false });
+  const incomeRequestSeqRef = useRef<number>(0);
+  const incomeAbortRef = useRef<AbortController | null>(null);
+  const loadedQueryKeyRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -138,6 +141,21 @@ export default function IncomeSection() {
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
+
+  const latestQueryRef = useRef({
+    isAllTime,
+    selectedMonthYear,
+    categoryFilter,
+    debouncedSearch,
+  });
+  useEffect(() => {
+    latestQueryRef.current = {
+      isAllTime,
+      selectedMonthYear,
+      categoryFilter,
+      debouncedSearch,
+    };
+  }, [isAllTime, selectedMonthYear, categoryFilter, debouncedSearch]);
 
   const { data: analyticsData } = useAnalyticsQuery(currentMonthYear);
 
@@ -174,9 +192,11 @@ export default function IncomeSection() {
     };
   }, []);
 
+  const [serverEarliestMonth, setServerEarliestMonth] = useState<string | null>(null);
   const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
   if (trackedUserId !== (user?.id ?? null)) {
     setTrackedUserId(user?.id ?? null);
+    setServerEarliestMonth(null);
     if (!user) {
       setIncomes([]);
       setAccounts([]);
@@ -187,11 +207,14 @@ export default function IncomeSection() {
     activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
-  // Earliest data month
+  // Earliest data month (includes DB-wide earliest month so paginated month views can step back when older data exists)
   const earliestMonthYear = useMemo(() => {
-    const dates = incomes.map((i) => i.received_date).filter(Boolean);
-    return getEarliestDataMonth(dates);
-  }, [incomes]);
+    const dates = [
+      ...(serverEarliestMonth ? [serverEarliestMonth] : []),
+      ...incomes.map((i) => i.received_date),
+    ].filter(Boolean);
+    return getEarliestDataMonth(dates, currentMonthYear);
+  }, [serverEarliestMonth, incomes, currentMonthYear]);
 
   const canGoPrev = useMemo(() => {
     if (isAllTime) return false;
@@ -370,85 +393,134 @@ export default function IncomeSection() {
   const fetchIncome = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
     const reqUserId = user.id;
-    if (inFlightRef.current.income) {
-      pendingRefetchRef.current.income = true;
-      return;
-    }
-    inFlightRef.current.income = true;
+    const reqId = ++incomeRequestSeqRef.current;
+    incomeAbortRef.current?.abort();
+    const controller = new AbortController();
+    incomeAbortRef.current = controller;
 
+    const {
+      isAllTime: queryAllTime,
+      selectedMonthYear: queryMonthYear,
+      categoryFilter: queryCategory,
+      debouncedSearch: querySearch,
+    } = latestQueryRef.current;
+    const queryKey = `${reqUserId}|${queryAllTime ? "all" : queryMonthYear}|${queryCategory}|${querySearch}`;
+    const isQueryTransition = loadedQueryKeyRef.current !== queryKey;
     const isDefaultQuery =
-      !isAllTime && selectedMonthYear === currentMonthYear && categoryFilter === "all" && !debouncedSearch;
-    let shouldBypassCache = skipCache || !isDefaultQuery;
+      !queryAllTime && queryMonthYear === currentMonthYear && queryCategory === "all" && !querySearch;
+    const shouldBypassCache = skipCache || !isDefaultQuery;
+
     try {
       await Promise.resolve();
-      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (
+        controller.signal.aborted ||
+        reqId !== incomeRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== reqUserId
+      ) {
+        return;
+      }
       setErrorMsg(null);
 
-      let keepFetching = true;
-      while (keepFetching) {
-        keepFetching = false;
-        if (!shouldBypassCache) {
-          const cached = getFromLocalCache<IncomeItem[]>(redisIncomeKey);
-          if (cached && Array.isArray(cached) && cached.length > 0) {
-            setIncomes(cached);
-            setLoading(false);
-          }
-        }
-
-        const incRes = await fetchTransactionsPage<Record<string, unknown>>({
-          type: "income",
-          limit: 100,
-          month: isAllTime ? undefined : selectedMonthYear,
-          category: categoryFilter !== "all" ? categoryFilter : undefined,
-          search: debouncedSearch || undefined,
-        });
-
-        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-
-        if (!incRes.ok) {
-          setErrorMsg("Unable to retrieve income records. Please try again.");
-        } else {
-          const mapped = mapRawIncomes(incRes.data);
-          setIncomes(mapped);
-          setNextCursor(incRes.nextCursor);
-          setTotalCount(typeof incRes.total === "number" ? incRes.total : null);
-          if (isDefaultQuery) {
-            saveToCache(redisIncomeKey, mapped, 3600);
-          }
-        }
-
-        if (pendingRefetchRef.current.income && isMountedRef.current && activeUserIdRef.current === reqUserId) {
-          pendingRefetchRef.current.income = false;
-          shouldBypassCache = true;
-          keepFetching = true;
+      let servedFromCache = false;
+      if (!shouldBypassCache) {
+        const cached = getFromLocalCache<IncomeItem[]>(redisIncomeKey);
+        if (cached && Array.isArray(cached) && cached.length > 0) {
+          setIncomes(cached);
+          setLoading(false);
+          servedFromCache = true;
         }
       }
-    } catch {
+      if (isQueryTransition && !servedFromCache) {
+        setLoading(true);
+        setNextCursor(null);
+        setTotalCount(null);
+      }
+
+      const incRes = await fetchTransactionsPage<Record<string, unknown>>({
+        type: "income",
+        limit: 100,
+        month: queryAllTime ? undefined : queryMonthYear,
+        category: queryCategory !== "all" ? queryCategory : undefined,
+        search: querySearch || undefined,
+        signal: controller.signal,
+      });
+
+      if (
+        controller.signal.aborted ||
+        reqId !== incomeRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== reqUserId
+      ) {
+        return;
+      }
+
+      if (!incRes.ok) {
+        setErrorMsg("Unable to retrieve income records. Please try again.");
+      } else {
+        const mapped = mapRawIncomes(incRes.data);
+        loadedQueryKeyRef.current = queryKey;
+        setIncomes(mapped);
+        setNextCursor(incRes.nextCursor);
+        setTotalCount(typeof incRes.total === "number" ? incRes.total : null);
+        if ("earliestMonth" in incRes) {
+          setServerEarliestMonth(incRes.earliestMonth ?? null);
+        }
+        if (isDefaultQuery) {
+          saveToCache(redisIncomeKey, mapped, 3600);
+        }
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        reqId !== incomeRequestSeqRef.current
+      ) {
+        return;
+      }
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setErrorMsg("Unable to load income records.");
       }
     } finally {
-      inFlightRef.current.income = false;
-      pendingRefetchRef.current.income = false;
-      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+      if (incomeAbortRef.current === controller) {
+        incomeAbortRef.current = null;
+      }
+      if (
+        reqId === incomeRequestSeqRef.current &&
+        isMountedRef.current &&
+        activeUserIdRef.current === reqUserId
+      ) {
         setLoading(false);
       }
     }
-  }, [user, redisIncomeKey, isAllTime, selectedMonthYear, currentMonthYear, categoryFilter, debouncedSearch, mapRawIncomes]);
+  }, [user, redisIncomeKey, currentMonthYear, mapRawIncomes]);
 
   const loadMoreIncome = useCallback(async () => {
     if (!user || !nextCursor || loadingMore) return;
+    const seqAtStart = incomeRequestSeqRef.current;
+    const {
+      isAllTime: queryAllTime,
+      selectedMonthYear: queryMonthYear,
+      categoryFilter: queryCategory,
+      debouncedSearch: querySearch,
+    } = latestQueryRef.current;
     setLoadingMore(true);
     try {
       const res = await fetchTransactionsPage<Record<string, unknown>>({
         type: "income",
         limit: 100,
         cursor: nextCursor,
-        month: isAllTime ? undefined : selectedMonthYear,
-        category: categoryFilter !== "all" ? categoryFilter : undefined,
-        search: debouncedSearch || undefined,
+        month: queryAllTime ? undefined : queryMonthYear,
+        category: queryCategory !== "all" ? queryCategory : undefined,
+        search: querySearch || undefined,
       });
-      if (!isMountedRef.current || activeUserIdRef.current !== user.id) return;
+      if (
+        seqAtStart !== incomeRequestSeqRef.current ||
+        !isMountedRef.current ||
+        activeUserIdRef.current !== user.id
+      ) {
+        return;
+      }
       if (!res.ok) {
         showToast("Load More Failed", res.error, "error");
         return;
@@ -469,12 +541,21 @@ export default function IncomeSection() {
     } finally {
       if (isMountedRef.current) setLoadingMore(false);
     }
-  }, [user, nextCursor, loadingMore, isAllTime, selectedMonthYear, categoryFilter, debouncedSearch, mapRawIncomes, showToast]);
+  }, [user, nextCursor, loadingMore, mapRawIncomes, showToast]);
 
   useEffect(() => {
     if (!user) return;
     const initTimer = setTimeout(() => {
       void fetchIncome();
+    }, 0);
+    return () => {
+      clearTimeout(initTimer);
+    };
+  }, [user, isAllTime, selectedMonthYear, categoryFilter, debouncedSearch, fetchIncome]);
+
+  useEffect(() => {
+    if (!user) return;
+    const initTimer = setTimeout(() => {
       void fetchAccounts();
     }, 0);
 
@@ -524,6 +605,7 @@ export default function IncomeSection() {
       clearTimeout(initTimer);
       if (incTimer) clearTimeout(incTimer);
       if (accTimer) clearTimeout(accTimer);
+      incomeAbortRef.current?.abort();
       supabase.removeChannel(channel);
     };
   }, [user, fetchIncome, fetchAccounts]);
@@ -976,6 +1058,12 @@ export default function IncomeSection() {
             formatter={formatINR}
             type="income"
             emptyMessage="No income records found in the last 6 months."
+            selectedKey={isAllTime ? null : selectedMonthYear}
+            onPointSelect={(point) => {
+              if (!point.key) return;
+              setIsAllTime(false);
+              setSelectedMonthYear(point.key);
+            }}
           />
         </div>
 

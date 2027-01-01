@@ -1842,6 +1842,11 @@ export default function BudgetsSection() {
               title="6-Month Outflow vs Budget Trajectory"
               subtitle="Historical monthly spending trend against active budget ceilings"
               formatter={(v) => formatINR(v)}
+              selectedKey={selectedMonthYear}
+              onPointSelect={(point) => {
+                if (!point.key) return;
+                setSelectedMonthYear(point.key);
+              }}
             />
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 pt-2 border-t border-[var(--app-border-subtle)]">
               {multiMonthTrend.map((pt) => (

@@ -7,6 +7,7 @@ import { bumpUserCacheVersion, coalesceInFlight, getUserCacheVersion } from "@/u
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
+import { deduplicateAttachmentJobRows } from "@/utils/gmail/attachmentJobSettlement";
 
 const SUPPORTED_STATEMENT_BANKS = [
   "State Bank of India (SBI)",
@@ -91,7 +92,7 @@ export const GET = createApiRoute({
       ] = await Promise.all([
         supabaseAdmin
           .from("bank_statements")
-          .select("id, bank_name, reconciliation_status, created_at, statement_source, transaction_count")
+          .select("id, bank_name, reconciliation_status, created_at, statement_source, transaction_count, file_hash")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("canonical_transactions")
@@ -123,10 +124,10 @@ export const GET = createApiRoute({
           .limit(50),
         supabaseAdmin
           .from("statement_attachment_jobs")
-          .select("id, filename, bank_name, status, error_code, error_message, metadata, updated_at")
+          .select("id, message_id, filename, file_hash, bank_name, status, error_code, error_message, metadata, updated_at")
           .eq("user_id", userId!)
           .order("updated_at", { ascending: false })
-          .limit(25),
+          .limit(100),
         supabaseAdmin
           .from("investment_statements")
           .select("id, source_type, file_name, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, raw_metadata, created_at")
@@ -166,6 +167,16 @@ export const GET = createApiRoute({
       const totalStatements = statements.length;
       const reconciledStatements = statements.filter((s) => s.reconciliation_status === "RECONCILED").length;
       const discrepantStatements = statements.filter((s) => s.reconciliation_status === "DISCREPANCY").length;
+      const reconciledStatementHashes = new Set<string>(
+        statements
+          .filter(
+            (s) =>
+              String(s.reconciliation_status || "").toUpperCase() === "RECONCILED" &&
+              typeof (s as { file_hash?: unknown }).file_hash === "string" &&
+              String((s as { file_hash?: string }).file_hash).trim().length > 0
+          )
+          .map((s) => String((s as { file_hash?: string }).file_hash).trim())
+      );
 
       const txSample = txRes.data || [];
       const txCount = typeof txRes.count === "number" ? txRes.count : txSample.length;
@@ -224,10 +235,16 @@ export const GET = createApiRoute({
         "DISMISSED",
       ]);
 
-      const attachmentList = (attachmentsRes.data || []) as Array<Record<string, unknown>>;
+      const attachmentList = deduplicateAttachmentJobRows(
+        (attachmentsRes.data || []) as Array<Record<string, unknown>>
+      );
       const pendingAttachments = attachmentList.filter((a) => {
         const status = String(a.status || "").toUpperCase();
         if (status === "RECONCILED" || status === "COMPLETED" || status === "IMPORTED" || status === "PARSED") {
+          return false;
+        }
+        const fileHash = typeof a.file_hash === "string" ? a.file_hash.trim() : "";
+        if (fileHash && reconciledStatementHashes.has(fileHash)) {
           return false;
         }
         const meta = (a.metadata && typeof a.metadata === "object" ? a.metadata : {}) as Record<string, unknown>;

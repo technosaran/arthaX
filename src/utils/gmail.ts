@@ -31,6 +31,7 @@ import { fetchGmailStatementsFromPython } from "@/utils/gmail/pythonClient";
 import { ingestCasStatementsFromGmail } from "@/utils/gmail/casIngestion";
 import { ingestBankStatementsFromGmail } from "@/utils/gmail/statementIngestion";
 import { ingestBankAlertTransactionsFromGmail } from "@/utils/gmail/alertIngestion";
+import { backfillUnallocatedGmailAlerts } from "@/utils/gmail/unallocatedBackfill";
 
 export {
   fetchUserPasswordCandidates,
@@ -154,7 +155,10 @@ async function executeSyncUserGmailStatements(
       userRules: [],
       labeledExamples: [],
     })),
-    loadProcessedGmailSkips(userId, { hasUserProvidedPasswords }),
+    loadProcessedGmailSkips(userId, {
+      hasUserProvidedPasswords,
+      retrySavedPasswords: Boolean(options?.retrySavedPasswords),
+    }),
   ]);
 
   const mergedCandidates: string[] = [...providedPasswords];
@@ -268,7 +272,15 @@ async function executeSyncUserGmailStatements(
       userId,
       pyAlertTransactions,
       getOrLoadUserAccounts,
+      appendCachedAccount,
     });
+
+    if (stmtResult.accountsCreated.length > 0) {
+      const currentAccounts = await getOrLoadUserAccounts();
+      if (currentAccounts.length > 0) {
+        await backfillUnallocatedGmailAlerts({ userId, accounts: currentAccounts });
+      }
+    }
 
     let transfersMatchedCount = 0;
     try {

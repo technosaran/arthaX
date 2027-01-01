@@ -398,6 +398,22 @@ def calculate_advanced_runway(
     }
 
 
+_GENERIC_MERCHANT_KEYS = frozenset({
+    "bank debit",
+    "bank credit",
+    "unknown",
+    "unknown merchant",
+    "other expense",
+    "other inflow",
+    "card purchase",
+    "upi payment",
+    "cash withdrawal",
+    "atm withdrawal",
+    "atm cash withdrawal",
+    "transfer",
+})
+
+
 def detect_advanced_anomalies(transactions: List[Any]) -> Dict[str, Any]:
     """
     Advanced anomaly detection preserving all fields of `detect_anomalies_logic`
@@ -453,7 +469,7 @@ def detect_advanced_anomalies(transactions: List[Any]) -> Dict[str, Any]:
         raw_title = str(_get_field(tx, "title", "") or _get_field(tx, "merchant_name", "") or "").strip()
         m_key, m_disp = _normalize_merchant(raw_title)
         norm_merchs.append((m_key, m_disp))
-        if len(m_key) >= 3:
+        if len(m_key) >= 3 and m_key not in _GENERIC_MERCHANT_KEYS and raw_title.lower() not in _GENERIC_MERCHANT_KEYS:
             grp = merchant_groups.setdefault(m_key, {"display": m_disp, "vals": [], "entries": []})
             grp["vals"].append(amounts_list[i])
             grp["entries"].append((i, amounts_list[i], parsed_dts[i], bool(_get_field(tx, "is_recurring", False))))
@@ -478,7 +494,14 @@ def detect_advanced_anomalies(transactions: List[Any]) -> Dict[str, Any]:
         date_val = str(_get_field(tx, "date", _get_field(tx, "expense_date", "")) or "")[:10]
         is_rec = bool(_get_field(tx, "is_recurring", False))
         amt = round(amounts_list[i], 2)
-        if not is_rec and title_norm and len(title_norm) >= 3 and date_val and amt >= 50.0:
+        if (
+            not is_rec
+            and title_norm
+            and len(title_norm) >= 3
+            and title_norm not in _GENERIC_MERCHANT_KEYS
+            and date_val
+            and amt >= 50.0
+        ):
             key = (title_norm, amt, date_val)
             if key in seen_dup_keys:
                 dup_indices.add(i)
@@ -506,8 +529,10 @@ def detect_advanced_anomalies(transactions: List[Any]) -> Dict[str, Any]:
                 window = dated_entries[left : right + 1]
                 if len(window) >= 3:
                     win_total = sum(e[1] for e in window)
-                    if win_total > 2.0 * m_median:
-                        for idx_w, _, _, _ in window:
+                    if win_total >= 500.0 and win_total > 2.0 * m_median:
+                        for idx_w, amt_w, _, _ in window:
+                            if amt_w < 50.0:
+                                continue
                             velocity_burst_info[idx_w] = {
                                 "count": len(window),
                                 "total": round(win_total, 2),

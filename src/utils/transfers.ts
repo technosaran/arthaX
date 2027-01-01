@@ -83,12 +83,26 @@ export function extractTransferReference(
   narration: string,
   explicitRef?: string | null
 ): string | null {
-  if (explicitRef && explicitRef.trim().length >= 6 && /\d/.test(explicitRef)) {
-    return explicitRef.trim().toUpperCase();
+  const refPattern = /(?:UPI|UTR|RRN|REF|IMPS|NEFT|RTGS)(?:\/[A-Z0-9]+)?[\/:#\s-]+([0-9A-Za-z]{8,22})/gi;
+  if (explicitRef) {
+    const trimmedRef = explicitRef.trim();
+    if (trimmedRef.length >= 6 && /\d/.test(trimmedRef)) {
+      for (const m of trimmedRef.matchAll(refPattern)) {
+        if (m[1] && /\d/.test(m[1])) {
+          return m[1].toUpperCase();
+        }
+      }
+      if (/[\/:#\s-]/.test(trimmedRef)) {
+        const numericTokens = extractNumericRrnTokens(trimmedRef.toUpperCase());
+        if (numericTokens.size === 1) {
+          return Array.from(numericTokens)[0];
+        }
+      }
+      return trimmedRef.toUpperCase();
+    }
   }
   if (!narration) return null;
-  const matches = narration.matchAll(/(?:UPI|UTR|RRN|REF|IMPS|NEFT|RTGS)(?:\/[A-Z0-9]+)?[\/:#\s-]+([0-9A-Za-z]{8,22})/gi);
-  for (const m of matches) {
+  for (const m of narration.matchAll(refPattern)) {
     if (m[1] && /\d/.test(m[1])) {
       return m[1].toUpperCase();
     }
@@ -210,11 +224,21 @@ export function evaluateTransferEvidence(
 ): { isMatch: boolean; confidence: number; reason: string } {
   const dNarr = `${debit.original_narration || ""} ${debit.normalized_narration || ""}`.toUpperCase();
   const cNarr = `${credit.original_narration || ""} ${credit.normalized_narration || ""}`.toUpperCase();
+  const dCombined = `${dNarr} ${debit.transaction_reference || ""}`.toUpperCase();
+  const cCombined = `${cNarr} ${credit.transaction_reference || ""}`.toUpperCase();
+
+  const dRrns = extractNumericRrnTokens(dCombined);
+  const cRrns = extractNumericRrnTokens(cCombined);
+  for (const rrn of dRrns) {
+    if (cRrns.has(rrn)) {
+      return { isMatch: true, confidence: 0.99, reason: `Shared numeric RRN identifier match (${rrn})` };
+    }
+  }
 
   const dRef = extractTransferReference(dNarr, debit.transaction_reference);
   const cRef = extractTransferReference(cNarr, credit.transaction_reference);
 
-  // 1. Exact Reference Match or Shared 10-16 digit RRN/UTR (highest confidence)
+  // 1. Exact Reference Match (highest confidence)
   if (dRef && cRef) {
     const normDRef = dRef.replace(/[^A-Z0-9]/gi, "").toUpperCase();
     const normCRef = cRef.replace(/[^A-Z0-9]/gi, "").toUpperCase();
@@ -227,14 +251,6 @@ export function evaluateTransferEvidence(
         confidence: 0.0,
         reason: `Mismatched transfer references (${dRef} != ${cRef})`,
       };
-    }
-  }
-
-  const dRrns = extractNumericRrnTokens(dNarr);
-  const cRrns = extractNumericRrnTokens(cNarr);
-  for (const rrn of dRrns) {
-    if (cRrns.has(rrn)) {
-      return { isMatch: true, confidence: 0.99, reason: `Shared numeric RRN identifier match (${rrn})` };
     }
   }
 
@@ -542,6 +558,14 @@ export async function reconcileInternalTransfers(
         }
 
         // 2. Persist in public.transfers table (check errors before deleting ledger rows)
+        const dRawNarr = (debit.original_narration || debit.normalized_narration || "").trim();
+        const cRawNarr = (bestCredit.original_narration || bestCredit.normalized_narration || "").trim();
+        const isGenericNarr = (s: string) => !s || /^(?:bank\s+(?:debit|credit)|account\s+transfer)$/i.test(s);
+        const preferredNarr = !isGenericNarr(dRawNarr)
+          ? dRawNarr
+          : !isGenericNarr(cRawNarr)
+            ? cRawNarr
+            : debit.transaction_reference || bestCredit.transaction_reference || "Account transfer";
         const transferRow = {
           user_id: userId,
           from_account_id: debit.account_id,
@@ -549,7 +573,7 @@ export async function reconcileInternalTransfers(
           amount: debitAmount,
           currency: (debit as { currency?: string | null }).currency || "INR",
           transfer_date: debit.transaction_date,
-          notes: `Reconciled transfer (${Math.round(minDiff)}d window, confidence ${(highestConfidence * 100).toFixed(0)}%): ${debit.original_narration || debit.normalized_narration || "Account transfer"}`,
+          notes: `Reconciled transfer (${Math.round(minDiff)}d window, confidence ${(highestConfidence * 100).toFixed(0)}%): ${preferredNarr}`,
           canonical_transfer_id: debit.id,
         };
         let transferErr: { code?: string; message?: string } | null = null;

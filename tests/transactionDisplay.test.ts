@@ -118,4 +118,16 @@ describe("Transaction Row Display Formatting", () => {
     expect(healedAtmPosRes.displaySubtitle).toContain("Card (POS)");
     expect(healedAtmPosRes.displaySubtitle).toContain("••070001");
   });
+
+  it("avoids duplicating 'Inflow' in fallback subtitles for 'Other Inflow'", () => {
+    const res = formatTransactionDisplay({
+      title: "Bank Credit",
+      notes: "Bank statement import: Bank Credit",
+      category: "Other Inflow",
+      tags: ["statement_import"],
+      direction: "CREDIT",
+    });
+
+    expect(res.displaySubtitle).toBe("Other Inflow");
+  });
 });

@@ -98,7 +98,7 @@ export async function fetchGmailStatementsFromPython(params: {
       : null;
   let activePythonUrl = pythonServiceUrl;
   let activeBudgetSeconds = requestedTimeBudget;
-  let activeTimeoutMs = 75_000;
+  let activeTimeoutMs = 95_000;
 
   const switchToVercelFallback = () => {
     if (!vercelFallbackUrl) return;
@@ -172,17 +172,22 @@ export async function fetchGmailStatementsFromPython(params: {
     }
 
     if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
-      if (!isTestRuntime) {
-        await new Promise((r) => setTimeout(r, PYTHON_GATEWAY_RETRY_DELAY_MS));
+      const canFailoverToVercel = Boolean(!isTestRuntime && vercelFallbackUrl && activePythonUrl !== vercelFallbackUrl);
+      // Do not replay a timed-out 504 Gmail sync against the same host (e.g. localhost);
+      // only retry 504 when failing over to the secondary endpoint.
+      if (pyRes.status !== 504 || canFailoverToVercel) {
+        if (!isTestRuntime) {
+          await new Promise((r) => setTimeout(r, PYTHON_GATEWAY_RETRY_DELAY_MS));
+        }
+        if (canFailoverToVercel) {
+          logger.warn(`Primary Python Gmail sync returned HTTP ${pyRes.status}; failing over to Vercel Python serverless endpoint`, "GmailService", {
+            primaryUrl: activePythonUrl,
+            fallbackUrl: vercelFallbackUrl,
+          });
+          switchToVercelFallback();
+        }
+        pyRes = await callPythonGmailSync(accessToken);
       }
-      if (!isTestRuntime && vercelFallbackUrl && activePythonUrl !== vercelFallbackUrl) {
-        logger.warn(`Primary Python Gmail sync returned HTTP ${pyRes.status}; failing over to Vercel Python serverless endpoint`, "GmailService", {
-          primaryUrl: activePythonUrl,
-          fallbackUrl: vercelFallbackUrl,
-        });
-        switchToVercelFallback();
-      }
-      pyRes = await callPythonGmailSync(accessToken);
     }
 
     if (!pyRes.ok) {
