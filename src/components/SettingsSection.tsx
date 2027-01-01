@@ -1479,16 +1479,18 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       });
 
       if (totalStatementsFound === 0) {
+        const rangeLabel =
+          gmailLookbackDays > 0 ? `in the last ${gmailLookbackDays} day(s)` : "across all mail";
         if (syncStatus === "PARTIAL" || syncData.timeBudgetExceeded) {
           showToast(
             "Mailbox Scan Partially Completed",
-            `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s) before reaching the time limit. Click Sync again to continue scanning.`,
+            `Scanned ${scannedCount} message(s) ${rangeLabel} before reaching the time limit. Click Sync again to continue scanning.`,
             "warning"
           );
         } else {
           showToast(
             "No New Statements Found",
-            `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s), found 0 PDF/CSV statements.`,
+            `Scanned ${scannedCount} message(s) ${rangeLabel}, found 0 PDF/CSV statements.`,
             "info"
           );
         }

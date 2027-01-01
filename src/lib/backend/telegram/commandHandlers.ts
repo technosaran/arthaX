@@ -353,6 +353,69 @@ export async function handleTelegramBullionCommand(params: {
   return NextResponse.json({ success: true, status: "bullion_sent" });
 }
 
+export function isTelegramSetBudgetText(rawText: string): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed) return false;
+  if (/^\/setbudget(?:\s|$)/i.test(trimmed)) return true;
+  // Don't hijack "/budget" or "/budgets" or "my budget" overview queries
+  if (/^\/budgets?\s*$/i.test(trimmed)) return false;
+  if (
+    /^(?:set|update|change)\s+(?:a\s+|my\s+)?(?:.+\s+)?budget(?:\s+for)?\b/i.test(trimmed) ||
+    /^(?:\/?budget)\s+(?:for\s+)?(?:rs\.?|inr|₹)?\s*[0-9,]+(?:\.[0-9]+)?\s+(?:for\s+)?[a-zA-Z&][a-zA-Z\s&]*$/i.test(trimmed) ||
+    /^(?:\/?budget)\s+(?:for\s+)?[a-zA-Z&][a-zA-Z\s&]*?\s*(?:to|is|at|=|for)?\s*(?:rs\.?|inr|₹)?\s*[0-9,]+(?:\.[0-9]+)?$/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function parseTelegramSetBudgetInput(rawText: string): { category: string; amount: number } | null {
+  let clean = rawText
+    .trim()
+    .replace(/^\/setbudget\s*/i, "")
+    .replace(/^\/budget\s*/i, "")
+    .replace(/^(?:set|update|change)\s+(?:a\s+|my\s+)?/i, "")
+    .trim();
+
+  // Pattern 1: "<category> budget [to|=|at|for] <amount>" (e.g. "rent budget 10", "food budget to 8000")
+  const catBudgetAmt = clean.match(
+    /^([a-zA-Z&][a-zA-Z\s&]*?)\s+budget\s*(?:to|is|at|=|for)?\s*(?:rs\.?|inr|₹)?\s*([0-9,]+(?:\.[0-9]+)?)$/i
+  );
+  if (catBudgetAmt) {
+    return {
+      category: catBudgetAmt[1].trim(),
+      amount: parseFloat(catBudgetAmt[2].replace(/,/g, "")),
+    };
+  }
+
+  // Strip leading "budget [for]" (e.g. "budget 100 food", "budget for food 5000", "set budget food 8000")
+  clean = clean.replace(/^budget\s*(?:for\s+)?/i, "").trim();
+
+  // Pattern 2: "<amount> [for] <category>" (e.g. "100 food", "₹5,000 for groceries")
+  const amtBeforeCat = clean.match(
+    /^(?:rs\.?|inr|₹)?\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:for|on|in)?\s+([a-zA-Z&][a-zA-Z\s&]*)$/i
+  );
+  if (amtBeforeCat) {
+    return {
+      category: amtBeforeCat[2].trim(),
+      amount: parseFloat(amtBeforeCat[1].replace(/,/g, "")),
+    };
+  }
+
+  // Pattern 3: "<category> [to|=|at|for] <amount>" (e.g. "Food 8000", "rent to 15000")
+  const catBeforeAmt = clean.match(
+    /^([a-zA-Z&][a-zA-Z\s&]*?)\s*(?:to|is|at|=|for)?\s*(?:rs\.?|inr|₹)?\s*([0-9,]+(?:\.[0-9]+)?)$/i
+  );
+  if (catBeforeAmt) {
+    return {
+      category: catBeforeAmt[1].trim(),
+      amount: parseFloat(catBeforeAmt[2].replace(/,/g, "")),
+    };
+  }
+
+  return null;
+}
+
 export async function handleTelegramSetBudgetCommand(params: {
   userId: string;
   chatId: number | string;
@@ -374,11 +437,10 @@ export async function handleTelegramSetBudgetCommand(params: {
   let amt = aiMediaParsed?.amount || 0;
 
   if (!catInput || !Number.isFinite(amt) || amt <= 0) {
-    const clean = rawText.replace(/^\/setbudget\s*/i, "").replace(/^set\s+budget\s*(?:for)?\s*/i, "").trim();
-    const match = clean.match(/^([a-zA-Z\s&]+?)\s*(?:to|=)?\s*(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)$/i);
-    if (match) {
-      catInput = match[1].trim();
-      amt = parseFloat(match[2]);
+    const parsed = parseTelegramSetBudgetInput(rawText);
+    if (parsed) {
+      catInput = parsed.category;
+      amt = parsed.amount;
     }
   }
 

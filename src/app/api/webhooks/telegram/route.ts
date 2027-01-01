@@ -60,6 +60,7 @@ import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import type { TelegramUpdate } from "@/lib/backend/telegram/types";
 import {
+  isTelegramSetBudgetText,
   handleTelegramChartCommand,
   handleTelegramAddStockCommand,
   handleTelegramMfCommand,
@@ -1007,11 +1008,10 @@ export async function POST(req: NextRequest) {
       return handleTelegramBullionCommand({ userId, chatId, voicePrefix, webAppUrl, isFamilyMemberChat });
     }
 
-    // H. Set / Update Budget (/setbudget <category> <amount>, voice "set food budget to 8000")
+    // H. Set / Update Budget (/setbudget <category> <amount>, "set rent budget 10", "budget 100 food", voice)
     const isSetBudget =
       intentHint === "set_budget" ||
-      rawText.startsWith("/setbudget") ||
-      /^set\s+budget\s*(?:for)?\s*/i.test(rawText.trim());
+      isTelegramSetBudgetText(rawText);
 
     if (isSetBudget) {
       return handleTelegramSetBudgetCommand({

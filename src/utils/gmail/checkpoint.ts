@@ -210,7 +210,11 @@ export async function loadProcessedGmailSkips(
 export function computeGmailSyncDates(
   integration: GmailIntegrationRow,
   options?: GmailSyncOptions
-): { afterDateStr: string; casAfterDateStr: string } {
+): { afterDateStr: string | undefined; casAfterDateStr: string | undefined } {
+  if (options?.lookbackDays === 0 && !options?.afterDate) {
+    return { afterDateStr: undefined, casAfterDateStr: undefined };
+  }
+
   let afterDateStr: string | undefined = options?.afterDate
     ? clampDateStringToLaunchCutoff(options.afterDate)
     : undefined;

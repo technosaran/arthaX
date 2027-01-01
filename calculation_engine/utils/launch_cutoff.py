@@ -1,15 +1,15 @@
 """
-Live Launch Cutoff Guard (2027-01-01)
+Optional Launch Cutoff Guard (2027-01-01)
 
-Prevents Gmail search queries, alert extractors, and statement parsers from
-fetching or persisting pre-2027-01-01 data in live/dev/production runtimes.
+Disabled by default so Gmail search queries, alert extractors, and statement
+parsers operate without any Jan 1, 2027 date restriction. Only active when
+ENFORCE_LAUNCH_CUTOFF=1 is explicitly set.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import sys
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -19,19 +19,7 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def is_launch_cutoff_active() -> bool:
-    explicit = (os.getenv("ENFORCE_LAUNCH_CUTOFF") or "").strip()
-    if explicit == "1":
-        return True
-    if explicit == "0":
-        return False
-
-    is_test_env = (
-        bool(os.getenv("PYTEST_CURRENT_TEST"))
-        or "pytest" in sys.modules
-        or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
-        or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
-    )
-    return not is_test_env
+    return (os.getenv("ENFORCE_LAUNCH_CUTOFF") or "").strip() == "1"
 
 
 def extract_iso_date_prefix(value: Any) -> Optional[str]:

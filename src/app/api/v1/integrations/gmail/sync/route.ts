@@ -71,7 +71,7 @@ export const GET = createApiRoute({
 const GmailSyncRequestSchema = z
   .object({
     maxMessages: z.number().finite().int().min(1).max(100).optional(),
-    lookbackDays: z.number().finite().int().min(1).max(3650).optional(),
+    lookbackDays: z.number().finite().int().min(0).max(3650).optional(),
     afterDate: z
       .string()
       .trim()

@@ -1,9 +1,9 @@
 /**
- * Live Launch Cutoff Guard (2027-01-01)
+ * Optional Launch Cutoff Guard (2027-01-01)
  *
- * Ensures that in live/dev/production operation, email scanners, statement/CAS
- * parsers, trade syncs, and transaction ingestion never fetch or store records
- * dated before the January 1, 2027 launch date.
+ * Disabled by default so email scanners, statement/CAS parsers, trade syncs,
+ * and transaction ingestion operate without any Jan 1, 2027 date restriction.
+ * Set ENFORCE_LAUNCH_CUTOFF=1 explicitly only if a deployment opts in.
  */
 
 export const LAUNCH_CUTOFF_DATE = "2027-01-01";
@@ -11,21 +11,11 @@ export const LAUNCH_CUTOFF_GMAIL_DATE = "2027/01/01";
 export const LAUNCH_CUTOFF_IST_ISO = "2027-01-01T00:00:00+05:30";
 
 /**
- * Active in production, preview, and local development.
- * Skipped in automated unit/E2E test runtimes unless ENFORCE_LAUNCH_CUTOFF=1.
+ * Disabled by default in all runtimes (no date restriction).
+ * Activated only when ENFORCE_LAUNCH_CUTOFF=1 is explicitly set.
  */
 export function isLaunchCutoffActive(): boolean {
-  const explicit = (process.env.ENFORCE_LAUNCH_CUTOFF || "").trim();
-  if (explicit === "1") return true;
-  if (explicit === "0") return false;
-
-  const isTestEnv =
-    process.env.NODE_ENV === "test" ||
-    Boolean(process.env.VITEST) ||
-    process.env.E2E_TEST_MODE === "1" ||
-    process.env.ARTHAX_ENV === "test";
-
-  return !isTestEnv;
+  return (process.env.ENFORCE_LAUNCH_CUTOFF || "").trim() === "1";
 }
 
 /**

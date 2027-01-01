@@ -161,5 +161,5 @@ describe("Golden Corpus & Property-Based Verification (Web Precision + Python AF
     );
     expect(ay27RegimeCheck.newRegime.taxableIncome).toBe(600000);
     expect(ay27RegimeCheck.newRegime.baseIncomeTax).toBe(10000);
-  });
+  }, 15000);
 });

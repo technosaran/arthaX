@@ -205,10 +205,11 @@ export function SettingsGmailCard({
                   disabled={syncingGmail}
                   className="text-xs bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-emerald-500/40 cursor-pointer"
                 >
-                  <option value={7}>Last 7 days (from Jan 1, 2027)</option>
-                  <option value={30}>Last 30 days (from Jan 1, 2027)</option>
-                  <option value={90}>Last 90 days (from Jan 1, 2027)</option>
-                  <option value={365}>Since Jan 1, 2027 (up to 1 yr)</option>
+                  <option value={7}>Last 7 days</option>
+                  <option value={30}>Last 30 days</option>
+                  <option value={90}>Last 90 days</option>
+                  <option value={365}>Last 1 year</option>
+                  <option value={0}>All time (No date limit)</option>
                 </select>
                 {gmailStatus.syncStatus === "EXPIRED" && (
                   <Button

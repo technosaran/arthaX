@@ -33,8 +33,8 @@ export async function fetchGmailStatementsFromPython(params: {
   accessToken: string;
   refreshedInThisSync: boolean;
   passwordCandidates: string[];
-  afterDateStr: string;
-  casAfterDateStr: string;
+  afterDateStr: string | undefined;
+  casAfterDateStr: string | undefined;
   batchLimit: number;
   savedPan: string | null;
   skipMessageIds: string[];

@@ -31,9 +31,31 @@ vi.mock("@/lib/backend/requestSecurity", () => ({
   validateMutationContentType: vi.fn().mockReturnValue({ ok: true }),
 }));
 
-describe("2027-01-01 Live Launch Cutoff Guard", () => {
+describe("2027-01-01 Launch Cutoff Guard (Opt-In Only, Unrestricted by Default)", () => {
   afterEach(() => {
     delete process.env.ENFORCE_LAUNCH_CUTOFF;
+  });
+
+  it("allows unrestricted pre-2027 dates and lookbackDays=0 full history scan by default", async () => {
+    delete process.env.ENFORCE_LAUNCH_CUTOFF;
+    const {
+      isLaunchCutoffActive,
+      isBeforeLaunchCutoff,
+      clampDateStringToLaunchCutoff,
+    } = await import("@/utils/launchCutoff");
+    const { computeGmailSyncDates } = await import("@/utils/gmail/checkpoint");
+
+    expect(isLaunchCutoffActive()).toBe(false);
+    expect(isBeforeLaunchCutoff("2025-05-10")).toBe(false);
+    expect(clampDateStringToLaunchCutoff("2025-05-10")).toBe("2025-05-10");
+
+    const allTime = computeGmailSyncDates({ id: "int-1" }, { lookbackDays: 0 });
+    expect(allTime.afterDateStr).toBeUndefined();
+    expect(allTime.casAfterDateStr).toBeUndefined();
+
+    const oneYear = computeGmailSyncDates({ id: "int-1" }, { lookbackDays: 365 });
+    expect(oneYear.afterDateStr).toBeDefined();
+    expect(oneYear.afterDateStr! < "2027/01/01").toBe(true);
   });
 
   it("clamps dates, strings, and filters pre-2027 rows when ENFORCE_LAUNCH_CUTOFF=1", async () => {

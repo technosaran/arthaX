@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
+  isTelegramSetBudgetText,
+  parseTelegramSetBudgetInput,
+} from "@/lib/backend/telegram/commandHandlers";
+import {
   verifyTelegramSecret,
   escapeTelegramHtml,
   formatCurrencyINR,
@@ -673,6 +677,21 @@ describe("Telegram Integration Suite", () => {
       expect(match).not.toBeNull();
       expect(match![1].trim()).toBe("Groceries");
       expect(parseFloat(match![2])).toBe(12000);
+    });
+
+    it("recognizes and parses natural set-budget commands like 'set rent budget 10' and 'budget 100 food'", () => {
+      expect(isTelegramSetBudgetText("set rent budget 10")).toBe(true);
+      expect(isTelegramSetBudgetText("budget 100 food")).toBe(true);
+      expect(isTelegramSetBudgetText("budget food 5000")).toBe(true);
+      expect(isTelegramSetBudgetText("/setbudget Food 8000")).toBe(true);
+      expect(isTelegramSetBudgetText("/budget")).toBe(false);
+      expect(isTelegramSetBudgetText("/budgets")).toBe(false);
+      expect(isTelegramSetBudgetText("Food at Budget Mart 500 HDFC")).toBe(false);
+
+      expect(parseTelegramSetBudgetInput("set rent budget 10")).toEqual({ category: "rent", amount: 10 });
+      expect(parseTelegramSetBudgetInput("budget 100 food")).toEqual({ category: "food", amount: 100 });
+      expect(parseTelegramSetBudgetInput("budget for Groceries to 12000")).toEqual({ category: "Groceries", amount: 12000 });
+      expect(parseTelegramSetBudgetInput("/setbudget Food 8000")).toEqual({ category: "Food", amount: 8000 });
     });
 
     it("parses addstock command with symbol, quantity, price, and exchange", () => {
