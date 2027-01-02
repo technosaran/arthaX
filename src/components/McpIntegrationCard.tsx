@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Bot, Copy, CheckCircle2, RefreshCw, Eye, EyeOff } from "lucide-react";
-import { Card } from "@/components/ui/Card";
+import { CompactIntegrationCard } from "@/components/settings/CompactIntegrationCard";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -177,33 +177,37 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
   };
 
   return (
-    <Card className="p-5 sm:p-6 space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 flex items-center justify-center shrink-0">
-            <Bot size={18} />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold tracking-tight">AI Assistant (MCP)</h2>
-            <p className="text-xs text-[var(--app-muted)]">
-              Connect Claude Desktop, Cursor, or Muse using your signed personal MCP bearer token.
-            </p>
-          </div>
-        </div>
+    <CompactIntegrationCard
+      icon={<Bot size={15} />}
+      iconClassName="bg-emerald-500/10 text-emerald-500 border-emerald-500/20"
+      title="AI Assistant (MCP)"
+      subtitle="Connect Claude Desktop, Cursor, or Muse via personal MCP bearer token."
+      badge={
         <Badge variant={personalToken ? "emerald" : tokenError ? "amber" : "neutral"} dot size="xs">
           {loadingToken
-            ? "Issuing Token..."
+            ? "Issuing..."
             : personalToken
-              ? "Signed Token Active"
+              ? "Active"
               : userId && tokenError
-                ? "Token Unavailable — Refresh"
-                : "Sign In Required"}
+                ? "Unavailable"
+                : "Sign In"}
         </Badge>
-      </div>
-
+      }
+      quickActions={
+        <Button
+          variant="outline"
+          size="xs"
+          onClick={handleCopyConfig}
+          disabled={!personalToken}
+          className="text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10"
+        >
+          {copiedConfig ? <CheckCircle2 size={12} className="mr-1 text-emerald-400" /> : <Copy size={12} className="mr-1" />}
+          <span>{copiedConfig ? "Copied" : "Copy"}</span>
+        </Button>
+      }
+    >
       {/* Client Selector & 1-Click Copy */}
-      <div className="flex items-center justify-between flex-wrap gap-2 pt-1">
+      <div className="flex items-center justify-between flex-wrap gap-2">
         <SegmentedControl<ClientPreset>
           size="sm"
           value={selectedClient}
@@ -252,30 +256,25 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
       </div>
 
       {/* Clean Code Box */}
-      <div className="rounded-xl border border-[var(--app-border)] bg-[#0d1117] text-[#e6edf3] p-3.5 font-mono text-xs shadow-inner">
+      <div className="rounded-lg border border-[var(--app-border)] bg-[#0d1117] text-[#e6edf3] p-2.5 font-mono text-xs shadow-inner">
         <pre className="overflow-x-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed text-gray-300">
           {displayConfig}
         </pre>
       </div>
 
-      {/* Helpful 1-line note */}
       <p className="text-[11px] text-[var(--app-muted)]">
         {selectedClient === "claude" && (
           <>
-            Paste into your <code className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300 px-1 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">claude_desktop_config.json</code> file and restart Claude.
+            Paste into <code className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300 px-1 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">claude_desktop_config.json</code> and restart Claude.
           </>
         )}
         {selectedClient === "cursor" && (
           <>
-            In Cursor, paste under <strong>Settings &gt; Features &gt; MCP &gt; Add New MCP Server</strong>.
+            Paste under <strong>Settings &gt; Features &gt; MCP &gt; Add New MCP Server</strong>.
           </>
         )}
-        {selectedClient === "muse" && (
-          <>
-            In Muse, paste this configuration in your MCP settings.
-          </>
-        )}
+        {selectedClient === "muse" && <>Paste this configuration in Muse MCP settings.</>}
       </p>
-    </Card>
+    </CompactIntegrationCard>
   );
 };

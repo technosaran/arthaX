@@ -23,7 +23,11 @@ import type { GmailIntegrationRow } from "@/utils/gmail/tokenManager";
 
 export async function loadProcessedGmailSkips(
   userId: string,
-  options?: { hasUserProvidedPasswords?: boolean; retrySavedPasswords?: boolean }
+  options?: {
+    hasUserProvidedPasswords?: boolean;
+    retrySavedPasswords?: boolean;
+    retryFailedAttachments?: boolean;
+  }
 ): Promise<{
   skipMessageIds: string[];
   skipAttachmentKeys: string[];
@@ -35,6 +39,7 @@ export async function loadProcessedGmailSkips(
   const msgStatus = new Map<string, { allSettled: boolean }>();
   const hasUserProvidedPasswords = Boolean(options?.hasUserProvidedPasswords);
   const retrySavedPasswords = Boolean(options?.retrySavedPasswords);
+  const retryFailedAttachments = Boolean(options?.retryFailedAttachments);
   let latestHintUpdatedMs = NaN;
   try {
     const hintsTable = supabaseAdmin.from("statement_password_hints");
@@ -170,7 +175,9 @@ export async function loadProcessedGmailSkips(
           isPasswordFailure &&
           Number.isFinite(latestHintUpdatedMs) &&
           (!Number.isFinite(updatedAtMs) || latestHintUpdatedMs > updatedAtMs);
-        if (((hasUserProvidedPasswords || retrySavedPasswords) && isPasswordFailure) || hintUpdatedAfterFailure) {
+        if (retryFailedAttachments) {
+          isRetryDeferredOrCapped = false;
+        } else if (((hasUserProvidedPasswords || retrySavedPasswords) && isPasswordFailure) || hintUpdatedAfterFailure) {
           isRetryDeferredOrCapped = false;
         } else if (parserUpgraded) {
           isRetryDeferredOrCapped = false;

@@ -237,9 +237,121 @@ def parse_amount(val: Any) -> Decimal:
         raise InvalidAmountError(f"Invalid monetary amount format: '{val}'") from e
 
 
+_SAME_LINE_OP_RE = re.compile(
+    r"(?im)(?:opening\s*balance|brought\s*forward)(?:[ \t]*\([^)\n]*\)|[ \t]+(?:as\s+on|on)[ \t]+[^\n:]{1,25})?[ \t]*[:\-]?[ \t]*(?:rs\.?|inr|₹)?[ \t]*(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})\b"
+)
+_SAME_LINE_CL_RE = re.compile(
+    r"(?im)(?:closing\s*balance|carried\s*forward)(?:[ \t]*\([^)\n]*\)|[ \t]+(?:as\s+on|on)[ \t]+[^\n:]{1,25})?[ \t]*[:\-]?[ \t]*(?:rs\.?|inr|₹)?[ \t]*(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})\b"
+)
+_MONEY_VAL_RE = re.compile(r"(?:rs\.?|inr|₹)?[ \t]*(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})\b", re.IGNORECASE)
+_PURE_NUMERIC_LINE_RE = re.compile(r"^(?:rs\.?|inr|₹)?[ \t]*-?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?[ \t]*(?:cr\.?|dr\.?)?$", re.IGNORECASE)
+_SUMMARY_HEADER_TOKEN_RE = re.compile(
+    r"\b(?:opening|closing|brought\s*forward|carried\s*forward|debit|credit|withdrawal|deposit|count|balance)\b",
+    re.IGNORECASE,
+)
+
+
+def _try_parse_sbi_amount(raw: str) -> Optional[Decimal]:
+    try:
+        return parse_amount(raw)
+    except InvalidAmountError:
+        return None
+
+
+def _extract_sbi_opening_closing_balances(full_text: str) -> tuple[Optional[Decimal], Optional[Decimal]]:
+    """
+    Extracts Opening and Closing balances from SBI statement text without crossing
+    newlines into another column's value (e.g., tabular/stacked headers where
+    'Closing Balance' sits directly above the Opening Balance value).
+    """
+    if not full_text:
+        return None, None
+
+    explicit_open: Optional[Decimal] = None
+    explicit_close: Optional[Decimal] = None
+
+    m_op = _SAME_LINE_OP_RE.search(full_text)
+    if m_op:
+        explicit_open = _try_parse_sbi_amount(m_op.group(1))
+
+    m_cl = _SAME_LINE_CL_RE.search(full_text)
+    if m_cl:
+        explicit_close = _try_parse_sbi_amount(m_cl.group(1))
+
+    if explicit_open is not None and explicit_close is not None:
+        return explicit_open, explicit_close
+
+    lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
+
+    # 2-row horizontal summary table: header row mentions both opening and closing
+    for idx in range(len(lines) - 1):
+        low = lines[idx].lower()
+        if ("opening" in low or "brought forward" in low) and ("closing" in low or "carried forward" in low):
+            if _MONEY_VAL_RE.search(lines[idx]):
+                continue
+            nums = [
+                v for v in (_try_parse_sbi_amount(m.group(1)) for m in _MONEY_VAL_RE.finditer(lines[idx + 1]))
+                if v is not None
+            ]
+            if len(nums) >= 2:
+                op_pos = low.find("opening") if "opening" in low else low.find("brought forward")
+                cl_pos = low.find("closing") if "closing" in low else low.find("carried forward")
+                first_is_open = op_pos < cl_pos
+                if explicit_open is None:
+                    explicit_open = nums[0] if first_is_open else nums[-1]
+                if explicit_close is None:
+                    explicit_close = nums[-1] if first_is_open else nums[0]
+                if explicit_open is not None and explicit_close is not None:
+                    return explicit_open, explicit_close
+
+    # Stacked vertical summary header block: consecutive header lines followed by numeric lines
+    i = 0
+    while i < len(lines):
+        if _SUMMARY_HEADER_TOKEN_RE.search(lines[i]) and not _MONEY_VAL_RE.search(lines[i]):
+            j = i
+            while j < len(lines) and _SUMMARY_HEADER_TOKEN_RE.search(lines[j]) and not _MONEY_VAL_RE.search(lines[j]) and (j - i) < 10:
+                j += 1
+            header_block = lines[i:j]
+            if len(header_block) >= 2 and any("opening" in h.lower() or "closing" in h.lower() for h in header_block):
+                k = j
+                val_lines: List[str] = []
+                while k < len(lines) and len(val_lines) < len(header_block) and _PURE_NUMERIC_LINE_RE.match(lines[k]):
+                    val_lines.append(lines[k])
+                    k += 1
+                if len(val_lines) == len(header_block):
+                    for hdr, val_str in zip(header_block, val_lines):
+                        h_low = hdr.lower()
+                        if explicit_open is None and ("opening" in h_low or "brought forward" in h_low) and _MONEY_VAL_RE.search(val_str):
+                            explicit_open = _try_parse_sbi_amount(_MONEY_VAL_RE.search(val_str).group(1))
+                        elif explicit_close is None and ("closing" in h_low or "carried forward" in h_low) and _MONEY_VAL_RE.search(val_str):
+                            explicit_close = _try_parse_sbi_amount(_MONEY_VAL_RE.search(val_str).group(1))
+                    if explicit_open is not None and explicit_close is not None:
+                        return explicit_open, explicit_close
+            i = max(i + 1, j)
+        else:
+            i += 1
+
+    # Isolated vertical Label\nAmount fallback (only when not adjacent to another summary label/value)
+    for idx in range(len(lines) - 1):
+        cur_low = lines[idx].lower()
+        nxt = lines[idx + 1]
+        if not _PURE_NUMERIC_LINE_RE.match(nxt) or not _MONEY_VAL_RE.search(nxt):
+            continue
+        prev_is_hdr = idx > 0 and bool(_SUMMARY_HEADER_TOKEN_RE.search(lines[idx - 1])) and not _MONEY_VAL_RE.search(lines[idx - 1])
+        next_is_num = idx + 2 < len(lines) and bool(_PURE_NUMERIC_LINE_RE.match(lines[idx + 2]))
+        if prev_is_hdr or next_is_num:
+            continue
+        if explicit_open is None and re.match(r"^(?:opening\s*balance|brought\s*forward)\b", cur_low):
+            explicit_open = _try_parse_sbi_amount(_MONEY_VAL_RE.search(nxt).group(1))
+        elif explicit_close is None and re.match(r"^(?:closing\s*balance|carried\s*forward)\b", cur_low):
+            explicit_close = _try_parse_sbi_amount(_MONEY_VAL_RE.search(nxt).group(1))
+
+    return explicit_open, explicit_close
+
+
 class SbiBankAdapter(BaseBankAdapter):
     BANK_NAME = "SBI"
-    PARSER_VERSION = "2.1.0"
+    PARSER_VERSION = "2.2.0"
 
     def can_parse(self, content: bytes, filename: str) -> bool:
         fn = filename.lower()
@@ -582,20 +694,8 @@ class SbiBankAdapter(BaseBankAdapter):
                 from .base_adapter import extract_pdf_table_transactions
                 table_txs = extract_pdf_table_transactions(doc, parse_date, parse_amount, InvalidAmountError)
                 if table_txs:
-                    tbl_open = None
-                    m_op = re.search(r"(?i)(?:opening\s*balance|brought\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
-                    if m_op:
-                        try:
-                            tbl_open = parse_amount(m_op.group(1))
-                        except InvalidAmountError:
-                            pass
-                    tbl_close = None
-                    m_cl = re.search(r"(?i)(?:closing\s*balance|carried\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
-                    if m_cl:
-                        try:
-                            tbl_close = parse_amount(m_cl.group(1))
-                        except InvalidAmountError:
-                            pass
+                    tbl_open, tbl_close = _extract_sbi_opening_closing_balances(full_text)
+                    tbl_rep_credits, tbl_rep_debits = extract_pdf_reported_summary_totals(full_text)
                     return self.finalize_statement_parse(
                         filename=filename,
                         file_hash=file_hash,
@@ -605,26 +705,14 @@ class SbiBankAdapter(BaseBankAdapter):
                         transactions=table_txs,
                         explicit_opening_balance=tbl_open,
                         explicit_closing_balance=tbl_close,
+                        reported_total_credits=tbl_rep_credits,
+                        reported_total_debits=tbl_rep_debits,
                         ifsc_code=ifsc,
                     )
                 # Fall back to vertical cell layout (standard in SBI YONO e-statements)
                 return self._parse_vertical_pdf(doc, filename, file_hash, account_number, ifsc)
 
-            explicit_open = None
-            m_op = re.search(r"(?i)(?:opening\s*balance|brought\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
-            if m_op:
-                try:
-                    explicit_open = parse_amount(m_op.group(1))
-                except InvalidAmountError:
-                    pass
-
-            explicit_close = None
-            m_cl = re.search(r"(?i)(?:closing\s*balance|carried\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
-            if m_cl:
-                try:
-                    explicit_close = parse_amount(m_cl.group(1))
-                except InvalidAmountError:
-                    pass
+            explicit_open, explicit_close = _extract_sbi_opening_closing_balances(full_text)
 
             rep_credits, rep_debits = extract_pdf_reported_summary_totals(full_text)
 
@@ -662,7 +750,7 @@ class SbiBankAdapter(BaseBankAdapter):
                 continue
             if tok_up in ("INR", "RS", "RS.", "₹"):
                 continue
-            if tok in ("-", "--", "NIL", "Nil", "N/A", "NA"):
+            if tok in ("-", "--", "NIL", "Nil", "N/A", "NA", "0"):
                 if len(numeric_tokens) == 1:
                     saw_credit_dash = True
                     pending_slot_dir = None
@@ -912,11 +1000,11 @@ class SbiBankAdapter(BaseBankAdapter):
                             amt = parse_amount(clean_tokens[idx_a])
                             upper_cell = clean_tokens[idx_a].upper()
                             narration_end = idx_a
-                            if idx_a == bal_idx - 1 and bal_idx >= 2 and clean_tokens[bal_idx - 2] in ("-", "--", "NIL"):
+                            if idx_a == bal_idx - 1 and bal_idx >= 2 and clean_tokens[bal_idx - 2] in ("-", "--", "NIL", "0"):
                                 direction = "CREDIT"
                                 dir_reason = "EXPLICIT_CREDIT_COLUMN"
                                 narration_end = bal_idx - 2
-                            elif idx_a == bal_idx - 2 and clean_tokens[bal_idx - 1] in ("-", "--", "NIL"):
+                            elif idx_a == bal_idx - 2 and clean_tokens[bal_idx - 1] in ("-", "--", "NIL", "0"):
                                 direction = "DEBIT"
                                 dir_reason = "EXPLICIT_DEBIT_COLUMN"
                                 narration_end = bal_idx - 2
@@ -1000,20 +1088,7 @@ class SbiBankAdapter(BaseBankAdapter):
                 )
             return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from SBI PDF.")
 
-        v_open = None
-        m_v_op = re.search(r"(?i)(?:opening\s*balance|brought\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
-        if m_v_op:
-            try:
-                v_open = parse_amount(m_v_op.group(1))
-            except InvalidAmountError:
-                pass
-        v_close = None
-        m_v_cl = re.search(r"(?i)(?:closing\s*balance|carried\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
-        if m_v_cl:
-            try:
-                v_close = parse_amount(m_v_cl.group(1))
-            except InvalidAmountError:
-                pass
+        v_open, v_close = _extract_sbi_opening_closing_balances(full_text)
 
         v_rep_credits, v_rep_debits = extract_pdf_reported_summary_totals(full_text)
 

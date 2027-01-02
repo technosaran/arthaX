@@ -452,7 +452,7 @@ def test_sbi_pdf_blank_debit_cell_with_rrn_never_reads_rrn_as_amount():
     doc.close()
 
     adapter = SbiBankAdapter()
-    assert adapter.PARSER_VERSION == "2.1.0"
+    assert adapter.PARSER_VERSION == "2.2.0"
     res = adapter.parse(pdf_bytes, "sbi_rrn_blank_debit.pdf")
 
     assert res.success is True
@@ -469,6 +469,63 @@ def test_sbi_pdf_blank_debit_cell_with_rrn_never_reads_rrn_as_amount():
     assert res.transactions[1].amount == Decimal("450.00")
     assert res.transactions[1].balance_after_transaction == Decimal("14550.00")
     assert res.transactions[1].transaction_reference == "987654321"
+
+
+def test_sbi_pdf_tabular_and_stacked_summary_does_not_swap_closing_with_opening():
+    import pymupdf
+
+    # Regression: tabular summary header ending with 'Closing Balance' followed by newline
+    # caused regex '\s*' to cross the line break and read Opening Balance as Closing Balance.
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "STATE BANK OF INDIA",
+        "Account Number: 00000012345678901   IFSC: SBIN0001234",
+        "Statement Summary",
+        "Opening Balance  Dr Count  Cr Count  Debits     Credits    Closing Balance",
+        "12,774.04        1         1         1,000.00   2,456.53   14,230.57",
+        "05/11/2026 05/11/2026 BY TRANSFER SALARY 0 2,456.53 15,230.57",
+        "10/11/2026 10/11/2026 TO TRANSFER RENT 1,000.00 0 14,230.57",
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((40, y), ln, fontsize=9)
+        y += 16
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = SbiBankAdapter().parse(pdf_bytes, "Email_Statement_29112026140435867562.pdf")
+    assert res.success is True
+    assert res.reconciliation_status == "RECONCILED"
+    assert res.metadata.opening_balance == Decimal("12774.04")
+    assert res.metadata.closing_balance == Decimal("14230.57")
+    assert len(res.transactions) == 2
+
+    # Also test vertically stacked header labels (PyMuPDF cell-by-cell extraction)
+    doc2 = pymupdf.open()
+    page2 = doc2.new_page()
+    stacked_lines = [
+        "STATE BANK OF INDIA",
+        "Account Number: 00000012345678901",
+        "Opening Balance",
+        "Closing Balance",
+        "12,774.04",
+        "14,230.57",
+        "05/11/2026 05/11/2026 BY TRANSFER SALARY - 2,456.53 15,230.57",
+        "10/11/2026 10/11/2026 TO TRANSFER RENT 1,000.00 - 14,230.57",
+    ]
+    y = 50
+    for ln in stacked_lines:
+        page2.insert_text((40, y), ln, fontsize=9)
+        y += 16
+    pdf_stacked = doc2.tobytes()
+    doc2.close()
+
+    res2 = SbiBankAdapter().parse(pdf_stacked, "Email_Statement_stacked.pdf")
+    assert res2.success is True
+    assert res2.reconciliation_status == "RECONCILED"
+    assert res2.metadata.opening_balance == Decimal("12774.04")
+    assert res2.metadata.closing_balance == Decimal("14230.57")
 
 
 def test_parser_registry_tries_gemini_fallback_when_best_candidate_discrepant(monkeypatch):

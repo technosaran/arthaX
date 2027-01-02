@@ -122,7 +122,7 @@ export async function fetchUserSavedPan(userId: string): Promise<string | undefi
 export const MAX_ATTACHMENT_PARSE_RETRIES = 3;
 
 export const ACTIVE_STATEMENT_PARSER_VERSIONS: Record<string, string> = {
-  SBI: "2.1.0",
+  SBI: "2.2.0",
   GENERIC_CSV: "2.1.0",
   DEFAULT: "2.0.0",
 };

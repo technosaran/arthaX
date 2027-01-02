@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Card } from "@/components/ui/Card";
+import { CompactIntegrationCard } from "@/components/settings/CompactIntegrationCard";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -157,51 +157,56 @@ export function EmailAlertsCard() {
   };
 
   return (
-    <Card className="p-6 sm:p-7 space-y-5">
-      <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center justify-center shrink-0 shadow-sm">
-            <Bell size={18} />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold tracking-tight">Smart Email Alerts &amp; Digest (Resend)</h2>
-            <p className="text-xs opacity-60">
-              Credit card due reminders, budget threshold overruns, anomaly spikes, and weekly cashflow digest
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <CompactIntegrationCard
+      icon={<Bell size={15} />}
+      iconClassName="bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+      title="Email Alerts & Digest"
+      subtitle="CC due reminders, budget alerts, anomaly spikes, and weekly digest."
+      badge={
+        <div className="flex items-center gap-1.5">
           <Badge variant={configured ? "emerald" : "amber"} size="xs">
             {configured ? "Resend Active" : "API Key Missing"}
           </Badge>
-          {preview && (
-            <Badge variant={preview.totalAlerts > 0 ? "amber" : "neutral"} size="xs">
-              {preview.totalAlerts} Active Alert{preview.totalAlerts === 1 ? "" : "s"}
+          {preview && preview.totalAlerts > 0 && (
+            <Badge variant="amber" size="xs">
+              {preview.totalAlerts} Alert{preview.totalAlerts === 1 ? "" : "s"}
             </Badge>
           )}
         </div>
-      </div>
-
+      }
+      quickActions={
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          icon={<RefreshCw size={11} />}
+          loading={sendingAction === "send_digest"}
+          disabled={!configured || Boolean(sendingAction)}
+          onClick={() => void handleTriggerSend("send_digest")}
+        >
+          Digest
+        </Button>
+      }
+    >
       {preview && (
-        <div className="grid grid-cols-3 gap-2.5 text-center">
-          <div className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
-            <div className="text-base font-bold font-mono text-amber-400">{preview.ccDueCount}</div>
-            <div className="text-[10px] text-[var(--app-muted)] uppercase">CC Due Soon</div>
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="px-2 py-1.5 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+            <span className="text-xs font-bold font-mono text-amber-400 mr-1.5">{preview.ccDueCount}</span>
+            <span className="text-[10px] text-[var(--app-muted)] uppercase">CC Due</span>
           </div>
-          <div className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
-            <div className="text-base font-bold font-mono text-rose-400">{preview.budgetAlertCount}</div>
-            <div className="text-[10px] text-[var(--app-muted)] uppercase">Budget Alerts</div>
+          <div className="px-2 py-1.5 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+            <span className="text-xs font-bold font-mono text-rose-400 mr-1.5">{preview.budgetAlertCount}</span>
+            <span className="text-[10px] text-[var(--app-muted)] uppercase">Budget</span>
           </div>
-          <div className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
-            <div className="text-base font-bold font-mono text-sky-400">{preview.anomalyCount}</div>
-            <div className="text-[10px] text-[var(--app-muted)] uppercase">Spend Spikes</div>
+          <div className="px-2 py-1.5 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+            <span className="text-xs font-bold font-mono text-sky-400 mr-1.5">{preview.anomalyCount}</span>
+            <span className="text-[10px] text-[var(--app-muted)] uppercase">Spikes</span>
           </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-        <label className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+        <label className="flex items-center justify-between px-2.5 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
           <span className="font-semibold">Enable Automated Alerts</span>
           <input
             type="checkbox"
@@ -210,8 +215,8 @@ export function EmailAlertsCard() {
             className="rounded accent-emerald-500 cursor-pointer"
           />
         </label>
-        <label className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
-          <span>Credit Card Due Reminders (&le;5d)</span>
+        <label className="flex items-center justify-between px-2.5 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
+          <span>CC Due Reminders (&le;5d)</span>
           <input
             type="checkbox"
             checked={prefs.creditCardDue}
@@ -219,8 +224,8 @@ export function EmailAlertsCard() {
             className="rounded accent-emerald-500 cursor-pointer"
           />
         </label>
-        <label className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
-          <span>Budget Warning &amp; Overrun Alerts</span>
+        <label className="flex items-center justify-between px-2.5 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
+          <span>Budget Overrun Alerts</span>
           <input
             type="checkbox"
             checked={prefs.budgetAlerts}
@@ -228,8 +233,8 @@ export function EmailAlertsCard() {
             className="rounded accent-emerald-500 cursor-pointer"
           />
         </label>
-        <label className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
-          <span>Spending Spikes &amp; Weekly Digest</span>
+        <label className="flex items-center justify-between px-2.5 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] cursor-pointer">
+          <span>Spikes &amp; Weekly Digest</span>
           <input
             type="checkbox"
             checked={prefs.anomalyAlerts && prefs.weeklyDigest}
@@ -241,7 +246,7 @@ export function EmailAlertsCard() {
         </label>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
         <Input
           label="Recipient Email (defaults to account email)"
           type="email"
@@ -250,38 +255,38 @@ export function EmailAlertsCard() {
           onChange={(e) => setEmailInput(e.target.value)}
           leftIcon={<Mail size={13} />}
         />
-        <div className="flex flex-wrap items-center gap-2 justify-end">
+        <div className="flex flex-wrap items-center gap-1.5 justify-end">
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
             loading={saving}
             disabled={loading}
             onClick={() => void handleSavePrefs(prefs)}
           >
-            Save Preferences
+            Save
           </Button>
           <Button
             type="button"
             variant="outline"
-            size="sm"
-            icon={<Send size={13} />}
+            size="xs"
+            icon={<Send size={12} />}
             loading={sendingAction === "send_test"}
             disabled={!configured || Boolean(sendingAction)}
             onClick={() => void handleTriggerSend("send_test")}
           >
-            Send Test
+            Test
           </Button>
           <Button
             type="button"
             variant="primary"
-            size="sm"
-            icon={<RefreshCw size={13} />}
+            size="xs"
+            icon={<RefreshCw size={12} />}
             loading={sendingAction === "send_digest"}
             disabled={!configured || Boolean(sendingAction)}
             onClick={() => void handleTriggerSend("send_digest")}
           >
-            Send Digest Now
+            Send Digest
           </Button>
         </div>
       </div>
@@ -292,6 +297,6 @@ export function EmailAlertsCard() {
           {recipientEmail ? ` • To ${recipientEmail}` : ""}
         </p>
       )}
-    </Card>
+    </CompactIntegrationCard>
   );
 }

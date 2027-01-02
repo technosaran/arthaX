@@ -73,6 +73,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -1612,10 +1613,31 @@ export default function ExpensesSection() {
         isOpen={isModalOpen}
         onClose={() => !submitting && setIsModalOpen(false)}
         title="Edit Expense"
-        size="md"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setIsModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="expense-edit-form"
+              variant="danger"
+              size="sm"
+              loading={submitting}
+            >
+              Update Expense
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSubmitExpense} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <form id="expense-edit-form" onSubmit={handleSubmitExpense} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="Expense Title / Merchant *"
               placeholder="e.g. Swiggy, Rent, DMart"
@@ -1636,9 +1658,17 @@ export default function ExpensesSection() {
               required
               leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
             />
+
+            <Input
+              label="Expense Date *"
+              type="date"
+              value={expenseDate}
+              onChange={(e) => setExpenseDate(e.target.value)}
+              required
+            />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Select
               label="Category"
               value={category}
@@ -1662,38 +1692,35 @@ export default function ExpensesSection() {
                 </option>
               ))}
             </Select>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
-            <Input
-              label="Expense Date"
-              type="date"
-              value={expenseDate}
-              onChange={(e) => setExpenseDate(e.target.value)}
-              required
-            />
-
-            <div />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
               label="Notes"
               placeholder="Optional receipt ref or context"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
             />
+          </div>
+
+          <OptionalFormSection
+            key={editingExpense?.id ?? "closed-expense"}
+            title="Splits, Refunds, Tags & Auto-Rule (Optional)"
+            summary="Split categories, refund offset, exclude, tags"
+            defaultOpen={Boolean(
+              isSplitMode ||
+                excludeFromCashflow ||
+                refundIncomeId ||
+                (Number(refundAmountInput) || 0) > 0 ||
+                rememberRule
+            )}
+          >
             <Input
               label="Tags (comma-separated)"
               placeholder="e.g. reimbursable, office, travel"
               value={tagsInput}
               onChange={(e) => setTagsInput(e.target.value)}
             />
-          </div>
 
-          {/* Split Categories, Refund Offset & Exclude Controls */}
-          <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <label className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)] cursor-pointer">
                 <input
                   type="checkbox"
@@ -1867,63 +1894,44 @@ export default function ExpensesSection() {
                 ))}
               </Select>
             </div>
-          </div>
 
-          {editingExpense && (
-            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2">
-              <label className="flex items-center gap-2 text-xs font-medium text-[var(--app-fg)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={rememberRule}
-                  onChange={(e) => setRememberRule(e.target.checked)}
-                  className="rounded accent-emerald-500 cursor-pointer"
-                />
-                <span>
-                  Always categorize matching past &amp; future transactions as{" "}
-                  <strong className="text-emerald-400">{category}</strong>
-                </span>
-              </label>
-
-              {rememberRule && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                  <Select
-                    label="Match By"
-                    value={ruleField}
-                    onChange={(e) => setRuleField(e.target.value as "UPI_VPA" | "NARATION_CONTAINS")}
-                    options={[
-                      { value: "UPI_VPA", label: "UPI VPA (@handle)" },
-                      { value: "NARATION_CONTAINS", label: "Narration / Payee Contains" },
-                    ]}
+            {editingExpense && (
+              <div className="pt-1 border-t border-[var(--app-border-subtle)] space-y-2">
+                <label className="flex items-center gap-2 text-xs font-medium text-[var(--app-fg)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rememberRule}
+                    onChange={(e) => setRememberRule(e.target.checked)}
+                    className="rounded accent-emerald-500 cursor-pointer"
                   />
-                  <Input
-                    label="Match Pattern"
-                    placeholder="e.g. landlord@okicici or KIRANA"
-                    value={rulePattern}
-                    onChange={(e) => setRulePattern(e.target.value)}
-                  />
-                </div>
-              )}
-            </div>
-          )}
+                  <span>
+                    Always categorize matching past &amp; future transactions as{" "}
+                    <strong className="text-emerald-400">{category}</strong>
+                  </span>
+                </label>
 
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="danger"
-              size="sm"
-              loading={submitting}
-            >
-              Update Expense
-            </Button>
-          </div>
+                {rememberRule && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <Select
+                      label="Match By"
+                      value={ruleField}
+                      onChange={(e) => setRuleField(e.target.value as "UPI_VPA" | "NARATION_CONTAINS")}
+                      options={[
+                        { value: "UPI_VPA", label: "UPI VPA (@handle)" },
+                        { value: "NARATION_CONTAINS", label: "Narration / Payee Contains" },
+                      ]}
+                    />
+                    <Input
+                      label="Match Pattern"
+                      placeholder="e.g. landlord@okicici or KIRANA"
+                      value={rulePattern}
+                      onChange={(e) => setRulePattern(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </OptionalFormSection>
         </form>
       </Modal>
 

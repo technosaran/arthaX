@@ -51,6 +51,7 @@ import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
@@ -1806,8 +1807,18 @@ export default function MutualFundsSection() {
             : "Search live AMFI scheme directory to auto-fill scheme code, AMC, and SEBI category."
         }
         size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="outline" size="sm" type="button" disabled={savingMf} onClick={() => setMfModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" type="submit" form="mf-edit-form" disabled={savingMf}>
+              {savingMf ? "Saving..." : editingMf ? "Save Changes" : "Add Mutual Fund"}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSaveMf} className="space-y-4">
+        <form id="mf-edit-form" onSubmit={handleSaveMf} className="space-y-3">
           {!editingMf && (
             <div className="relative">
               <Input
@@ -1846,7 +1857,7 @@ export default function MutualFundsSection() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="AMFI Scheme Code *"
               placeholder="e.g. 122639"
@@ -1865,66 +1876,7 @@ export default function MutualFundsSection() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Input
-              label="Fund House (AMC)"
-              placeholder="e.g. PPFAS Mutual Fund"
-              value={mfFundHouse}
-              onChange={(e) => setMfFundHouse(e.target.value)}
-            />
-            <Input
-              label="Category"
-              placeholder="e.g. Flexi Cap, ELSS, Index"
-              value={mfCategory}
-              onChange={(e) => setMfCategory(e.target.value)}
-            />
-            <Input
-              label="Folio Number"
-              placeholder="e.g. COIN_DEMAT"
-              value={mfFolioNumber}
-              onChange={(e) => setMfFolioNumber(e.target.value)}
-            />
-          </div>
-
-          {!editingMf && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
-                  Plan Type
-                </label>
-                <select
-                  value={mfPlanType}
-                  onChange={(e) => setMfPlanType(e.target.value as "Direct" | "Regular")}
-                  className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
-                >
-                  <option value="Direct">Direct</option>
-                  <option value="Regular">Regular</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
-                  Option
-                </label>
-                <select
-                  value={mfDividendOption}
-                  onChange={(e) => setMfDividendOption(e.target.value as "Growth" | "IDCW" | "Bonus")}
-                  className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
-                >
-                  <option value="Growth">Growth</option>
-                  <option value="IDCW">IDCW</option>
-                  <option value="Bonus">Bonus</option>
-                </select>
-              </div>
-              <Input
-                label="Allotment Date"
-                type="date"
-                value={mfTxDate}
-                onChange={(e) => setMfTxDate(e.target.value)}
-              />
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="Units Held *"
               type="number"
@@ -1956,76 +1908,133 @@ export default function MutualFundsSection() {
             />
           </div>
 
-          <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card-elevated)]/40 p-3.5 space-y-3">
-            <label className="flex items-center gap-2.5 text-xs font-semibold text-[var(--app-fg)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={mfIsSipActive}
-                onChange={(e) => setMfIsSipActive(e.target.checked)}
-                className="rounded border-[var(--app-border)]"
-              />
-              <span>Active Systematic Investment Plan (SIP)</span>
-            </label>
-            {mfIsSipActive && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <Input
-                  label="SIP Amount (INR)"
-                  type="number"
-                  step="any"
-                  min="0"
-                  placeholder="5000"
-                  value={mfSipAmount}
-                  onChange={(e) => setMfSipAmount(e.target.value)}
-                />
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
-                    Frequency
-                  </label>
-                  <select
-                    value={mfSipFrequency}
-                    onChange={(e) => setMfSipFrequency(e.target.value as "WEEKLY" | "MONTHLY" | "QUARTERLY")}
-                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
-                  >
-                    <option value="MONTHLY">MONTHLY</option>
-                    <option value="WEEKLY">WEEKLY</option>
-                    <option value="QUARTERLY">QUARTERLY</option>
-                  </select>
-                </div>
-                <Input
-                  label="SIP Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  value={mfSipDay}
-                  onChange={(e) => setMfSipDay(e.target.value)}
-                />
-                <Input
-                  label="Annual Step-Up %"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={mfSipStepUp}
-                  onChange={(e) => setMfSipStepUp(e.target.value)}
-                />
+          {!editingMf && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                  Plan Type
+                </label>
+                <select
+                  value={mfPlanType}
+                  onChange={(e) => setMfPlanType(e.target.value as "Direct" | "Regular")}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                >
+                  <option value="Direct">Direct</option>
+                  <option value="Regular">Regular</option>
+                </select>
               </div>
-            )}
-          </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                  Option
+                </label>
+                <select
+                  value={mfDividendOption}
+                  onChange={(e) => setMfDividendOption(e.target.value as "Growth" | "IDCW" | "Bonus")}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                >
+                  <option value="Growth">Growth</option>
+                  <option value="IDCW">IDCW</option>
+                  <option value="Bonus">Bonus</option>
+                </select>
+              </div>
+              <Input
+                label="Allotment Date"
+                type="date"
+                value={mfTxDate}
+                onChange={(e) => setMfTxDate(e.target.value)}
+              />
+            </div>
+          )}
 
-          <Input
-            label="Sub-category / Notes"
-            placeholder="ELSS Lock-in details, goal tag..."
-            value={mfNotes}
-            onChange={(e) => setMfNotes(e.target.value)}
-          />
+          <OptionalFormSection
+            key={editingMf?.id ?? (mfModalOpen ? "create-mf" : "closed-mf")}
+            title="Folio, SIP & Extra Details (Optional)"
+            summary="AMC, category, folio #, SIP schedule, notes"
+            defaultOpen={Boolean(mfIsSipActive)}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <Input
+                label="Fund House (AMC)"
+                placeholder="e.g. PPFAS Mutual Fund"
+                value={mfFundHouse}
+                onChange={(e) => setMfFundHouse(e.target.value)}
+              />
+              <Input
+                label="Category"
+                placeholder="e.g. Flexi Cap, ELSS, Index"
+                value={mfCategory}
+                onChange={(e) => setMfCategory(e.target.value)}
+              />
+              <Input
+                label="Folio Number"
+                placeholder="e.g. COIN_DEMAT"
+                value={mfFolioNumber}
+                onChange={(e) => setMfFolioNumber(e.target.value)}
+              />
+            </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" disabled={savingMf} onClick={() => setMfModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" size="sm" type="submit" disabled={savingMf}>
-              {savingMf ? "Saving..." : editingMf ? "Save Changes" : "Add Mutual Fund"}
-            </Button>
-          </div>
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]/50 p-2.5 space-y-2.5">
+              <label className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mfIsSipActive}
+                  onChange={(e) => setMfIsSipActive(e.target.checked)}
+                  className="rounded border-[var(--app-border)]"
+                />
+                <span>Active Systematic Investment Plan (SIP)</span>
+              </label>
+              {mfIsSipActive && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <Input
+                    label="SIP Amount (INR)"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="5000"
+                    value={mfSipAmount}
+                    onChange={(e) => setMfSipAmount(e.target.value)}
+                  />
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                      Frequency
+                    </label>
+                    <select
+                      value={mfSipFrequency}
+                      onChange={(e) => setMfSipFrequency(e.target.value as "WEEKLY" | "MONTHLY" | "QUARTERLY")}
+                      className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                    >
+                      <option value="MONTHLY">MONTHLY</option>
+                      <option value="WEEKLY">WEEKLY</option>
+                      <option value="QUARTERLY">QUARTERLY</option>
+                    </select>
+                  </div>
+                  <Input
+                    label="SIP Day (1-31)"
+                    type="number"
+                    min="1"
+                    max="31"
+                    value={mfSipDay}
+                    onChange={(e) => setMfSipDay(e.target.value)}
+                  />
+                  <Input
+                    label="Annual Step-Up %"
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={mfSipStepUp}
+                    onChange={(e) => setMfSipStepUp(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+
+            <Input
+              label="Sub-category / Notes"
+              placeholder="ELSS Lock-in details, goal tag..."
+              value={mfNotes}
+              onChange={(e) => setMfNotes(e.target.value)}
+            />
+          </OptionalFormSection>
         </form>
       </Modal>
 

@@ -986,7 +986,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
             success: false,
             import_eligible: false,
             reconciliation_status: "DISCREPANCY",
-            parser_version: "2.1.0",
+            parser_version: "2.2.0",
             file_name: "sbi_retry_upgrade.pdf",
             file_hash: "hash-sbi-retry-upgrade",
             message_id: "gmail_sbi_old_parser",
@@ -1027,7 +1027,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
               updated_at: new Date(Date.now() - 48 * 3600_000).toISOString(),
               metadata: { parser_version: "2.0.0" },
             },
-            // 2. In backoff window (<1h since retry 1 on 2.1.0 for SBI) -> MUST be skipped
+            // 2. In backoff window (<1h since retry 1 on 2.2.0 for SBI) -> MUST be skipped
             {
               message_id: "gmail_sbi_backoff",
               attachment_id: "att_sbi_backoff",
@@ -1036,9 +1036,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
               error_code: "DISCREPANCY",
               retry_count: 1,
               updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
-              metadata: { parser_version: "2.1.0" },
+              metadata: { parser_version: "2.2.0" },
             },
-            // 3. Previously capped on old SBI parser 2.0.0, now 2.1.0 -> MUST NOT be skipped!
+            // 3. Previously capped on old SBI parser 2.1.0, now 2.2.0 -> MUST NOT be skipped!
             {
               message_id: "gmail_sbi_old_parser",
               attachment_id: "att_sbi_old_parser",
@@ -1047,7 +1047,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
               error_code: "DISCREPANCY",
               retry_count: 3,
               updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
-              metadata: { parser_version: "2.0.0" },
+              metadata: { parser_version: "2.1.0" },
             },
           ],
           onUpsert: (data) => recordedJobs.push(data),
@@ -1063,13 +1063,13 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(sentBody.skip_message_ids).toContain("gmail_sbi_backoff");
     expect(sentBody.skip_message_ids).not.toContain("gmail_sbi_old_parser");
 
-    // Failed retry on new parser version 2.1.0 resets retry_count to 1 and records parser_version
+    // Failed retry on new parser version 2.2.0 resets retry_count to 1 and records parser_version
     expect(recordedJobs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           message_id: "gmail_sbi_old_parser",
           retry_count: 1,
-          metadata: expect.objectContaining({ parser_version: "2.1.0" }),
+          metadata: expect.objectContaining({ parser_version: "2.2.0" }),
         }),
       ])
     );
@@ -1443,5 +1443,75 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         process.env.SERVICE_DELEGATION_SECRET = prevSecret;
       }
     }
+  });
+
+  it("un-skips non-terminal failed/discrepant jobs when retryFailedAttachments is true while keeping reconciled/dismissed skipped", async () => {
+    resetGmailSyncGuardsForTests();
+    const uid = "usr-retry-failed-banner";
+    const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: "COMPLETED", statements: [], alert_transactions: [] }),
+    } as Response);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-retry-failed",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        });
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          queryData: [
+            {
+              message_id: "gmail_failed_capped",
+              attachment_id: "att_failed",
+              filename: "Email_Statement_29112026140435867562.pdf",
+              bank_name: "SBI",
+              status: "FAILED",
+              error_code: "DISCREPANCY",
+              retry_count: 3,
+              updated_at: new Date().toISOString(),
+              metadata: { parser_version: "2.2.0" },
+            },
+            {
+              message_id: "gmail_reconciled",
+              attachment_id: "att_reconciled",
+              filename: "reconciled.pdf",
+              bank_name: "SBI",
+              status: "RECONCILED",
+              error_code: null,
+              retry_count: 0,
+              updated_at: new Date().toISOString(),
+              metadata: {},
+            },
+            {
+              message_id: "gmail_dismissed",
+              attachment_id: "att_dismissed",
+              filename: "dismissed.pdf",
+              bank_name: "SBI",
+              status: "FAILED",
+              error_code: "DISMISSED",
+              retry_count: 1,
+              updated_at: new Date().toISOString(),
+              metadata: { dismissed: true },
+            },
+          ],
+        });
+      }
+      return createChainedMock();
+    });
+
+    await syncUserGmailStatements(uid, { retryFailedAttachments: true });
+
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+    expect(sentBody.skip_message_ids).not.toContain("gmail_failed_capped");
+    expect(sentBody.skip_message_ids).toContain("gmail_reconciled");
+    expect(sentBody.skip_message_ids).toContain("gmail_dismissed");
   });
 });

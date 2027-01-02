@@ -93,6 +93,7 @@ import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { formatDisplayDate } from "@/utils/monthUtils";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 
 // Types
@@ -1250,11 +1251,21 @@ export default function FnoSection() {
             : "Record an open Options (CE/PE) or Futures position with automatic Zerodha charge computation."
         }
         size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={savingPos} onClick={() => setIsPosModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="fno-pos-form" variant="primary" size="sm" disabled={savingPos}>
+              {savingPos ? "Saving..." : editingPos ? "Save Changes" : "Log F&O Contract"}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSavePosition} className="space-y-3.5">
+        <form id="fno-pos-form" onSubmit={handleSavePosition} className="space-y-3">
           {!editingPos && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <Input
                   label="Underlying Symbol *"
                   placeholder="e.g. NIFTY, BANKNIFTY, RELIANCE"
@@ -1269,7 +1280,7 @@ export default function FnoSection() {
                   <select
                     value={fnoInstrumentType}
                     onChange={(e) => setFnoInstrumentType(e.target.value as "CE" | "PE" | "FUT")}
-                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
                   >
                     <option value="CE">Call Option (CE)</option>
                     <option value="PE">Put Option (PE)</option>
@@ -1285,7 +1296,7 @@ export default function FnoSection() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 <Input
                   label="Strike Price"
                   type="number"
@@ -1302,7 +1313,7 @@ export default function FnoSection() {
                   <select
                     value={fnoSide}
                     onChange={(e) => setFnoSide(e.target.value as "BUY" | "SELL")}
-                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
                   >
                     <option value="BUY">BUY (Long)</option>
                     <option value="SELL">SELL (Short)</option>
@@ -1315,12 +1326,15 @@ export default function FnoSection() {
                   <select
                     value={fnoProduct}
                     onChange={(e) => setFnoProduct(e.target.value as "NRML" | "MIS" | "CNC")}
-                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
                   >
                     <option value="NRML">NRML (Carryforward)</option>
                     <option value="MIS">MIS (Intraday)</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <Input
                   label="Avg Entry Price *"
                   type="number"
@@ -1330,9 +1344,6 @@ export default function FnoSection() {
                   onChange={(e) => setFnoAvgPrice(e.target.value)}
                   required
                 />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
                   label="Lot Size (Units / Lot)"
                   type="number"
@@ -1352,74 +1363,103 @@ export default function FnoSection() {
             </>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Input
-              label="Strategy Label"
-              placeholder="e.g. Bull Call Spread, Hedge"
-              value={fnoStrategyName}
-              onChange={(e) => setFnoStrategyName(e.target.value)}
-            />
-            <Input
-              label="Target Price"
-              type="number"
-              step="0.05"
-              value={fnoTargetPrice}
-              onChange={(e) => setFnoTargetPrice(e.target.value)}
-            />
-            <Input
-              label="Stop Loss"
-              type="number"
-              step="0.05"
-              value={fnoStopLoss}
-              onChange={(e) => setFnoStopLoss(e.target.value)}
-            />
-          </div>
+          {editingPos && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <Input
+                label="Strategy Label"
+                placeholder="e.g. Bull Call Spread"
+                value={fnoStrategyName}
+                onChange={(e) => setFnoStrategyName(e.target.value)}
+              />
+              <Input
+                label="Target Price"
+                type="number"
+                step="0.05"
+                value={fnoTargetPrice}
+                onChange={(e) => setFnoTargetPrice(e.target.value)}
+              />
+              <Input
+                label="Stop Loss"
+                type="number"
+                step="0.05"
+                value={fnoStopLoss}
+                onChange={(e) => setFnoStopLoss(e.target.value)}
+              />
+            </div>
+          )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Input
-              label="Margin Deployed (INR, optional)"
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="Broker / user margin"
-              value={fnoMargin}
-              onChange={(e) => setFnoMargin(e.target.value)}
-            />
-            <Input
-              label="Underlying Spot (optional)"
-              type="number"
-              step="0.05"
-              min="0"
-              placeholder="e.g. 24000"
-              value={fnoUnderlyingSpot}
-              onChange={(e) => setFnoUnderlyingSpot(e.target.value)}
-            />
-            <Input
-              label="Implied Volatility % (optional)"
-              type="number"
-              step="0.1"
-              min="0"
-              placeholder="e.g. 15.5"
-              value={fnoImpliedVolPct}
-              onChange={(e) => setFnoImpliedVolPct(e.target.value)}
-            />
-          </div>
+          <OptionalFormSection
+            key={editingPos?.id ?? (isPosModalOpen ? "create-fno" : "closed-fno")}
+            title={
+              editingPos
+                ? "Margin, Spot, IV% & Notes (Optional)"
+                : "Strategy, Targets, Margin & Greeks (Optional)"
+            }
+            summary="Strategy tag, target/SL, margin, spot, IV%, notes"
+            defaultOpen={Boolean(editingPos && (fnoMargin || fnoUnderlyingSpot || fnoImpliedVolPct || fnoNotes))}
+          >
+            {!editingPos && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <Input
+                  label="Strategy Label"
+                  placeholder="e.g. Bull Call Spread"
+                  value={fnoStrategyName}
+                  onChange={(e) => setFnoStrategyName(e.target.value)}
+                />
+                <Input
+                  label="Target Price"
+                  type="number"
+                  step="0.05"
+                  value={fnoTargetPrice}
+                  onChange={(e) => setFnoTargetPrice(e.target.value)}
+                />
+                <Input
+                  label="Stop Loss"
+                  type="number"
+                  step="0.05"
+                  value={fnoStopLoss}
+                  onChange={(e) => setFnoStopLoss(e.target.value)}
+                />
+              </div>
+            )}
 
-          <Input
-            label="Trade Thesis / Notes"
-            placeholder="IV crush setup, weekly expiry hedge..."
-            value={fnoNotes}
-            onChange={(e) => setFnoNotes(e.target.value)}
-          />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <Input
+                label="Margin Deployed (INR)"
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="Broker / user margin"
+                value={fnoMargin}
+                onChange={(e) => setFnoMargin(e.target.value)}
+              />
+              <Input
+                label="Underlying Spot"
+                type="number"
+                step="0.05"
+                min="0"
+                placeholder="e.g. 24000"
+                value={fnoUnderlyingSpot}
+                onChange={(e) => setFnoUnderlyingSpot(e.target.value)}
+              />
+              <Input
+                label="Implied Volatility %"
+                type="number"
+                step="0.1"
+                min="0"
+                placeholder="e.g. 15.5"
+                value={fnoImpliedVolPct}
+                onChange={(e) => setFnoImpliedVolPct(e.target.value)}
+              />
+            </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button type="button" variant="outline" size="sm" disabled={savingPos} onClick={() => setIsPosModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={savingPos}>
-              {savingPos ? "Saving..." : editingPos ? "Save Changes" : "Log F&O Contract"}
-            </Button>
-          </div>
+            <Input
+              label="Trade Thesis / Notes"
+              placeholder="IV crush setup, weekly expiry hedge..."
+              value={fnoNotes}
+              onChange={(e) => setFnoNotes(e.target.value)}
+            />
+          </OptionalFormSection>
         </form>
       </Modal>
 

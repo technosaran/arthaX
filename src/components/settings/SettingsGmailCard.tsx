@@ -10,10 +10,9 @@ import {
   Lock,
   Mail,
   RefreshCw,
-  Zap,
 } from "lucide-react";
+import { CompactIntegrationCard } from "@/components/settings/CompactIntegrationCard";
 import { Button } from "@/components/ui/Button";
-import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import BankLogo from "@/components/BankLogo";
 
@@ -109,41 +108,53 @@ export function SettingsGmailCard({
   onOpenPasswordUnlock,
 }: SettingsGmailCardProps) {
   return (
-    <Card className="p-6 sm:p-7 space-y-6">
-      <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/25 flex items-center justify-center flex-shrink-0 shadow-sm">
-            <Mail size={20} className="text-rose-500" />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold tracking-tight">Gmail Bank Statement Discovery</h2>
-            <p className="text-xs text-[var(--app-fg-muted)]">
-              Auto-discover monthly e-statements (SBI, HDFC, ICICI, etc.) and automatically create account cards
-            </p>
-          </div>
-        </div>
-
-        <div>
-          {loadingGmail ? (
-            <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
-              <Loader2 size={11} className="animate-spin text-rose-700 dark:text-rose-500" />
-              <span>Checking...</span>
-            </Badge>
-          ) : gmailStatus.connected ? (
-            gmailStatus.syncStatus === "EXPIRED" ? (
-              <Badge variant="amber" dot>
-                Session Expired: {gmailStatus.email}
-              </Badge>
+    <CompactIntegrationCard
+      icon={<Mail size={15} className="text-rose-500" />}
+      iconClassName="bg-rose-500/10 text-rose-500 border-rose-500/25"
+      title="Gmail Statements"
+      subtitle="Auto-discover monthly bank & investment e-statements."
+      badge={
+        loadingGmail ? (
+          <Badge variant="neutral" size="xs" className="animate-pulse flex items-center gap-1">
+            <Loader2 size={10} className="animate-spin text-rose-700 dark:text-rose-500" />
+            <span>Checking...</span>
+          </Badge>
+        ) : gmailStatus.connected ? (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {gmailStatus.syncStatus === "EXPIRED" ? (
+              <Badge variant="amber" dot size="xs">Expired: {gmailStatus.email}</Badge>
             ) : (
-              <Badge variant="emerald" dot>
-                Connected: {gmailStatus.email}
+              <Badge variant="emerald" dot size="xs">{gmailStatus.email}</Badge>
+            )}
+            {pendingAttachments && pendingAttachments.passwordRequiredCount > 0 && (
+              <Badge variant="amber" size="xs">
+                {pendingAttachments.passwordRequiredCount} Locked
               </Badge>
-            )
-          ) : (
-            <Badge variant="neutral">Not Linked</Badge>
-          )}
-        </div>
-      </div>
+            )}
+          </div>
+        ) : (
+          <Badge variant="neutral" size="xs">Not Linked</Badge>
+        )
+      }
+      quickActions={
+        gmailStatus.connected ? (
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={syncingGmail}
+            onClick={handleSyncGmail}
+            className="gap-1"
+          >
+            <RefreshCw size={11} className={syncingGmail ? "animate-spin" : ""} />
+            <span>{syncingGmail ? "Syncing..." : "Sync"}</span>
+          </Button>
+        ) : (
+          <Button variant="primary" size="xs" onClick={handleGoogleOAuthConnect}>
+            Connect
+          </Button>
+        )
+      }
+    >
 
       {gmailStatus.connected ? (
         <div className="space-y-4">
@@ -410,63 +421,27 @@ export function SettingsGmailCard({
           )}
         </div>
       ) : (
-        <div className="space-y-4">
-          <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] text-xs space-y-2">
-            <div className="font-semibold flex items-center gap-1.5 text-[var(--app-foreground)]">
-              <Zap size={13} className="text-amber-700 dark:text-amber-400" />
-              <span>How Gmail Automated Statement Discovery Works:</span>
+        <div className="flex items-center justify-between flex-wrap gap-2.5 text-xs">
+          <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center gap-2 flex-wrap">
+            <div className="flex items-center -space-x-1.5">
+              {["SBI", "HDFC", "ICICI", "Axis", "Kotak", "Indian Bank"].map((bankName) => (
+                <div key={bankName} className="ring-1 ring-[var(--app-card)] rounded-md">
+                  <BankLogo name={bankName} size={16} />
+                </div>
+              ))}
             </div>
-            <ol className="list-decimal list-inside space-y-1.5 text-[var(--app-fg-muted)] text-[11px] leading-relaxed">
-              <li>Click <strong>Connect with Google</strong> below to authorize statement read access with Google OAuth.</li>
-              <li>ArthaX automatically discovers incoming bank e-statements (SBI, HDFC, ICICI, Axis, Kotak, PNB &amp; more).</li>
-              <li>Statements are automatically unlocked in the background using your basic details saved in <strong>Profile &amp; Identity</strong> (without repeated password prompts).</li>
-              <li>Account cards, transactions, and live balances are created and reconciled automatically.</li>
-            </ol>
+            <span>Supports SBI, HDFC, ICICI, Axis, Kotak, PNB &amp; more</span>
           </div>
-
-          <div className="flex items-center justify-between flex-wrap gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
-            <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center gap-2 flex-wrap">
-              <div className="flex items-center -space-x-1.5">
-                {["SBI", "HDFC", "ICICI", "Axis", "Kotak", "Indian Bank"].map((bankName) => (
-                  <div key={bankName} className="ring-1 ring-[var(--app-card)] rounded-md">
-                    <BankLogo name={bankName} size={18} />
-                  </div>
-                ))}
-              </div>
-              <span>Supports SBI, HDFC, ICICI, Axis, Kotak, PNB, Canara &amp; more</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="primary"
-                size="md"
-                onClick={handleGoogleOAuthConnect}
-                className="gap-2.5 shadow-sm px-4 font-semibold"
-              >
-                <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
-                  <path
-                    fill="#4285F4"
-                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                  />
-                </svg>
-                <span>Connect with Google</span>
-              </Button>
-            </div>
-          </div>
+          <Button
+            variant="primary"
+            size="xs"
+            onClick={handleGoogleOAuthConnect}
+            className="gap-1.5 font-semibold"
+          >
+            <span>Connect with Google</span>
+          </Button>
         </div>
       )}
-    </Card>
+    </CompactIntegrationCard>
   );
 }

@@ -491,7 +491,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       )}
 
       {/* Navigation Sub-Tabs */}
-      <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] overflow-x-auto max-w-full">
+      <div className="flex w-fit max-w-full items-center gap-1.5 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveView("holdings")}

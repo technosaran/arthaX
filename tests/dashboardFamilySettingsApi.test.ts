@@ -361,6 +361,86 @@ describe("Dashboard, Family & User Settings BFF API Routes", () => {
       });
       expect((recorders[4].updated as { current_spending: number }).current_spending).toBe(2500);
     });
+
+    it("preserves category on GET /api/v1/family and supports assign_transfer linking", async () => {
+      const recorders: ChainRecorder[] = [];
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "family_members") {
+          return createChain(
+            table,
+            { data: [{ id: UUID_1, name: "Mom", monthly_allowance: 5000, current_spending: 0 }], error: null },
+            recorders
+          );
+        }
+        if (table === "accounts") {
+          return createChain(table, { data: [], error: null }, recorders);
+        }
+        return createChain(
+          table,
+          {
+            data: [
+              {
+                id: UUID_2,
+                amount: 3700,
+                expense_date: "2026-11-18",
+                title: "UPI Transfer",
+                category: "Family & Child Care",
+                tags: [],
+              },
+            ],
+            error: null,
+          },
+          recorders
+        );
+      });
+
+      const getRes = await getFamily(new NextRequest("http://localhost:3000/api/v1/family"));
+      expect(getRes.status).toBe(200);
+      const getJson = await getRes.json();
+      expect(getJson.data.expenses).toHaveLength(1);
+      expect(getJson.data.expenses[0].category).toBe("Family & Child Care");
+
+      mocks.from
+        .mockImplementationOnce((table: string) =>
+          createChain(table, { data: { id: UUID_1, name: "Mom", relationship: "Parent" }, error: null }, recorders)
+        )
+        .mockImplementationOnce((table: string) =>
+          createChain(
+            table,
+            { data: { id: UUID_2, title: "UPI Transfer", notes: null, tags: [], expense_date: "2026-11-18" }, error: null },
+            recorders
+          )
+        )
+        .mockImplementationOnce((table: string) =>
+          createChain(table, { data: { id: UUID_2 }, error: null }, recorders)
+        )
+        .mockImplementationOnce((table: string) =>
+          createChain(
+            table,
+            { data: [{ id: UUID_1, name: "Mom", phone: null, upi_vpa: null, aliases: [], current_spending: 0 }], error: null },
+            recorders
+          )
+        )
+        .mockImplementationOnce((table: string) =>
+          createChain(table, { data: [], error: null }, recorders)
+        );
+
+      const assignRes = await postFamily(
+        new NextRequest("http://localhost:3000/api/v1/family", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "assign_transfer",
+            expense_id: UUID_2,
+            member_id: UUID_1,
+          }),
+        })
+      );
+      expect(assignRes.status).toBe(200);
+      const assignJson = await assignRes.json();
+      expect(assignJson.data.assigned).toBe(true);
+      expect(assignJson.data.member_id).toBe(UUID_1);
+    });
   });
 
   describe("/api/v1/user/settings", () => {

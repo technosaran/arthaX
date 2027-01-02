@@ -19,6 +19,7 @@ import {
   Download,
   Upload,
   AlertTriangle,
+  ChevronDown,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
@@ -123,6 +124,10 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
 
   const [draftEdit, setDraftEdit] = useState<{ version: string; rules: TaxRuleSet } | null>(null);
   const [showManualEditor, setShowManualEditor] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showMoreDeductions, setShowMoreDeductions] = useState(false);
+  const [showTaxLots, setShowTaxLots] = useState(false);
+  const exportMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [jsonImportText, setJsonImportText] = useState("");
   const [showJsonImport, setShowJsonImport] = useState(false);
   const [isSavingRules, setIsSavingRules] = useState(false);
@@ -146,6 +151,24 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   const [nps1b, setNps1b] = useState(50000);
   const [nps2, setNps2] = useState(0);
   const [savingAssumptions, setSavingAssumptions] = useState(false);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowExportMenu(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [showExportMenu]);
 
   useEffect(() => {
     let active = true;
@@ -765,33 +788,33 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       prefix: "+",
       valCls: "text-emerald-400 font-extrabold",
       subtitle: isLoading
-        ? "Calculating savings..."
-        : `${taxData?.harvestingOpportunities.length || 0} loss positions eligible to harvest`,
+        ? "Calculating..."
+        : `${taxData?.harvestingOpportunities.length || 0} positions ready to harvest`,
       icon: <Calculator className="text-emerald-400" size={18} />,
       color: "emerald",
     },
     {
-      label: "Total Harvestable Loss",
+      label: "Harvestable Loss",
       val: taxData?.totalHarvestableLoss || 0,
       prefix: "-",
       valCls: "text-rose-400 font-bold",
-      subtitle: "Unrealized loss eligible for tax offset",
+      subtitle: "Unrealized loss to offset gains",
       icon: <TrendingDown className="text-rose-400" size={18} />,
       color: "rose",
     },
     {
-      label: "Realized Capital Gains",
+      label: "Realized Gains",
       val: taxData?.realized.totalRealizedGains || 0,
       valCls: "text-[var(--app-fg)] font-bold",
-      subtitle: `${activePreset.shortLabel} current year booked gains`,
+      subtitle: `Booked in ${activePreset.shortLabel}`,
       icon: <ReceiptIndianRupee className="text-sky-400" size={18} />,
       color: "sky",
     },
     {
-      label: "Estimated Capital Gains Tax",
+      label: "Est. Capital Gains Tax",
       val: taxData?.realized.totalEstimatedTax || 0,
       valCls: "text-[var(--app-fg)] font-bold",
-      subtitle: `Equity LTCG (${equityLtcgRatePct}) + STCG (${equityStcgRatePct})`,
+      subtitle: `LTCG ${equityLtcgRatePct} • STCG ${equityStcgRatePct}`,
       icon: <Calculator className="text-amber-400" size={18} />,
       color: "amber",
     },
@@ -946,12 +969,12 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       <PageHeader
-        title="Tax & Tax Harvesting"
+        title="Tax & Harvesting"
         icon={<ReceiptIndianRupee className="text-emerald-400" size={26} />}
-        description={`Current Indian Tax System (${activePreset.rulesVersion}): auto-updates annually and on Budget releases`}
+        description={`Capital gains, loss harvesting, and regime estimates for ${activePreset.shortLabel}.`}
         actions={
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-semibold">
               <Calendar size={13} className="text-emerald-400" />
               <select
                 aria-label="Select Assessment Year"
@@ -971,72 +994,93 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                   );
                 })}
               </select>
-              <Badge variant={assessmentYear === currentAy ? "emerald" : "neutral"} size="xs">
-                {assessmentYear === currentAy ? "Current" : "Historical"}
-              </Badge>
+            </div>
+
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs">
+              <span className="text-[var(--app-muted)] text-[11px] font-medium">Slab:</span>
+              <select
+                aria-label="Select Income Tax Slab"
+                value={slabRate}
+                onChange={(e) => setSlabRate(Number(e.target.value))}
+                className="bg-transparent text-xs font-semibold text-[var(--app-fg)] focus:outline-none cursor-pointer"
+              >
+                {[0.1, 0.2, 0.3, 0.39].map((rate) => (
+                  <option key={rate} value={rate} className="bg-[var(--app-card)] text-[var(--app-fg)]">
+                    {(rate * 100).toFixed(0)}%
+                  </option>
+                ))}
+              </select>
             </div>
 
             {taxData && (
-              <>
+              <div className="relative" ref={exportMenuRef}>
                 <Button
                   variant="outline"
                   size="sm"
                   icon={<Download size={13} />}
-                  onClick={handleExportTaxCsv}
-                  title="Download Tax Summary CSV"
+                  onClick={() => setShowExportMenu((v) => !v)}
+                  aria-expanded={showExportMenu}
+                  aria-haspopup="menu"
                 >
-                  CSV
+                  <span className="inline-flex items-center gap-1">
+                    Export
+                    <ChevronDown size={12} />
+                  </span>
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  icon={<Download size={13} />}
-                  onClick={() =>
-                    void exportTaxReportPDF({
-                      assessmentYear: taxData.assessmentYear,
-                      financialYear: taxData.financialYear,
-                      rulesVersion: taxData.taxRulesVersion,
-                      statuteReference: taxData.statuteReference,
-                      slabRate: taxData.taxSlabRate,
-                      realized: taxData.realized,
-                      disclaimer: taxData.disclaimer,
-                    })
-                  }
-                  title="Download Tax Summary PDF"
-                >
-                  PDF
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  icon={<Download size={13} />}
-                  onClick={() => {
-                    window.open(`/api/v1/analytics/tax?ay=${encodeURIComponent(assessmentYear)}&format=xlsx`, "_blank", "noopener,noreferrer");
-                  }}
-                  title="Export Tax Workbook (.xlsx)"
-                >
-                  Excel
-                </Button>
-              </>
+                {showExportMenu && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-36 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] shadow-lg py-1 z-30 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        handleExportTaxCsv();
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-[var(--app-card-elevated)] text-[var(--app-fg)] cursor-pointer"
+                    >
+                      Download CSV
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        void exportTaxReportPDF({
+                          assessmentYear: taxData.assessmentYear,
+                          financialYear: taxData.financialYear,
+                          rulesVersion: taxData.taxRulesVersion,
+                          statuteReference: taxData.statuteReference,
+                          slabRate: taxData.taxSlabRate,
+                          realized: taxData.realized,
+                          disclaimer: taxData.disclaimer,
+                        });
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-[var(--app-card-elevated)] text-[var(--app-fg)] cursor-pointer"
+                    >
+                      Download PDF
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        window.open(
+                          `/api/v1/analytics/tax?ay=${encodeURIComponent(assessmentYear)}&format=xlsx`,
+                          "_blank",
+                          "noopener,noreferrer"
+                        );
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-[var(--app-card-elevated)] text-[var(--app-fg)] cursor-pointer"
+                    >
+                      Download Excel
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
-
-            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs">
-              <span className="text-[var(--app-muted)] text-[11px] font-medium">Slab:</span>
-              {[0.1, 0.2, 0.3, 0.39].map((rate) => (
-                <button
-                  key={rate}
-                  type="button"
-                  onClick={() => setSlabRate(rate)}
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer transition-all ${
-                    slabRate === rate
-                      ? "bg-emerald-500 text-white shadow-xs font-bold"
-                      : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                  }`}
-                >
-                  {(rate * 100).toFixed(0)}%
-                </button>
-              ))}
-            </div>
 
             <Button
               variant="outline"
@@ -1051,32 +1095,19 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
         }
       />
 
-      {/* ACTIVE SELF-UPDATING TAX SYSTEM BANNER */}
-      <div
-        className="px-4 py-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-        style={{
-          backgroundColor: "var(--app-card-subtle)",
-          borderColor: activePreset.isCustomized ? "rgba(16, 185, 129, 0.45)" : "var(--app-border)",
-        }}
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={activePreset.isCustomized ? "emerald" : "sky"} size="xs">
-            {autoStatus?.updated ? "Auto-Updated" : activePreset.isCustomized ? "Custom Override" : "Current System Active"}
-          </Badge>
-          <span className="font-bold text-[var(--app-fg)]">{activePreset.rulesVersion}</span>
-          <span className="text-[var(--app-muted)]">
-            • {activePreset.statuteReference} • FY Window: <span className="font-mono">{fyWindowText}</span>
-          </span>
+      {activeProposal && activeSubTab !== "rules" && (
+        <div className="px-4 py-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-amber-200">
+            <AlertTriangle size={15} className="text-amber-400 flex-shrink-0" />
+            <span>
+              Tax rule update available ({activeProposal.rulesVersion}) — review in Tax Rules before activating.
+            </span>
+          </div>
+          <Button variant="outline" size="xs" onClick={() => handleSubTabChange("rules")}>
+            Review Update
+          </Button>
         </div>
-        <button
-          type="button"
-          onClick={() => handleSubTabChange("rules")}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer self-start sm:self-auto"
-        >
-          <SlidersHorizontal size={13} />
-          <span>Auto-Update Status &amp; Rules</span>
-        </button>
-      </div>
+      )}
 
       {/* ERROR BANNER */}
       {isError && !isLoading && (
@@ -1142,7 +1173,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               icon: <Scissors size={14} />,
             },
             { value: "overview", label: "Tax Overview", icon: <ReceiptIndianRupee size={14} /> },
-            { value: "rules", label: "Tax Rules & Auto-Sync", icon: <ShieldCheck size={14} /> },
+            { value: "rules", label: "Tax Rules", icon: <ShieldCheck size={14} /> },
           ]}
         />
       </div>
@@ -1213,7 +1244,8 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
             </div>
           )}
 
-          {/* Filter Toolbar */}
+          {/* Filter Toolbar (only shown when loss positions exist) */}
+          {!isLoading && (taxData?.harvestingOpportunities.length ?? 0) > 0 && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-xs">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="flex items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] p-0.5 flex-wrap">
@@ -1272,6 +1304,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               </select>
             </div>
           </div>
+          )}
 
           {isLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1424,9 +1457,9 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
 
           <div className="space-y-3">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--app-muted)]">
-              Capital Gains Breakdown ({activePreset.label})
+              Capital Gains Breakdown ({activePreset.shortLabel})
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {breakdownCards.map((c) => (
                 <Card
                   key={c.title}
@@ -1456,50 +1489,82 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 <div className="flex items-center gap-2">
                   <Calculator size={17} className="text-emerald-400" />
                   <h2 className="text-sm sm:text-base font-bold">
-                    Old vs New Income Tax Regime Calculator ({activePreset.label})
+                    Old vs. New Tax Regime ({activePreset.shortLabel})
                   </h2>
+                  {isComparingRegimes && (
+                    <Badge variant="neutral" size="xs">Calculating...</Badge>
+                  )}
                 </div>
                 <p className="text-xs text-[var(--app-muted)]">
-                  Uses {activePreset.rulesVersion} slabs (Std. Deduction {formatINRWhole(activeRules.newRegime.standardDeduction)} &amp; Sec 87A zero-tax up to {formatLakhs(activeRules.newRegime.rebate87aMaxIncome)} taxable).
+                  Compare estimated income tax with Std. Deduction {formatINRWhole(activeRules.newRegime.standardDeduction)} and Sec 87A rebate up to {formatLakhs(activeRules.newRegime.rebate87aMaxIncome)}.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {taxData?.suggestedDeductions && (
                   <Button variant="outline" size="sm" onClick={handlePrefillSuggestedDeductions}>
-                    Auto-Fill Portfolio Deductions
+                    Auto-Fill Deductions
                   </Button>
                 )}
                 <Button variant="secondary" size="sm" onClick={() => void handleSaveTaxAssumptions()} disabled={savingAssumptions}>
-                  {savingAssumptions ? "Saving..." : "Save Plan"}
-                </Button>
-                <Button variant="primary" size="sm" onClick={() => void runRegimeComparison()} disabled={isComparingRegimes}>
-                  {isComparingRegimes ? "Calculating..." : "Recalculate"}
+                  {savingAssumptions ? "Saving..." : "Save"}
                 </Button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 text-xs">
-              {[
-                ["Gross Income (₹)", grossIncome, setGrossIncome],
-                ["Sec 80C (≤1.5L)", deduction80c, setDeduction80c],
-                ["Sec 80D Health", deduction80d, setDeduction80d],
-                ["HRA Exemption", hraExemption, setHraExemption],
-                ["Home Loan 24(b)", homeLoan24b, setHomeLoan24b],
-                ["NPS 80CCD(1B)", nps1b, setNps1b],
-                ["Corp NPS 80CCD(2)", nps2, setNps2],
-              ].map(([label, val, setter]) => (
-                <label key={label as string} className="space-y-1">
-                  <span className="block text-[11px] font-medium text-[var(--app-muted)]">{label as string}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={5000}
-                    value={val as number}
-                    onChange={(e) => (setter as (n: number) => void)(Math.max(0, Number(e.target.value) || 0))}
-                    className={INPUT_CLS}
-                  />
-                </label>
-              ))}
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                {[
+                  ["Annual Income (₹)", grossIncome, setGrossIncome],
+                  ["Sec 80C (≤1.5L)", deduction80c, setDeduction80c],
+                  ["Health Ins. (80D)", deduction80d, setDeduction80d],
+                  ["HRA Exemption", hraExemption, setHraExemption],
+                ].map(([label, val, setter]) => (
+                  <label key={label as string} className="space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--app-muted)]">{label as string}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={5000}
+                      value={val as number}
+                      onChange={(e) => (setter as (n: number) => void)(Math.max(0, Number(e.target.value) || 0))}
+                      className={INPUT_CLS}
+                    />
+                  </label>
+                ))}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowMoreDeductions((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                >
+                  <span>{showMoreDeductions ? "Hide extra deductions" : "More deductions (Home Loan 24b, NPS)"}</span>
+                  <ChevronDown size={12} className={`transition-transform ${showMoreDeductions ? "rotate-180" : ""}`} />
+                </button>
+              </div>
+
+              {showMoreDeductions && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
+                  {[
+                    ["Home Loan Interest 24(b)", homeLoan24b, setHomeLoan24b],
+                    ["NPS Self 80CCD(1B)", nps1b, setNps1b],
+                    ["Employer NPS 80CCD(2)", nps2, setNps2],
+                  ].map(([label, val, setter]) => (
+                    <label key={label as string} className="space-y-1">
+                      <span className="block text-[11px] font-medium text-[var(--app-muted)]">{label as string}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={5000}
+                        value={val as number}
+                        onChange={(e) => (setter as (n: number) => void)(Math.max(0, Number(e.target.value) || 0))}
+                        className={INPUT_CLS}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
 
             {isRegimeError ? (
@@ -1622,99 +1687,83 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           {Array.isArray(taxData?.openTaxLots) && taxData.openTaxLots.length > 0 && (
             <Card className="p-5 sm:p-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm sm:text-base font-bold">Open Tax-Lot Inspector (FIFO Lots)</h2>
-                <span className="text-[11px] text-[var(--app-muted)]">{taxData.openTaxLots.length} lots tracked</span>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold">Open Tax Lots (FIFO)</h2>
+                  <p className="text-[11px] text-[var(--app-muted)]">{taxData.openTaxLots.length} open purchase lots tracked for STCG/LTCG</p>
+                </div>
+                <Button variant="outline" size="xs" onClick={() => setShowTaxLots((v) => !v)}>
+                  {showTaxLots ? "Hide Lots" : "View Lots"}
+                </Button>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[var(--app-border-subtle)] text-[10px] uppercase text-[var(--app-muted)] font-mono">
-                    <tr>
-                      <th className="py-2 pr-3">Asset</th>
-                      <th className="py-2 pr-3">Class</th>
-                      <th className="py-2 pr-3">Buy Date</th>
-                      <th className="py-2 pr-3 text-right">Qty</th>
-                      <th className="py-2 pr-3 text-right">Buy Price</th>
-                      <th className="py-2 pr-3 text-right">Days Held</th>
-                      <th className="py-2 text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--app-border-subtle)]">
-                    {taxData.openTaxLots.slice(0, 25).map((lot, idx) => (
-                      <tr key={`${lot.symbolOrName}-${lot.buyDate}-${idx}`}>
-                        <td className="py-2 pr-3 font-semibold">{lot.symbolOrName}</td>
-                        <td className="py-2 pr-3 text-[var(--app-muted)]">{lot.assetClass}</td>
-                        <td className="py-2 pr-3 font-mono">{lot.buyDate}</td>
-                        <td className="py-2 pr-3 font-mono text-right">{lot.quantity}</td>
-                        <td className="py-2 pr-3 font-mono text-right">{formatINRWhole(lot.buyPrice)}</td>
-                        <td className="py-2 pr-3 font-mono text-right">{lot.daysHeld}d</td>
-                        <td className="py-2 text-right">
-                          <Badge variant={lot.classification === "LONG_TERM" ? "emerald" : "amber"} size="xs">
-                            {lot.classification === "LONG_TERM" ? "LTCG" : `STCG (${lot.daysUntilLtcg}d to LTCG)`}
-                          </Badge>
-                        </td>
+              {showTaxLots && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[var(--app-border-subtle)] text-[10px] uppercase text-[var(--app-muted)] font-mono">
+                      <tr>
+                        <th className="py-2 pr-3">Asset</th>
+                        <th className="py-2 pr-3">Class</th>
+                        <th className="py-2 pr-3">Buy Date</th>
+                        <th className="py-2 pr-3 text-right">Qty</th>
+                        <th className="py-2 pr-3 text-right">Buy Price</th>
+                        <th className="py-2 pr-3 text-right">Days Held</th>
+                        <th className="py-2 text-right">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--app-border-subtle)]">
+                      {taxData.openTaxLots.slice(0, 25).map((lot, idx) => (
+                        <tr key={`${lot.symbolOrName}-${lot.buyDate}-${idx}`}>
+                          <td className="py-2 pr-3 font-semibold">{lot.symbolOrName}</td>
+                          <td className="py-2 pr-3 text-[var(--app-muted)]">{lot.assetClass}</td>
+                          <td className="py-2 pr-3 font-mono">{lot.buyDate}</td>
+                          <td className="py-2 pr-3 font-mono text-right">{lot.quantity}</td>
+                          <td className="py-2 pr-3 font-mono text-right">{formatINRWhole(lot.buyPrice)}</td>
+                          <td className="py-2 pr-3 font-mono text-right">{lot.daysHeld}d</td>
+                          <td className="py-2 text-right">
+                            <Badge variant={lot.classification === "LONG_TERM" ? "emerald" : "amber"} size="xs">
+                              {lot.classification === "LONG_TERM" ? "LTCG" : `STCG (${lot.daysUntilLtcg}d to LTCG)`}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </Card>
           )}
         </div>
       )}
 
-      {/* VIEW 3: SELF-UPDATING TAX RULES & SLABS */}
+      {/* VIEW 3: TAX RULES */}
       {activeSubTab === "rules" && (
         <div className="space-y-6">
-          <Card className="p-5 sm:p-6 border-emerald-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <Card className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1 max-w-2xl">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <ShieldCheck size={17} className="text-emerald-400" />
-                <h2 className="text-sm sm:text-base font-bold">Official Indian Tax System Sync</h2>
-                <Badge variant="amber" size="xs">Approval Required</Badge>
+                <h2 className="text-sm sm:text-base font-bold">{activePreset.rulesVersion}</h2>
+                <Badge variant={activePreset.isCustomized ? "sky" : "emerald"} size="xs">
+                  {activePreset.isCustomized ? "Custom Rules" : "Up to Date"}
+                </Badge>
               </div>
               <p className="text-xs text-[var(--app-muted)] leading-relaxed">
-                ArthaX tracks only the active Indian tax year ({activePreset.label}), rolls over every April 1, and checks official <code className="font-mono">*.gov.in</code> Budget sources. Any discovered change is staged for your explicit review and approval before modifying calculations.
+                Active rules for {activePreset.label} ({fyWindowText}). Official Indian Budget updates are checked and shown here for your review before changing calculations.
               </p>
               {autoStatus?.checkedAt && (
                 <p className="text-[11px] text-[var(--app-muted)] font-mono">
-                  Last auto-check: {formatDisplayDateTime(autoStatus.checkedAt)} • Source: {autoStatus.source}
+                  Last checked: {formatDisplayDateTime(autoStatus.checkedAt)}
                 </p>
-              )}
-              {Array.isArray(autoStatus?.citations) && autoStatus.citations.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-[10px] uppercase font-mono text-[var(--app-muted)]">Official References:</span>
-                  {autoStatus.citations.slice(0, 4).map((cite) =>
-                    cite.startsWith("http") ? (
-                      <a
-                        key={cite}
-                        href={cite}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[10px] px-2 py-0.5 rounded-md border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-sky-400 hover:underline truncate max-w-[260px]"
-                      >
-                        {cite}
-                      </a>
-                    ) : (
-                      <span
-                        key={cite}
-                        className="text-[10px] px-2 py-0.5 rounded-md border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-muted)]"
-                      >
-                        {cite}
-                      </span>
-                    )
-                  )}
-                </div>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                variant="primary"
+                variant="outline"
                 size="sm"
                 icon={<RefreshCw size={13} className={isCheckingAutoUpdate ? "animate-spin" : ""} />}
                 onClick={() => void handleAutoCheckUpdates()}
                 disabled={isCheckingAutoUpdate}
               >
-                {isCheckingAutoUpdate ? "Checking Official Sources..." : "Check Official Tax Updates"}
+                {isCheckingAutoUpdate ? "Checking..." : "Check for Updates"}
               </Button>
               <Button
                 variant="outline"
@@ -1722,7 +1771,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 icon={<SlidersHorizontal size={13} />}
                 onClick={() => setShowManualEditor((v) => !v)}
               >
-                {showManualEditor ? "Hide Override" : "Manual Override"}
+                {showManualEditor ? "Close Customizer" : "Customize Rules"}
               </Button>
             </div>
           </Card>

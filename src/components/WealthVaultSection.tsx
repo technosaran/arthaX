@@ -615,13 +615,24 @@ export default function WealthVaultSection() {
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
+        size="lg"
         title={
           editId
             ? `Edit ${tab === "real_estate" ? "Property" : tab === "retirement" ? "Retirement Account" : "Policy"}`
             : addButtonLabel
         }
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="wealth-vault-form" variant="primary" size="sm" loading={saving}>
+              Save
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSave} className="space-y-4">
+        <form id="wealth-vault-form" onSubmit={handleSave} className="space-y-3">
           {tab === "real_estate" ? (
             <>
               <Input
@@ -812,14 +823,6 @@ export default function WealthVaultSection() {
             </>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" loading={saving}>
-              Save
-            </Button>
-          </div>
         </form>
       </Modal>
     </div>

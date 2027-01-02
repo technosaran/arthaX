@@ -9,8 +9,8 @@ import {
   RefreshCw,
   Zap,
 } from "lucide-react";
+import { CompactIntegrationCard } from "@/components/settings/CompactIntegrationCard";
 import { Button } from "@/components/ui/Button";
-import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import BankLogo from "@/components/BankLogo";
@@ -58,39 +58,62 @@ export function SettingsZerodhaCard({
   handleSaveZerodha,
 }: SettingsZerodhaCardProps) {
   return (
-    <Card className="p-6 sm:p-7 space-y-6">
-      <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#387ED1]/10 text-[#387ED1] border border-[#387ED1]/25 flex items-center justify-center flex-shrink-0 shadow-sm">
-            <BankLogo name="zerodha" size={22} />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold tracking-tight">Zerodha Kite &amp; Coin Integration</h2>
-            <p className="text-xs text-[var(--app-fg-muted)]">
-              Sync your live Demat Stocks, F&amp;O Positions, and Mutual Funds (Coin) directly into ArthaX
-            </p>
-          </div>
-        </div>
-
-        <div>
-          {loadingZerodha ? (
-            <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
-              <Loader2 size={11} className="animate-spin text-amber-700 dark:text-amber-400" />
-              <span>Checking...</span>
-            </Badge>
-          ) : zerodhaStatus.connected ? (
-            <Badge variant="emerald" dot>
-              Connected: {zerodhaStatus.userProfile?.user_name || zerodhaStatus.userProfile?.client_id || "Active Session"}
-            </Badge>
-          ) : zerodhaStatus.autoLoginConfigured ? (
-            <Badge variant="amber">Auto-Login Active</Badge>
-          ) : zerodhaStatus.configured ? (
-            <Badge variant="amber">Daily Login Required</Badge>
-          ) : (
-            <Badge variant="neutral">Not Linked</Badge>
-          )}
-        </div>
-      </div>
+    <CompactIntegrationCard
+      icon={<BankLogo name="zerodha" size={18} />}
+      iconClassName="bg-[#387ED1]/10 text-[#387ED1] border-[#387ED1]/25"
+      title="Zerodha Kite & Coin"
+      subtitle="Sync live Demat Stocks, F&O Positions, and Mutual Funds (Coin)."
+      badge={
+        loadingZerodha ? (
+          <Badge variant="neutral" size="xs" className="animate-pulse flex items-center gap-1">
+            <Loader2 size={10} className="animate-spin text-amber-700 dark:text-amber-400" />
+            <span>Checking...</span>
+          </Badge>
+        ) : zerodhaStatus.connected ? (
+          <Badge variant="emerald" dot size="xs">
+            {zerodhaStatus.userProfile?.user_name || zerodhaStatus.userProfile?.client_id || "Connected"}
+          </Badge>
+        ) : zerodhaStatus.autoLoginConfigured ? (
+          <Badge variant="amber" size="xs">Auto-Login</Badge>
+        ) : zerodhaStatus.configured ? (
+          <Badge variant="amber" size="xs">Login Required</Badge>
+        ) : (
+          <Badge variant="neutral" size="xs">Not Linked</Badge>
+        )
+      }
+      quickActions={
+        zerodhaStatus.connected ? (
+          <Button
+            variant="outline"
+            size="xs"
+            icon={<RefreshCw size={11} className={syncingZerodha ? "animate-spin" : ""} />}
+            disabled={syncingZerodha}
+            onClick={handleSyncZerodha}
+          >
+            {syncingZerodha ? "Syncing..." : "Sync"}
+          </Button>
+        ) : zerodhaStatus.autoLoginConfigured ? (
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={autoLoggingInZerodha}
+            onClick={handleAutoLoginZerodha}
+          >
+            {autoLoggingInZerodha ? "..." : "Sync"}
+          </Button>
+        ) : zerodhaStatus.configured ? (
+          <Button
+            variant="primary"
+            size="xs"
+            disabled={connectingZerodhaOAuth}
+            onClick={handleConnectZerodhaOAuth}
+            className="bg-orange-600 hover:bg-orange-700 text-white"
+          >
+            {connectingZerodhaOAuth ? "..." : "Login"}
+          </Button>
+        ) : null
+      }
+    >
 
       {loadingZerodha ? (
         <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] space-y-3 animate-pulse">
@@ -273,7 +296,7 @@ export function SettingsZerodhaCard({
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="primary"
-                size="sm"
+                size="xs"
                 disabled={savingZerodha || !zerodhaApiKey.trim() || !zerodhaApiSecret.trim()}
                 onClick={handleSaveZerodha}
               >
@@ -281,20 +304,8 @@ export function SettingsZerodhaCard({
               </Button>
             </div>
           </div>
-
-          <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] text-xs space-y-2">
-            <div className="font-semibold flex items-center gap-1.5 text-[var(--app-foreground)]">
-              <Zap size={13} className="text-amber-700 dark:text-amber-400" />
-              <span>How to connect Zerodha Kite:</span>
-            </div>
-            <ol className="list-decimal list-inside space-y-1 text-[var(--app-fg-muted)] text-[11px] leading-relaxed">
-              <li>Sign in to the <strong>Kite Connect Developer Portal</strong> and create an app.</li>
-              <li>Set the app Redirect URL to the callback URL shown above, then copy your <strong>API Key</strong> and <strong>API Secret</strong>.</li>
-              <li>Save your credentials here and click <strong>Login with Kite</strong> to authorize daily portfolio sync.</li>
-            </ol>
-          </div>
         </div>
       )}
-    </Card>
+    </CompactIntegrationCard>
   );
 }

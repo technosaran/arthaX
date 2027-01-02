@@ -37,8 +37,15 @@ const LogFamilyTransferSchema = z.object({
   new_spending: z.number().finite().min(0).optional(),
 });
 
+const AssignFamilyTransferSchema = z.object({
+  action: z.literal("assign_transfer"),
+  expense_id: z.string().uuid("Invalid expense ID"),
+  member_id: z.string().uuid("Invalid family member ID"),
+});
+
 const CreateFamilyPostSchema = z.union([
   LogFamilyTransferSchema,
+  AssignFamilyTransferSchema,
   MemberFieldsSchema.extend({
     action: z.literal("create_member").optional(),
   }),
@@ -153,6 +160,7 @@ export const GET = createApiRoute({
         amount: Number(e.amount) || 0,
         expense_date: e.expense_date,
         title: e.title,
+        category: e.category ?? null,
         notes: e.notes ?? null,
         account_id: e.account_id ?? null,
         tags: e.tags || [],
@@ -264,6 +272,94 @@ export const POST = createApiRoute({
         },
         undefined,
         201,
+        req
+      );
+    }
+
+    if ("action" in body && body.action === "assign_transfer") {
+      const [memberRes, expenseRes] = await Promise.all([
+        supabaseAdmin
+          .from("family_members")
+          .select("id, name, relationship")
+          .eq("id", body.member_id)
+          .eq("user_id", userId!)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("expenses")
+          .select("id, title, notes, tags, expense_date")
+          .eq("id", body.expense_id)
+          .eq("user_id", userId!)
+          .maybeSingle(),
+      ]);
+
+      if (memberRes.error || expenseRes.error) {
+        logger.error("Failed to fetch member or expense for assignment", "FamilyAPI", memberRes.error || expenseRes.error, { userId });
+        return apiError("Could not link transfer to family member.", "DATABASE_ERROR", 500, undefined, req);
+      }
+      if (!memberRes.data) {
+        return apiNotFound("Family member not found or unauthorized.", req);
+      }
+      if (!expenseRes.data) {
+        return apiNotFound("Transfer expense not found or unauthorized.", req);
+      }
+
+      const member = memberRes.data;
+      const exp = expenseRes.data;
+      const existingTags = Array.isArray(exp.tags) ? exp.tags : [];
+      const nextTags = Array.from(
+        new Set([
+          ...existingTags.filter((t: string) => !t.startsWith("family_member:")),
+          "family",
+          "family_support",
+          buildFamilyMemberTag(String(member.id)),
+        ])
+      );
+      const nextTitle = `Money sent to ${member.name}`;
+      const nextNotes =
+        exp.notes?.trim() ||
+        (exp.title && exp.title.trim().toLowerCase() !== nextTitle.toLowerCase()
+          ? exp.title.trim()
+          : `Family support transfer to ${member.name} (${member.relationship})`);
+
+      const { error: updErr } = await supabaseAdmin
+        .from("expenses")
+        .update({
+          category: "Family & Child Care",
+          title: nextTitle,
+          notes: nextNotes,
+          tags: nextTags,
+        })
+        .eq("id", exp.id)
+        .eq("user_id", userId!);
+
+      if (updErr) {
+        logger.error("Failed updating expense during family member assignment", "FamilyAPI", updErr, { userId });
+        return apiError("Could not link transfer to family member.", "DATABASE_ERROR", 500, undefined, req);
+      }
+
+      const syncResult = await syncFamilyMemberCurrentSpending(userId!, [String(member.id)]);
+      const monthPrefix =
+        typeof exp.expense_date === "string" ? exp.expense_date.slice(0, 7) : undefined;
+      await invalidateUserCaches(
+        userId!,
+        ["ACCOUNTS", "EXPENSES", "LEDGER", "BUDGETS", "PORTFOLIO", "ANALYTICS", "FAMILY_MEMBERS"],
+        { monthPrefix }
+      );
+
+      return apiSuccess(
+        {
+          assigned: true,
+          expense_id: exp.id,
+          member_id: member.id,
+          spending_sync: syncResult.ok
+            ? { status: "synced", month: syncResult.month, totals: syncResult.totals }
+            : {
+                status: "failed",
+                error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+              },
+        },
+        undefined,
+        200,
         req
       );
     }

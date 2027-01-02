@@ -48,6 +48,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -162,6 +163,9 @@ function parseTransferDetails(notes?: string | null): ParsedTransferDetails {
     customNote: isGenericOrRawDump ? null : body,
   };
 }
+
+const TRANSFER_LEDGER_GRID_CLASS =
+  "lg:grid lg:grid-cols-[minmax(0,2.75fr)_minmax(0,1fr)_minmax(0,1.45fr)_minmax(0,0.85fr)_minmax(0,0.9fr)_32px] lg:items-center lg:gap-3 xl:gap-4";
 
 function formatTransferDateLabel(dateStr: string): string {
   const parsed = new Date(`${dateStr.slice(0, 10)}T00:00:00`);
@@ -1588,9 +1592,22 @@ export default function AccountsSection() {
                     </div>
                   ) : (
                     <div>
-                      {groupedTransfers.map((group) => (
+                      <div className={`hidden ${TRANSFER_LEDGER_GRID_CLASS} px-4 sm:px-5 py-2 border-b border-[var(--app-border-subtle)] bg-[var(--app-bg)]/45 text-[10px] font-mono font-semibold uppercase tracking-wider text-[var(--app-muted)] select-none`}>
+                        <span>Transfer Route</span>
+                        <span>Date</span>
+                        <span>Channel &amp; Ref</span>
+                        <span>Status</span>
+                        <span className="text-right">Amount</span>
+                        <span className="sr-only">Actions</span>
+                      </div>
+
+                      {groupedTransfers.map((group, groupIdx) => (
                         <div key={group.monthKey}>
-                          <div className="px-4 sm:px-5 py-2 bg-[var(--app-card-subtle)]/70 border-y border-[var(--app-border-subtle)] first:border-t-0 flex items-center justify-between text-[11px] font-mono">
+                          <div
+                            className={`px-4 sm:px-5 py-2 bg-[var(--app-card-subtle)]/70 ${
+                              groupIdx === 0 ? "border-b" : "border-y"
+                            } border-[var(--app-border-subtle)] flex items-center justify-between text-[11px] font-mono`}
+                          >
                             <span className="font-semibold uppercase tracking-wider text-[var(--app-muted)]">
                               {group.label}
                             </span>
@@ -1609,88 +1626,123 @@ export default function AccountsSection() {
                               return (
                                 <div
                                   key={tr.id}
-                                  className="group px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-xs hover:bg-[var(--app-card-hover)]/45 transition-colors"
+                                  className={`group px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 ${TRANSFER_LEDGER_GRID_CLASS} text-xs hover:bg-[var(--app-card-hover)]/45 transition-colors`}
                                 >
-                                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                                    <div
-                                      className="flex items-center shrink-0"
-                                      title={`${tr.fromAccountName} → ${tr.toAccountName}`}
-                                    >
-                                      <BankLogo
-                                        name={tr.fromAccountName}
-                                        size={28}
-                                        className="ring-2 ring-[var(--app-card)] rounded-lg relative z-10 shadow-xs"
-                                      />
-                                      <BankLogo
-                                        name={tr.toAccountName}
-                                        size={28}
-                                        className="-ml-2.5 ring-2 ring-[var(--app-card)] rounded-lg shadow-xs"
-                                      />
+                                  <div className="min-w-0 flex-1 space-y-1.5 lg:contents">
+                                    {/* Column 1: Transfer Route (From -> To) */}
+                                    <div className="min-w-0 space-y-1" title={tr.notes || `${tr.fromAccountName} → ${tr.toAccountName}`}>
+                                      <div className="flex items-center gap-1.5 flex-wrap lg:grid lg:grid-cols-[minmax(0,1fr)_26px_minmax(0,1fr)] lg:items-center lg:gap-2">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <BankLogo
+                                            name={tr.fromAccountName}
+                                            size={24}
+                                            className="rounded-lg ring-1 ring-[var(--app-border-subtle)] shrink-0 shadow-xs"
+                                          />
+                                          <span
+                                            className="font-semibold text-[var(--app-fg)] truncate max-w-[155px] sm:max-w-none"
+                                            title={tr.fromAccountName}
+                                          >
+                                            {tr.fromAccountName}
+                                          </span>
+                                        </div>
+
+                                        <span
+                                          aria-hidden="true"
+                                          className="inline-flex items-center justify-center w-5 h-5 lg:w-6 lg:h-6 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 shrink-0 lg:justify-self-center"
+                                        >
+                                          <ArrowRight size={11} />
+                                        </span>
+
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <BankLogo
+                                            name={tr.toAccountName}
+                                            size={24}
+                                            className="rounded-lg ring-1 ring-[var(--app-border-subtle)] shrink-0 shadow-xs"
+                                          />
+                                          <span
+                                            className="font-semibold text-[var(--app-fg)] truncate max-w-[155px] sm:max-w-none"
+                                            title={tr.toAccountName}
+                                          >
+                                            {tr.toAccountName}
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      {meta.customNote && (
+                                        <div
+                                          className="text-[11px] text-[var(--app-muted)] truncate"
+                                          title={meta.customNote}
+                                        >
+                                          {meta.customNote}
+                                        </div>
+                                      )}
                                     </div>
 
-                                    <div className="min-w-0 flex-1 space-y-1">
-                                      <div className="flex items-center gap-1.5 flex-wrap">
-                                        <span className="font-semibold text-[var(--app-fg)] truncate max-w-[165px] sm:max-w-none">
-                                          {tr.fromAccountName}
-                                        </span>
-                                        <ArrowRight size={12} className="text-sky-400 shrink-0" />
-                                        <span className="font-semibold text-[var(--app-fg)] truncate max-w-[165px] sm:max-w-none">
-                                          {tr.toAccountName}
-                                        </span>
-                                        <Badge variant="neutral" size="xs" className="hidden sm:inline-flex">
-                                          {meta.channel}
-                                        </Badge>
-                                        {meta.isReconciled ? (
-                                          <Badge variant="emerald" size="xs" dot className="hidden md:inline-flex">
-                                            Verified{meta.confidenceLabel ? ` ${meta.confidenceLabel}` : ""}
-                                          </Badge>
-                                        ) : (
-                                          <Badge variant="sky" size="xs" className="hidden md:inline-flex">
-                                            Manual
-                                          </Badge>
+                                    {/* Columns 2-4 on desktop; compact metadata strip on mobile/tablet */}
+                                    <div className="flex items-center gap-x-1.5 gap-y-1 flex-wrap text-[11px] font-mono text-[var(--app-muted)] lg:contents">
+                                      {/* Column 2: Date & Settlement */}
+                                      <div className="flex items-center gap-1.5 lg:block lg:min-w-0">
+                                        <div className="font-mono text-[11px] lg:text-xs font-medium text-[var(--app-fg)]/85 whitespace-nowrap">
+                                          {formatTransferDateLabel(tr.date)}
+                                        </div>
+                                        {meta.settlementLabel && (
+                                          <div className="flex items-center gap-1.5 lg:block text-[11px] font-mono text-[var(--app-muted)] whitespace-nowrap">
+                                            <span className="text-[var(--app-border)] lg:hidden">·</span>
+                                            <span>{meta.settlementLabel}</span>
+                                          </div>
                                         )}
                                       </div>
 
-                                      <div
-                                        className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 flex-wrap min-w-0"
-                                        title={tr.notes || undefined}
-                                      >
-                                        <span className="shrink-0">
-                                          {formatTransferDateLabel(tr.date)}
-                                        </span>
-                                        {meta.settlementLabel && (
-                                          <>
-                                            <span className="text-[var(--app-border)]">·</span>
-                                            <span>{meta.settlementLabel}</span>
-                                          </>
+                                      {/* Column 3: Channel & Reference */}
+                                      <div className="flex items-center gap-1.5 lg:gap-2 min-w-0 flex-wrap xl:flex-nowrap">
+                                        <span className="text-[var(--app-border)] lg:hidden">·</span>
+                                        <Badge variant="neutral" size="xs" className="shrink-0">
+                                          {meta.channel}
+                                        </Badge>
+                                        {meta.rrn ? (
+                                          <span
+                                            className="font-mono text-[11px] text-[var(--app-fg)]/75 truncate tabular-nums select-all"
+                                            title={`Reference #${meta.rrn}`}
+                                          >
+                                            Ref #{meta.rrn}
+                                          </span>
+                                        ) : (
+                                          <span className="hidden lg:inline text-[11px] font-mono text-[var(--app-muted)]/60">
+                                            —
+                                          </span>
                                         )}
-                                        {meta.rrn && (
-                                          <>
-                                            <span className="text-[var(--app-border)]">·</span>
-                                            <span className="text-[var(--app-fg)]/75">
-                                              Ref #{meta.rrn}
-                                            </span>
-                                          </>
-                                        )}
-                                        {meta.customNote && (
-                                          <>
-                                            <span className="text-[var(--app-border)]">·</span>
-                                            <span className="truncate max-w-[260px] sm:max-w-md font-sans text-[var(--app-muted)]">
-                                              {meta.customNote}
-                                            </span>
-                                          </>
+                                      </div>
+
+                                      {/* Column 4: Verification Status */}
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-[var(--app-border)] lg:hidden">·</span>
+                                        {meta.isReconciled ? (
+                                          <Badge
+                                            variant="emerald"
+                                            size="xs"
+                                            dot
+                                            title={
+                                              meta.confidenceLabel
+                                                ? `Statement-matched (${meta.confidenceLabel} confidence)`
+                                                : "Statement-matched transfer"
+                                            }
+                                          >
+                                            Verified
+                                          </Badge>
+                                        ) : (
+                                          <Badge variant="sky" size="xs" title="Manually recorded transfer">
+                                            Manual
+                                          </Badge>
                                         )}
                                       </div>
                                     </div>
                                   </div>
 
-                                  <div className="flex items-center gap-3 shrink-0">
-                                    <div className="text-right">
-                                      <div className="font-mono text-xs sm:text-sm font-bold text-sky-400 tabular-nums">
+                                  {/* Columns 5-6: Amount & Action */}
+                                  <div className="flex items-center gap-3 shrink-0 lg:contents">
+                                    <div className="text-right min-w-0">
+                                      <div className="font-mono text-xs sm:text-sm font-bold text-sky-400 tabular-nums whitespace-nowrap">
                                         {formatINR(tr.amount)}
-                                      </div>
-                                      <div className="hidden sm:block text-[10px] font-mono text-[var(--app-muted)]">
-                                        Dual-balance
                                       </div>
                                     </div>
 
@@ -1700,7 +1752,7 @@ export default function AccountsSection() {
                                       disabled={Boolean(deletingTransferId)}
                                       aria-label={`Reverse transfer ${tr.title}`}
                                       title="Reverse transfer and restore balances"
-                                      className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center text-[var(--app-muted)] opacity-75 group-hover:opacity-100 hover:text-rose-400 hover:border-rose-500/30 hover:bg-rose-500/10 transition-all cursor-pointer disabled:opacity-50"
+                                      className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center text-[var(--app-muted)] opacity-75 group-hover:opacity-100 hover:text-rose-400 hover:border-rose-500/30 hover:bg-rose-500/10 transition-all cursor-pointer disabled:opacity-50 lg:justify-self-end"
                                     >
                                       {deletingTransferId === tr.id ? (
                                         <Loader2 size={12} className="animate-spin" />
@@ -1738,9 +1790,25 @@ export default function AccountsSection() {
             "Card Settings"
           )
         }
-        size="md"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={savingCardEdit}
+              onClick={() => setEditingCardAccount(null)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" form="account-settings-form" variant="primary" size="sm" loading={savingCardEdit}>
+              Save Settings
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSaveCardEdit} className="space-y-3">
+        <form id="account-settings-form" onSubmit={handleSaveCardEdit} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
               label="Account / Card Name *"
@@ -1804,136 +1872,142 @@ export default function AccountsSection() {
             !isCashAccount(editingCardAccount) &&
             (editCardType.toLowerCase().includes("credit") ||
               editCardName.toLowerCase().includes("credit")) && (
-            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
-                Credit Utilization, Cycle &amp; Rewards
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <Input
-                  label="Credit Limit (₹ INR)"
-                  type="number"
-                  min="0"
-                  step="100"
-                  placeholder="e.g. 300000"
-                  value={editCardLimit}
-                  onChange={(e) => setEditCardLimit(e.target.value)}
-                />
-                <Input
-                  label="Reward Points"
-                  type="number"
-                  min="0"
-                  placeholder="e.g. 12500"
-                  value={editCardPoints}
-                  onChange={(e) => setEditCardPoints(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <Input
-                  label="Statement Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  placeholder="e.g. 20"
-                  value={editCardCycleDay}
-                  onChange={(e) => setEditCardCycleDay(e.target.value)}
-                />
-                <Input
-                  label="Payment Due Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  placeholder="e.g. 8"
-                  value={editCardDueDay}
-                  onChange={(e) => setEditCardDueDay(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <Input
-                  label="APR (% p.a.)"
-                  type="number"
-                  min="0"
-                  step="0.1"
-                  value={editCardAprPct}
-                  onChange={(e) => setEditCardAprPct(e.target.value)}
-                />
-                <Input
-                  label="Min Due (%)"
-                  type="number"
-                  min="0"
-                  step="0.1"
-                  value={editCardMinDuePct}
-                  onChange={(e) => setEditCardMinDuePct(e.target.value)}
-                />
-                <Input
-                  label="Min Due Floor (₹)"
-                  type="number"
-                  min="0"
-                  value={editCardMinDueFloor}
-                  onChange={(e) => setEditCardMinDueFloor(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <Input
-                  label="Annual Fee (₹)"
-                  type="number"
-                  min="0"
-                  value={editCardAnnualFee}
-                  onChange={(e) => setEditCardAnnualFee(e.target.value)}
-                />
-                <Input
-                  label="Late Fee (₹)"
-                  type="number"
-                  min="0"
-                  value={editCardLateFee}
-                  onChange={(e) => setEditCardLateFee(e.target.value)}
-                />
-                <Input
-                  label="Waiver Spend (₹)"
-                  type="number"
-                  min="0"
-                  value={editCardFeeWaiverSpend}
-                  onChange={(e) => setEditCardFeeWaiverSpend(e.target.value)}
-                />
-                <Input
-                  label="Point Value (₹)"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={editCardRewardValue}
-                  onChange={(e) => setEditCardRewardValue(e.target.value)}
-                />
-              </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <Input
-                label="Utilization Alert Threshold (%)"
+                label="Credit Limit (₹)"
+                type="number"
+                min="0"
+                step="100"
+                placeholder="300000"
+                value={editCardLimit}
+                onChange={(e) => setEditCardLimit(e.target.value)}
+              />
+              <Input
+                label="Reward Points"
+                type="number"
+                min="0"
+                placeholder="12500"
+                value={editCardPoints}
+                onChange={(e) => setEditCardPoints(e.target.value)}
+              />
+              <Input
+                label="Statement Day"
                 type="number"
                 min="1"
-                max="100"
-                value={editCardUtilAlertPct}
-                onChange={(e) => setEditCardUtilAlertPct(e.target.value)}
+                max="31"
+                placeholder="20"
+                value={editCardCycleDay}
+                onChange={(e) => setEditCardCycleDay(e.target.value)}
+              />
+              <Input
+                label="Due Day"
+                type="number"
+                min="1"
+                max="31"
+                placeholder="8"
+                value={editCardDueDay}
+                onChange={(e) => setEditCardDueDay(e.target.value)}
               />
             </div>
           )}
-          <Input
-            label="Account Nominee"
-            placeholder="Optional nominee name"
-            value={editCardNomineeName}
-            onChange={(e) => setEditCardNomineeName(e.target.value)}
-          />
 
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={savingCardEdit}
-              onClick={() => setEditingCardAccount(null)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" loading={savingCardEdit}>
-              Save Settings
-            </Button>
-          </div>
+          <OptionalFormSection
+            key={editingCardAccount?.id ?? "closed-account"}
+            title={
+              editingCardAccount &&
+              !isCashAccount(editingCardAccount) &&
+              (editCardType.toLowerCase().includes("credit") ||
+                editCardName.toLowerCase().includes("credit"))
+                ? "APR, Fees, Alert Threshold & Nominee (Optional)"
+                : "Nominee Details (Optional)"
+            }
+            summary={
+              editingCardAccount &&
+              !isCashAccount(editingCardAccount) &&
+              (editCardType.toLowerCase().includes("credit") ||
+                editCardName.toLowerCase().includes("credit"))
+                ? "APR, min due, fees, point value, alert %, nominee"
+                : "Account nominee"
+            }
+          >
+            {editingCardAccount &&
+              !isCashAccount(editingCardAccount) &&
+              (editCardType.toLowerCase().includes("credit") ||
+                editCardName.toLowerCase().includes("credit")) && (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <Input
+                    label="APR (% p.a.)"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={editCardAprPct}
+                    onChange={(e) => setEditCardAprPct(e.target.value)}
+                  />
+                  <Input
+                    label="Min Due (%)"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={editCardMinDuePct}
+                    onChange={(e) => setEditCardMinDuePct(e.target.value)}
+                  />
+                  <Input
+                    label="Min Due Floor (₹)"
+                    type="number"
+                    min="0"
+                    value={editCardMinDueFloor}
+                    onChange={(e) => setEditCardMinDueFloor(e.target.value)}
+                  />
+                  <Input
+                    label="Alert Threshold (%)"
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={editCardUtilAlertPct}
+                    onChange={(e) => setEditCardUtilAlertPct(e.target.value)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <Input
+                    label="Annual Fee (₹)"
+                    type="number"
+                    min="0"
+                    value={editCardAnnualFee}
+                    onChange={(e) => setEditCardAnnualFee(e.target.value)}
+                  />
+                  <Input
+                    label="Late Fee (₹)"
+                    type="number"
+                    min="0"
+                    value={editCardLateFee}
+                    onChange={(e) => setEditCardLateFee(e.target.value)}
+                  />
+                  <Input
+                    label="Waiver Spend (₹)"
+                    type="number"
+                    min="0"
+                    value={editCardFeeWaiverSpend}
+                    onChange={(e) => setEditCardFeeWaiverSpend(e.target.value)}
+                  />
+                  <Input
+                    label="Point Value (₹)"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editCardRewardValue}
+                    onChange={(e) => setEditCardRewardValue(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+            <Input
+              label="Account Nominee"
+              placeholder="Optional nominee name"
+              value={editCardNomineeName}
+              onChange={(e) => setEditCardNomineeName(e.target.value)}
+            />
+          </OptionalFormSection>
         </form>
       </Modal>
 

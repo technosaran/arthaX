@@ -36,6 +36,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -1472,44 +1473,64 @@ export default function GoalsSection() {
         }}
         title={editingGoal ? "Edit Financial Goal" : "Create Financial Goal"}
         description="Set your savings target, deadline, and category to track milestone progress."
-        size="md"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsFormModalOpen(false)}
+              disabled={submitting}
+              className="cursor-pointer"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="goal-form"
+              variant="primary"
+              size="sm"
+              loading={submitting}
+            >
+              {editingGoal ? "Save Changes" : "Create Goal"}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSubmitGoal} className="space-y-2.5">
+        <form id="goal-form" onSubmit={handleSubmitGoal} className="space-y-3">
           {/* Quick Goal Templates */}
           {!editingGoal && (
-            <div>
-              <div className="text-[11px] font-semibold text-[var(--app-muted)] mb-1">
-                Quick Templates
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { title: "Emergency Fund", cat: "Emergency Fund", amt: "600000" },
-                  { title: "Retirement Corpus", cat: "Retirement & FIRE", amt: "25000000" },
-                  { title: "Home Purchase", cat: "Home & Real Estate", amt: "5000000" },
-                  { title: "Education Fund", cat: "Child Education", amt: "2000000" },
-                  { title: "Vacation Fund", cat: "Vacation & Travel", amt: "200000" },
-                  { title: "Car Purchase", cat: "Vehicle & Transport", amt: "1200000" },
-                  { title: "Wedding Expense", cat: "General Milestone", amt: "1500000" },
-                ].map((tpl) => (
-                  <button
-                    key={tpl.title}
-                    type="button"
-                    onClick={() => {
-                      setFormTitle(tpl.title);
-                      handleCategorySelect(tpl.cat);
-                      setFormTargetAmount(tpl.amt);
-                    }}
-                    className="px-2 py-0.5 rounded-lg text-[11px] border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] cursor-pointer"
-                  >
-                    {tpl.title}
-                  </button>
-                ))}
-              </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <span className="text-[11px] font-semibold text-[var(--app-muted)] shrink-0 mr-1">
+                Templates:
+              </span>
+              {[
+                { label: "Emergency", title: "Emergency Fund", cat: "Emergency Fund", amt: "600000" },
+                { label: "Home", title: "Home Purchase", cat: "Home & Real Estate", amt: "5000000" },
+                { label: "Retirement", title: "Retirement Corpus", cat: "Retirement & FIRE", amt: "25000000" },
+                { label: "Education", title: "Education Fund", cat: "Child Education", amt: "2000000" },
+                { label: "Car", title: "Car Purchase", cat: "Vehicle & Transport", amt: "1200000" },
+                { label: "Travel", title: "Vacation Fund", cat: "Vacation & Travel", amt: "200000" },
+              ].map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  onClick={() => {
+                    setFormTitle(tpl.title);
+                    handleCategorySelect(tpl.cat);
+                    setFormTargetAmount(tpl.amt);
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] cursor-pointer transition-colors"
+                >
+                  {tpl.label}
+                </button>
+              ))}
             </div>
           )}
 
-          {/* Row 1: Title & Category */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* Row 1: Title, Category & Priority */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="Goal Title *"
               placeholder="e.g. Emergency Fund, New Car"
@@ -1533,23 +1554,48 @@ export default function GoalsSection() {
                 })),
               ]}
             />
+
+            <Select
+              label="Priority"
+              value={formPriority}
+              onChange={(e) => setFormPriority(e.target.value as "CRITICAL" | "HIGH" | "MEDIUM" | "LOW")}
+              options={[
+                { value: "CRITICAL", label: "Critical (Highest)" },
+                { value: "HIGH", label: "High" },
+                { value: "MEDIUM", label: "Medium" },
+                { value: "LOW", label: "Low" },
+              ]}
+            />
           </div>
 
-          {/* Row 2: Amounts */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Target Amount (₹) *"
-              type="number"
-              placeholder="100000"
-              value={formTargetAmount}
-              onChange={(e) => setFormTargetAmount(e.target.value)}
-              min="1"
-              step="any"
-              required
-            />
+          {/* Row 2: Target Amount, Initial Saved & Deadline */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <Input
+                label={
+                  <span className="flex items-center justify-between w-full">
+                    <span>Target Amount (₹) *</span>
+                    <button
+                      type="button"
+                      onClick={() => setInfCalcOpen((o) => !o)}
+                      className="text-[10px] font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
+                    >
+                      {infCalcOpen ? "Hide calc" : "Inflation calc"}
+                    </button>
+                  </span>
+                }
+                type="number"
+                placeholder="300000"
+                value={formTargetAmount}
+                onChange={(e) => setFormTargetAmount(e.target.value)}
+                min="1"
+                step="any"
+                required
+              />
+            </div>
 
             <Input
-              label="Initial Saved Amount (₹)"
+              label="Initial Saved (₹)"
               type="number"
               placeholder="0"
               value={formCurrentAmount}
@@ -1557,57 +1603,54 @@ export default function GoalsSection() {
               min="0"
               step="any"
             />
+
+            <Input
+              label="Target Deadline"
+              type="date"
+              value={formTargetDate}
+              onChange={(e) => setFormTargetDate(e.target.value)}
+            />
           </div>
 
-          {/* Built-in Inflation Calculator */}
-          <div className="rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] p-2.5 space-y-2">
-            <button
-              type="button"
-              onClick={() => setInfCalcOpen((o) => !o)}
-              className="w-full flex items-center justify-between text-xs font-semibold text-[var(--app-accent)] cursor-pointer"
-            >
-              <span>Work out target amount with inflation</span>
-              <span>{infCalcOpen ? "Hide" : "Open calculator"}</span>
-            </button>
-
-            {infCalcOpen && (() => {
-              const todayVal = Math.max(0, Number(infTodayValue) || 0);
-              const rate = Math.max(0, Number(infRatePct) || 0) / 100;
-              const yrs = Math.max(1, Number(infYears) || 1);
-              const futureAmt = Math.round(todayVal * Math.pow(1 + rate, yrs));
-              return (
-                <div className="space-y-2 pt-2 border-t border-[var(--app-border-subtle)]">
-                  <div className="grid grid-cols-3 gap-2">
-                    <Input
-                      label="Today's Value (₹)"
-                      type="number"
-                      min={0}
-                      value={infTodayValue}
-                      onChange={(e) => setInfTodayValue(e.target.value)}
-                    />
-                    <Input
-                      label="Inflation % / yr"
-                      type="number"
-                      step="0.5"
-                      min={0}
-                      value={infRatePct}
-                      onChange={(e) => setInfRatePct(e.target.value)}
-                    />
-                    <Input
-                      label="Years"
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={infYears}
-                      onChange={(e) => setInfYears(e.target.value)}
-                    />
-                  </div>
+          {/* Optional Inline Inflation Calculator (collapsed by default) */}
+          {infCalcOpen && (() => {
+            const todayVal = Math.max(0, Number(infTodayValue) || 0);
+            const rate = Math.max(0, Number(infRatePct) || 0) / 100;
+            const yrs = Math.max(1, Number(infYears) || 1);
+            const futureAmt = Math.round(todayVal * Math.pow(1 + rate, yrs));
+            return (
+              <div className="rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] p-2.5 space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    label="Today's Value (₹)"
+                    type="number"
+                    min={0}
+                    value={infTodayValue}
+                    onChange={(e) => setInfTodayValue(e.target.value)}
+                  />
+                  <Input
+                    label="Inflation % / yr"
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    value={infRatePct}
+                    onChange={(e) => setInfRatePct(e.target.value)}
+                  />
+                  <Input
+                    label="Years"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={infYears}
+                    onChange={(e) => setInfYears(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex flex-wrap gap-1">
                     {[
-                      { label: "7% General", r: "7" },
-                      { label: "10% Education", r: "10" },
-                      { label: "12% Real Estate", r: "12" },
-                      { label: "14% Medical", r: "14" },
+                      { label: "7%", r: "7" },
+                      { label: "10% Edu", r: "10" },
+                      { label: "12% Prop", r: "12" },
                     ].map((p) => (
                       <button
                         key={p.label}
@@ -1618,21 +1661,10 @@ export default function GoalsSection() {
                         {p.label}
                       </button>
                     ))}
-                    {["5", "10", "15", "20"].map((y) => (
-                      <button
-                        key={y}
-                        type="button"
-                        onClick={() => setInfYears(y)}
-                        className="px-2 py-0.5 rounded text-[10px] font-mono border border-[var(--app-border)] bg-[var(--app-card)] cursor-pointer"
-                      >
-                        {y}y
-                      </button>
-                    ))}
                   </div>
-                  <div className="flex items-center justify-between text-xs pt-1">
+                  <div className="flex items-center gap-2">
                     <span>
-                      Future Target:{" "}
-                      <strong className="font-mono text-emerald-500">{formatINR(futureAmt)}</strong>
+                      Future: <strong className="font-mono text-emerald-500">{formatINR(futureAmt)}</strong>
                     </span>
                     <Button
                       type="button"
@@ -1643,134 +1675,96 @@ export default function GoalsSection() {
                         setInfCalcOpen(false);
                       }}
                     >
-                      Apply to Target
+                      Apply
                     </Button>
                   </div>
                 </div>
-              );
-            })()}
-          </div>
+              </div>
+            );
+          })()}
 
-          {/* Row 3: Deadline & Status */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Target Deadline"
-              type="date"
-              value={formTargetDate}
-              onChange={(e) => setFormTargetDate(e.target.value)}
+          {editingGoal && (
+            <Select
+              label="Goal Status"
+              value={formStatus}
+              onChange={(e) => setFormStatus(e.target.value as "active" | "completed" | "paused")}
+              options={[
+                { value: "active", label: "In Progress (Active)" },
+                { value: "completed", label: "Completed (Goal Achieved)" },
+                { value: "paused", label: "Paused" },
+              ]}
             />
+          )}
 
-            {editingGoal ? (
-              <Select
-                label="Goal Status"
-                value={formStatus}
-                onChange={(e) => setFormStatus(e.target.value as "active" | "completed" | "paused")}
-                options={[
-                  { value: "active", label: "In Progress (Active)" },
-                  { value: "completed", label: "Completed (Goal Achieved)" },
-                  { value: "paused", label: "Paused" },
-                ]}
-              />
-            ) : (
+          {/* Optional Advanced Fields */}
+          <OptionalFormSection
+            key={editingGoal?.id ?? (isFormModalOpen ? "create-goal" : "closed-goal")}
+            title="SIP, Account Earmarking & Notes (Optional)"
+            summary="Monthly SIP, members, linked accounts, notes"
+            defaultOpen={Boolean(
+              editingGoal &&
+                (formMonthlySip ||
+                  formAssignedMembers ||
+                  formLinkedAccountIds.length > 0 ||
+                  formNotes)
+            )}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <Input
-                label="Assigned Members (Optional)"
+                label="Planned Monthly SIP (₹)"
+                type="number"
+                placeholder="e.g. 15000"
+                value={formMonthlySip}
+                onChange={(e) => setFormMonthlySip(e.target.value)}
+                min="0"
+                step="any"
+              />
+              <Input
+                label="Assigned Members"
                 placeholder="e.g. Self, Spouse, Kids"
                 value={formAssignedMembers}
                 onChange={(e) => setFormAssignedMembers(e.target.value)}
               />
-            )}
-          </div>
-
-          {editingGoal && (
-            <Input
-              label="Assigned Members (comma-separated)"
-              placeholder="e.g. Self, Spouse, Kids"
-              value={formAssignedMembers}
-              onChange={(e) => setFormAssignedMembers(e.target.value)}
-            />
-          )}
-
-          {/* Row 3b: Priority, Planned Monthly SIP & Non-Double-Counted Earmarked Accounts */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Select
-              label="Goal Priority"
-              value={formPriority}
-              onChange={(e) => setFormPriority(e.target.value as "CRITICAL" | "HIGH" | "MEDIUM" | "LOW")}
-              options={[
-                { value: "CRITICAL", label: "Critical (Highest Priority)" },
-                { value: "HIGH", label: "High" },
-                { value: "MEDIUM", label: "Medium" },
-                { value: "LOW", label: "Low" },
-              ]}
-            />
-            <Input
-              label="Planned Monthly SIP (₹)"
-              type="number"
-              placeholder="e.g. 15000"
-              value={formMonthlySip}
-              onChange={(e) => setFormMonthlySip(e.target.value)}
-              min="0"
-              step="any"
-            />
-          </div>
-
-          {accountsList.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold text-[var(--app-fg)] mb-1">
-                Earmark Savings Accounts (Unique per active goal)
-              </label>
-              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
-                {accountsList.map((acc) => {
-                  const checked = formLinkedAccountIds.includes(acc.id);
-                  return (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() =>
-                        setFormLinkedAccountIds((prev) =>
-                          checked ? prev.filter((id) => id !== acc.id) : [...prev, acc.id]
-                        )
-                      }
-                      className={`px-2 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
-                        checked
-                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-400 font-semibold"
-                          : "border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                      }`}
-                    >
-                      {acc.name} ({formatINR(acc.balance)})
-                    </button>
-                  );
-                })}
-              </div>
             </div>
-          )}
 
-          <Input
-            label="Milestone Notes & Target Plan"
-            placeholder="Monthly SIP allocation, bank goal account details..."
-            value={formNotes}
-            onChange={(e) => setFormNotes(e.target.value)}
-          />
+            {accountsList.length > 0 && (
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--app-fg)] mb-1">
+                  Earmark Savings Accounts (Unique per active goal)
+                </label>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
+                  {accountsList.map((acc) => {
+                    const checked = formLinkedAccountIds.includes(acc.id);
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() =>
+                          setFormLinkedAccountIds((prev) =>
+                            checked ? prev.filter((id) => id !== acc.id) : [...prev, acc.id]
+                          )
+                        }
+                        className={`px-2 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
+                          checked
+                            ? "border-emerald-500 bg-emerald-500/15 text-emerald-400 font-semibold"
+                            : "border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                        }`}
+                      >
+                        {acc.name} ({formatINR(acc.balance)})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-          {/* Footer Actions */}
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setIsFormModalOpen(false)}
-              disabled={submitting}
-              className="cursor-pointer"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              loading={submitting}
-            >
-              {editingGoal ? "Save Changes" : "Create Goal"}
-            </Button>
-          </div>
+            <Input
+              label="Milestone Notes & Target Plan"
+              placeholder="Monthly SIP allocation, bank goal account details..."
+              value={formNotes}
+              onChange={(e) => setFormNotes(e.target.value)}
+            />
+          </OptionalFormSection>
         </form>
       </Modal>
 

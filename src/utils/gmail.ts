@@ -158,6 +158,7 @@ async function executeSyncUserGmailStatements(
     loadProcessedGmailSkips(userId, {
       hasUserProvidedPasswords,
       retrySavedPasswords: Boolean(options?.retrySavedPasswords),
+      retryFailedAttachments: Boolean(options?.retryFailedAttachments),
     }),
   ]);
 

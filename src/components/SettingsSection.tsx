@@ -2378,7 +2378,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
 
         {/* TAB 3: INTEGRATIONS & BOTS */}
         {activeTab === "integrations" && (
-          <div className="space-y-6 animate-in fade-in duration-200">
+          <div className="space-y-2.5 animate-in fade-in duration-200">
             <SettingsIntegrationsHeader
               gmailConnected={gmailStatus.connected}
               zerodhaConnected={zerodhaStatus.connected}

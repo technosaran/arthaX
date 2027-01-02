@@ -20,8 +20,15 @@ import {
   RotateCw,
   Pencil,
   Trash2,
+  Landmark,
+  Plus,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
+import BankFixedDepositsPanel, {
+  type FixedDepositItem,
+  type FixedDepositSummary,
+  type LinkedAccountOption,
+} from "@/components/BankFixedDepositsPanel";
 import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -32,6 +39,7 @@ import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
@@ -150,11 +158,17 @@ export default function BondsSection() {
   // State
   const [holdings, setHoldings] = useState<BondHolding[]>([]);
   const [transactions, setTransactions] = useState<BondTransaction[]>([]);
+  const [fixedDeposits, setFixedDeposits] = useState<FixedDepositItem[]>([]);
+  const [fdSummary, setFdSummary] = useState<FixedDepositSummary | null>(null);
+  const [fdError, setFdError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<LinkedAccountOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [copiedIsin, setCopiedIsin] = useState<string | null>(null);
   const [deleteConfirmBond, setDeleteConfirmBond] = useState<BondHolding | null>(null);
   const [deletingBond, setDeletingBond] = useState(false);
+  const [isFdModalOpen, setIsFdModalOpen] = useState(false);
+  const [editingFd, setEditingFd] = useState<FixedDepositItem | null>(null);
   const isMountedRef = useRef(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
   const autoSyncedUserRef = useRef<string | null>(null);
@@ -172,6 +186,10 @@ export default function BondsSection() {
     if (!user) {
       setHoldings([]);
       setTransactions([]);
+      setFixedDeposits([]);
+      setFdSummary(null);
+      setFdError(null);
+      setAccounts([]);
       setLoading(false);
     }
   }
@@ -184,7 +202,7 @@ export default function BondsSection() {
   }, [user]);
 
   // Filters & Tabs
-  const [activeTab, setActiveTab] = useState<"holdings" | "calendar" | "analytics" | "transactions">("holdings");
+  const [activeTab, setActiveTab] = useState<"holdings" | "fds" | "calendar" | "analytics" | "transactions">("holdings");
   const [displayMode] = useState<"table" | "grid">("table");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedType, setSelectedType] = useState<string>("all");
@@ -232,7 +250,7 @@ export default function BondsSection() {
     return formatDisplayDate(dateStr);
   }, []);
 
-  // Fetch initial data
+  // Fetch initial data (Demat Bonds + Bank Fixed Deposits + Linked Accounts)
   const fetchData = useCallback(async (notifyOnSuccess = false) => {
     if (!user) return;
     const reqUserId = user.id;
@@ -244,28 +262,70 @@ export default function BondsSection() {
         headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
-      const res = await fetch("/api/v1/bonds/holdings", { headers });
+      const [bondsRes, fdsRes, accountsRes] = await Promise.all([
+        fetch("/api/v1/bonds/holdings", { headers }),
+        fetch(`/api/v1/fixed-deposits${notifyOnSuccess ? "?refresh=true" : ""}`, { headers }).catch(() => null),
+        fetch("/api/v1/accounts", { headers }).catch(() => null),
+      ]);
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-      if (!res.ok) {
-        const errJson = await readJsonSafe(res);
-        throw new Error(extractApiErrorMessage(errJson, `Failed to load bond portfolio (HTTP ${res.status})`));
+
+      if (!bondsRes.ok) {
+        const errJson = await readJsonSafe(bondsRes);
+        throw new Error(extractApiErrorMessage(errJson, `Failed to load fixed-income portfolio (HTTP ${bondsRes.status})`));
       }
-      const json = await readJsonSafe<{ holdings?: BondHolding[]; transactions?: BondTransaction[] }>(res);
-      setHoldings(json?.holdings || []);
-      setTransactions(json?.transactions || []);
+      const bondsJson = await readJsonSafe<{ holdings?: BondHolding[]; transactions?: BondTransaction[] }>(bondsRes);
+      setHoldings(bondsJson?.holdings || []);
+      setTransactions(bondsJson?.transactions || []);
+
+      if (fdsRes) {
+        const fdJson = await readJsonSafe<{
+          success?: boolean;
+          data?: { fixedDeposits?: FixedDepositItem[]; summary?: FixedDepositSummary };
+          fixedDeposits?: FixedDepositItem[];
+          summary?: FixedDepositSummary;
+        }>(fdsRes);
+        if (fdsRes.ok && fdJson) {
+          const payload = fdJson.data || fdJson;
+          setFixedDeposits(Array.isArray(payload.fixedDeposits) ? payload.fixedDeposits : []);
+          setFdSummary(payload.summary || null);
+          setFdError(null);
+        } else {
+          setFdError(extractApiErrorMessage(fdJson, `Could not load Bank Fixed Deposits (HTTP ${fdsRes.status})`));
+        }
+      } else {
+        setFdError("Could not reach Bank Fixed Deposits endpoint.");
+      }
+
+      if (accountsRes && accountsRes.ok) {
+        const accJson = await readJsonSafe<{ data?: LinkedAccountOption[] }>(accountsRes);
+        setAccounts(Array.isArray(accJson?.data) ? accJson.data : []);
+      }
+
       if (notifyOnSuccess) {
-        showToast("Bonds Refreshed", "Latest fixed-income holdings and valuations loaded.", "success");
+        showToast("Fixed Income Refreshed", "Latest Demat bonds and Bank Fixed Deposits loaded.", "success");
       }
     } catch (err) {
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[Bonds] Error fetching data:", err);
-      showToast("Error", err instanceof Error ? err.message : "Failed to load bond portfolio", "error");
+      showToast("Error", err instanceof Error ? err.message : "Failed to load fixed-income portfolio", "error");
     } finally {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
       }
     }
   }, [user, showToast]);
+
+  const openCreateFdModal = useCallback(() => {
+    setActiveTab("fds");
+    setEditingFd(null);
+    setIsFdModalOpen(true);
+  }, []);
+
+  const openEditFdModal = useCallback((fd: FixedDepositItem) => {
+    setActiveTab("fds");
+    setEditingFd(fd);
+    setIsFdModalOpen(true);
+  }, []);
 
   // Sync Zerodha Demat holdings
   const handleSyncZerodha = useCallback(async (notify = true) => {
@@ -585,35 +645,144 @@ export default function BondsSection() {
     };
   }, [holdings]);
 
+  const fdStats = useMemo(() => {
+    const activeFds = fixedDeposits.filter((f) => f.status === "ACTIVE");
+    let totalPrincipal = 0;
+    let totalAccrued = 0;
+    let totalMaturity = 0;
+    let annualInterest = 0;
+    let weightedRateNum = 0;
+
+    for (const fd of activeFds) {
+      const p = Number(fd.principal_amount) || 0;
+      const rate = Number(fd.interest_rate_pct) || 0;
+      const acc = Number(fd.current_accrued_value ?? p) || p;
+      const mat = Number(fd.computed_maturity_amount ?? fd.maturity_amount ?? p) || p;
+
+      totalPrincipal += p;
+      totalAccrued += acc;
+      totalMaturity += mat;
+      const fdAnnual = (p * rate) / 100;
+      annualInterest += fdAnnual;
+      weightedRateNum += fdAnnual;
+    }
+
+    const upcomingMaturities = [...activeFds]
+      .filter((fd) => Boolean(fd.maturity_date))
+      .sort((a, b) => new Date(a.maturity_date).getTime() - new Date(b.maturity_date).getTime());
+
+    const nextMaturingFd =
+      upcomingMaturities.find((fd) => typeof fd.days_to_maturity !== "number" || fd.days_to_maturity >= 0) ||
+      upcomingMaturities[0] ||
+      null;
+
+    return {
+      activeCount: activeFds.length,
+      totalCount: fixedDeposits.length,
+      totalPrincipal: fdSummary?.totalPrincipal ?? totalPrincipal,
+      totalAccrued: fdSummary?.totalAccruedValue ?? totalAccrued,
+      totalMaturity: fdSummary?.totalMaturityValue ?? totalMaturity,
+      accruedGain: Math.max(0, (fdSummary?.totalAccruedValue ?? totalAccrued) - (fdSummary?.totalPrincipal ?? totalPrincipal)),
+      annualInterest,
+      weightedRate: totalPrincipal > 0 ? (weightedRateNum / totalPrincipal) * 100 : 0,
+      upcomingMaturities,
+      nextMaturingFd,
+      banks: Array.from(new Set(activeFds.map((f) => f.bank_name).filter(Boolean))),
+    };
+  }, [fixedDeposits, fdSummary]);
+
+  const combinedStats = useMemo(() => {
+    const totalInvested = stats.totalInvested + fdStats.totalPrincipal;
+    const totalValuation = stats.totalCurrentValue + fdStats.totalAccrued;
+    const totalAnnualIncome = stats.totalAnnualInterest + fdStats.annualInterest;
+    const totalGain = stats.totalPnl + fdStats.accruedGain;
+    const returnPct = totalInvested > 0 ? (totalGain / totalInvested) * 100 : null;
+    const rateDenom = stats.totalFaceValue + fdStats.totalPrincipal;
+    const weightedYield =
+      rateDenom > 0
+        ? (stats.totalFaceValue * stats.weightedCouponRate + fdStats.totalPrincipal * fdStats.weightedRate) / rateDenom
+        : 0;
+
+    // Pick whichever upcoming event (bond coupon vs FD maturity) is sooner
+    const couponDays = stats.nextCouponItem ? stats.nextCouponDays ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+    const fdDays =
+      fdStats.nextMaturingFd && typeof fdStats.nextMaturingFd.days_to_maturity === "number" && fdStats.nextMaturingFd.days_to_maturity >= 0
+        ? fdStats.nextMaturingFd.days_to_maturity
+        : Number.MAX_SAFE_INTEGER;
+
+    let nextEvent:
+      | { kind: "COUPON"; amount: number; days: number | null; date: string; label: string }
+      | { kind: "FD_MATURITY"; amount: number; days: number | null; date: string; label: string }
+      | null = null;
+
+    if (stats.nextCouponItem && couponDays <= fdDays) {
+      nextEvent = {
+        kind: "COUPON",
+        amount: stats.nextCouponItem.expectedPayout,
+        days: stats.nextCouponDays,
+        date: stats.nextCouponItem.nextDate,
+        label: stats.nextCouponItem.name,
+      };
+    } else if (fdStats.nextMaturingFd) {
+      nextEvent = {
+        kind: "FD_MATURITY",
+        amount: Number(fdStats.nextMaturingFd.computed_maturity_amount ?? fdStats.nextMaturingFd.maturity_amount ?? fdStats.nextMaturingFd.principal_amount) || 0,
+        days: fdStats.nextMaturingFd.days_to_maturity ?? null,
+        date: fdStats.nextMaturingFd.maturity_date,
+        label: `${fdStats.nextMaturingFd.bank_name} FD Maturity`,
+      };
+    }
+
+    return {
+      totalInvested,
+      totalValuation,
+      totalAnnualIncome,
+      monthlyIncome: totalAnnualIncome / 12,
+      totalGain,
+      returnPct,
+      weightedYield,
+      nextEvent,
+    };
+  }, [stats, fdStats]);
+
   // Donut chart segments for Asset Allocation by Type
   const typeDonutSegments: DonutSegment[] = useMemo(() => {
-    const raw = Object.entries(stats.typeDistribution).map(([typeKey, val]) => {
+    const combinedDist: Record<string, number> = { ...stats.typeDistribution };
+    if (fdStats.totalAccrued > 0) {
+      combinedDist.FIXED_DEPOSIT = fdStats.totalAccrued;
+    }
+    const raw = Object.entries(combinedDist).map(([typeKey, val]) => {
       const labelMap: Record<string, string> = {
         CORPORATE: "Corporate NCDs",
         GOVERNMENT: "Govt G-Secs",
         STATE_DEVELOPMENT: "State SDLs",
         SGB: "Sovereign Gold Bonds",
         TAX_FREE: "Tax-Free PSU Bonds",
+        FIXED_DEPOSIT: "Bank Fixed Deposits",
         OTHER: "Other Fixed Income",
       };
       return {
         label: labelMap[typeKey] || typeKey,
         value: val,
-        color: getCategoryColor(typeKey, TYPE_COLORS),
+        color: getCategoryColor(typeKey, { ...TYPE_COLORS, FIXED_DEPOSIT: "#0EA5E9" }),
       };
     });
     return ensureDistinctSegmentColors(raw);
-  }, [stats.typeDistribution]);
+  }, [stats.typeDistribution, fdStats.totalAccrued]);
 
-  // Donut chart segments for Credit Rating Breakdown
+  // Donut chart segments for Credit Rating / Custody Breakdown
   const ratingDonutSegments: DonutSegment[] = useMemo(() => {
-    const raw = Object.entries(stats.ratingDistribution).map(([ratingKey, val]) => ({
+    const combinedRatings: Record<string, number> = { ...stats.ratingDistribution };
+    if (fdStats.totalAccrued > 0) {
+      combinedRatings["BANK FD"] = fdStats.totalAccrued;
+    }
+    const raw = Object.entries(combinedRatings).map(([ratingKey, val]) => ({
       label: ratingKey,
       value: val,
-      color: getCategoryColor(ratingKey, RATING_COLORS),
+      color: getCategoryColor(ratingKey, { ...RATING_COLORS, "BANK FD": "#0EA5E9" }),
     }));
     return ensureDistinctSegmentColors(raw);
-  }, [stats.ratingDistribution]);
+  }, [stats.ratingDistribution, fdStats.totalAccrued]);
 
   // Filtered & Sorted Holdings
   const filteredHoldings = useMemo(() => {
@@ -672,11 +841,11 @@ export default function BondsSection() {
       className="app-section-scroll flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 space-y-6 sm:space-y-8 select-none transition-colors"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
-      {/* 1. Header with PageHeader & Automated Actions (No Manual Add Button) */}
+      {/* 1. Header with PageHeader & Actions */}
       <PageHeader
-        title="Bonds & Fixed Income"
+        title="Bonds & Fixed Deposits"
         icon={<ShieldCheck className="text-emerald-400" size={26} />}
-        description="Corporate Bonds, NCDs, SGBs & Sovereign G-Secs synced from your Zerodha Demat account."
+        description="Demat bonds (NCDs, SGBs & G-Secs) sync from Zerodha Demat; Bank Fixed Deposits are tracked separately per bank."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -687,7 +856,17 @@ export default function BondsSection() {
               leftIcon={<RotateCw size={13} className={loading ? "animate-spin" : ""} />}
               className="text-xs font-semibold"
             >
-              Refresh Prices
+              Refresh
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={openCreateFdModal}
+              leftIcon={<Plus size={14} />}
+              className="text-xs font-semibold"
+            >
+              Add Bank FD
             </Button>
 
             <Button
@@ -718,51 +897,54 @@ export default function BondsSection() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         <StatCard
           title="Total Invested"
-          value={loading ? <Skeleton className="h-7 w-28 rounded-lg" /> : formatINR(stats.totalInvested)}
+          value={loading ? <Skeleton className="h-7 w-28 rounded-lg" /> : formatINR(combinedStats.totalInvested)}
           icon={<Wallet size={18} />}
           iconColor="sky"
           subtitle={
-            <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] mt-1">
-              <span>Face Value: <span className="privacy-mask">{formatINR(stats.totalFaceValue)}</span></span>
-              <span>{holdings.length} Holdings</span>
+            <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] mt-1 gap-2">
+              <span className="truncate">
+                Bonds: <span className="privacy-mask">{formatINR(stats.totalInvested)}</span> · FDs:{" "}
+                <span className="privacy-mask">{formatINR(fdStats.totalPrincipal)}</span>
+              </span>
+              <span className="shrink-0">{holdings.length + fdStats.activeCount} Active</span>
             </div>
           }
         />
 
         <StatCard
           title="Current Valuation"
-          value={loading ? <Skeleton className="h-7 w-28 rounded-lg" /> : formatINR(stats.totalCurrentValue)}
+          value={loading ? <Skeleton className="h-7 w-28 rounded-lg" /> : formatINR(combinedStats.totalValuation)}
           icon={<TrendingUp size={18} />}
-          iconColor={stats.totalPnl >= 0 ? "emerald" : "rose"}
+          iconColor={combinedStats.totalGain >= 0 ? "emerald" : "rose"}
           trend={{
-            value: `${stats.totalPnl >= 0 ? "+" : ""}${formatINR(stats.totalPnl)} (${
-              stats.totalReturnPctDefined !== null ? `${stats.totalReturnPctDefined.toFixed(2)}%` : "N/A"
+            value: `${combinedStats.totalGain >= 0 ? "+" : ""}${formatINR(combinedStats.totalGain)} (${
+              combinedStats.returnPct !== null ? `${combinedStats.returnPct.toFixed(2)}%` : "N/A"
             })`,
-            direction: stats.totalPnl >= 0 ? "up" : "down",
-            label: "Unrealized P&L",
+            direction: combinedStats.totalGain >= 0 ? "up" : "down",
+            label: fdStats.activeCount > 0 && holdings.length === 0 ? "Accrued Interest" : "P&L + FD Accrued",
           }}
         />
 
         <StatCard
-          title="Annual Coupon Income"
-          value={loading ? <Skeleton className="h-7 w-28 rounded-lg" /> : formatINR(stats.totalAnnualInterest)}
+          title="Annual Interest & Coupons"
+          value={loading ? <Skeleton className="h-7 w-28 rounded-lg" /> : formatINR(combinedStats.totalAnnualIncome)}
           icon={<BadgePercent size={18} />}
           iconColor="emerald"
           subtitle={
             <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] mt-1">
-              <span>Monthly: ~<span className="privacy-mask">{formatINR(stats.monthlyPassiveIncome)}</span></span>
-              <span className="text-emerald-400 font-semibold">{stats.weightedCouponRate.toFixed(2)}% p.a.</span>
+              <span>Monthly: ~<span className="privacy-mask">{formatINR(combinedStats.monthlyIncome)}</span></span>
+              <span className="text-emerald-400 font-semibold">{combinedStats.weightedYield.toFixed(2)}% p.a.</span>
             </div>
           }
         />
 
         <StatCard
-          title="Next Coupon Payout"
+          title={combinedStats.nextEvent?.kind === "FD_MATURITY" ? "Next FD Maturity" : "Next Payout / Maturity"}
           value={
             loading ? (
               <Skeleton className="h-7 w-28 rounded-lg" />
-            ) : stats.nextCouponItem ? (
-              formatINR(stats.nextCouponItem.expectedPayout)
+            ) : combinedStats.nextEvent ? (
+              formatINR(combinedStats.nextEvent.amount)
             ) : (
               "₹0.00"
             )
@@ -770,16 +952,20 @@ export default function BondsSection() {
           icon={<CalendarClock size={18} />}
           iconColor="amber"
           subtitle={
-            stats.nextCouponItem ? (
-              <div className="truncate text-[11px] text-[var(--app-muted)] mt-1">
+            combinedStats.nextEvent ? (
+              <div className="truncate text-[11px] text-[var(--app-muted)] mt-1" title={combinedStats.nextEvent.label}>
                 <span className="text-amber-400 font-semibold">
-                  {stats.nextCouponDays === 0 ? "Today" : `In ${stats.nextCouponDays} days`}
+                  {combinedStats.nextEvent.days === null
+                    ? "Scheduled"
+                    : combinedStats.nextEvent.days === 0
+                    ? "Today"
+                    : `In ${combinedStats.nextEvent.days} days`}
                 </span>
                 {" • "}
-                <span>{formatDate(stats.nextCouponItem.nextDate)}</span>
+                <span>{formatDate(combinedStats.nextEvent.date)}</span>
               </div>
             ) : (
-              <span className="text-[11px] text-[var(--app-muted)]">No upcoming payout</span>
+              <span className="text-[11px] text-[var(--app-muted)]">No upcoming payout or maturity</span>
             )
           }
         />
@@ -792,32 +978,45 @@ export default function BondsSection() {
           <button
             type="button"
             onClick={() => setActiveTab("holdings")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "holdings"
                 ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border border-[var(--app-border)] shadow-xs"
                 : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
             }`}
           >
-            Demat Holdings ({holdings.length})
+            Demat Bonds ({holdings.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("fds")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "fds"
+                ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border border-[var(--app-border)] shadow-xs"
+                : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+            }`}
+          >
+            <Landmark size={13} />
+            Bank Fixed Deposits ({fdStats.activeCount})
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("calendar")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "calendar"
                 ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border border-[var(--app-border)] shadow-xs"
                 : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
             }`}
           >
             <Calendar size={13} />
-            Coupon Calendar
+            Coupon &amp; Maturity Calendar
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("analytics")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "analytics"
                 ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border border-[var(--app-border)] shadow-xs"
                 : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
@@ -830,7 +1029,7 @@ export default function BondsSection() {
           <button
             type="button"
             onClick={() => setActiveTab("transactions")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "transactions"
                 ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border border-[var(--app-border)] shadow-xs"
                 : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
@@ -913,10 +1112,10 @@ export default function BondsSection() {
           ) : filteredHoldings.length === 0 ? (
             <EmptyState
               icon={<ShieldCheck size={28} className="text-emerald-400" />}
-              title={holdings.length === 0 ? "No bond holdings found in Zerodha Demat" : "No matching bonds found"}
+              title={holdings.length === 0 ? "No Demat bond holdings found in Zerodha" : "No matching bonds found"}
               description={
                 holdings.length === 0
-                  ? "Any Corporate Bonds, NCDs, Sovereign G-Secs, or SGBs purchased on IndiaBonds, GoldenPi, or Zerodha Kite are custodied in your Zerodha CDSL Demat and will appear here automatically upon sync."
+                  ? "Corporate Bonds, NCDs, Sovereign G-Secs, and SGBs custodied in your Zerodha CDSL Demat sync here. Regular Bank Fixed Deposits stay with your bank—use Bank Fixed Deposits to track them."
                   : "Try clearing your search query or adjusting your filters."
               }
               action={
@@ -933,14 +1132,23 @@ export default function BondsSection() {
                     Reset Filters
                   </Button>
                 ) : (
-                  <Button
-                    variant="primary"
-                    onClick={() => handleSyncZerodha(true)}
-                    disabled={syncingZerodha}
-                    leftIcon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                  >
-                    {syncingZerodha ? "Syncing Zerodha Demat..." : "Sync Zerodha Demat"}
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      variant="primary"
+                      onClick={() => handleSyncZerodha(true)}
+                      disabled={syncingZerodha}
+                      leftIcon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                    >
+                      {syncingZerodha ? "Syncing Zerodha Demat..." : "Sync Zerodha Demat"}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={openCreateFdModal}
+                      leftIcon={<Landmark size={14} />}
+                    >
+                      Add Bank FD
+                    </Button>
+                  </div>
                 )
               }
             />
@@ -1253,7 +1461,27 @@ export default function BondsSection() {
         </div>
       )}
 
-      {/* 6. TAB 2: COUPON & INTEREST CASH FLOW CALENDAR */}
+      {/* 5B. TAB: BANK FIXED DEPOSITS */}
+      {activeTab === "fds" && (
+        <BankFixedDepositsPanel
+          userId={user?.id}
+          fixedDeposits={fixedDeposits}
+          accounts={accounts}
+          loading={loading}
+          errorMsg={fdError}
+          isModalOpen={isFdModalOpen}
+          editingFd={editingFd}
+          onOpenCreate={openCreateFdModal}
+          onOpenEdit={openEditFdModal}
+          onCloseModal={() => {
+            setIsFdModalOpen(false);
+            setEditingFd(null);
+          }}
+          onDataChanged={() => fetchData(false)}
+        />
+      )}
+
+      {/* 6. TAB 2: COUPON & MATURITY CASH FLOW CALENDAR */}
       {activeTab === "calendar" && (
         <div className="space-y-6">
           <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] p-6 space-y-4">
@@ -1261,10 +1489,10 @@ export default function BondsSection() {
               <div>
                 <h3 className="text-sm font-bold text-[var(--app-fg)] flex items-center gap-2">
                   <CalendarClock size={16} className="text-amber-400" />
-                  Upcoming Coupon Interest Payouts
+                  Upcoming Coupon Payouts &amp; FD Maturities
                 </h3>
                 <p className="text-xs text-[var(--app-muted)]">
-                  Scheduled interest credits settling to your bank account or Zerodha balance.
+                  Scheduled bond interest credits and active Bank Fixed Deposit maturity dates.
                 </p>
               </div>
 
@@ -1273,16 +1501,16 @@ export default function BondsSection() {
                   Annual Passive Cash Flow
                 </span>
                 <span className="text-base font-bold text-emerald-400">
-                  {formatINR(stats.totalAnnualInterest)}
+                  {formatINR(combinedStats.totalAnnualIncome)}
                 </span>
               </div>
             </div>
 
-            {stats.upcomingCoupons.length === 0 ? (
+            {stats.upcomingCoupons.length === 0 && fdStats.upcomingMaturities.length === 0 ? (
               <EmptyState
                 icon={<CalendarClock size={28} className="text-amber-400" />}
-                title="No coupon dates recorded"
-                description="Bonds synced from your Zerodha Demat account will automatically populate this interest payout schedule."
+                title="No upcoming coupons or FD maturities"
+                description="Demat bonds synced from Zerodha or Bank Fixed Deposits added under Bank Fixed Deposits will populate this schedule."
               />
             ) : (
               <div className="divide-y divide-[var(--app-border-subtle)]">
@@ -1337,7 +1565,84 @@ export default function BondsSection() {
                             {!validDate ? "Scheduled" : daysLeft === 0 ? "Due Today" : `In ${daysLeft} days`}
                           </span>
                         </div>
+                      </div>
+                    </div>
+                  );
+                })}
 
+                {fdStats.upcomingMaturities.map((fd) => {
+                  const d = new Date(fd.maturity_date);
+                  const validDate = Number.isFinite(d.getTime());
+                  const daysLeft =
+                    typeof fd.days_to_maturity === "number"
+                      ? fd.days_to_maturity
+                      : validDate
+                      ? Math.ceil((d.getTime() - currentTimestamp) / (1000 * 60 * 60 * 24))
+                      : 0;
+                  const isSoon = validDate && daysLeft >= 0 && daysLeft <= 60;
+                  const matAmt =
+                    Number(fd.computed_maturity_amount ?? fd.maturity_amount ?? fd.principal_amount) || 0;
+
+                  return (
+                    <div
+                      key={`fd-cal-${fd.id}`}
+                      className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--app-card-hover)] px-2 rounded-xl transition-colors"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`w-12 h-12 rounded-xl flex flex-col items-center justify-center font-bold border ${
+                            isSoon
+                              ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                              : "bg-sky-500/10 text-sky-400 border-sky-500/20"
+                          }`}
+                        >
+                          <span className="text-[10px] uppercase font-mono">
+                            {validDate ? new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", month: "short" }).format(d) : "—"}
+                          </span>
+                          <span className="text-base leading-none">{validDate ? d.getUTCDate() : "—"}</span>
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-xs text-[var(--app-fg)] flex items-center gap-2">
+                            <span>{fd.bank_name} Fixed Deposit</span>
+                            {fd.deposit_name && (
+                              <span className="text-[10px] font-normal text-[var(--app-muted)]">
+                                ({fd.deposit_name})
+                              </span>
+                            )}
+                            <Badge variant="sky" size="xs">
+                              FD Maturity
+                            </Badge>
+                          </div>
+                          <div className="text-[11px] text-[var(--app-muted)] flex items-center gap-2">
+                            <span>Principal: {formatINR(Number(fd.principal_amount) || 0)}</span>
+                            <span>•</span>
+                            <span className="text-emerald-400 font-medium">
+                              {Number(fd.interest_rate_pct).toFixed(2)}% p.a.
+                            </span>
+                            {fd.auto_renew && (
+                              <>
+                                <span>•</span>
+                                <span>Auto-Renew</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-4">
+                        <div className="text-right">
+                          <span className="text-xs font-bold text-emerald-400 block">
+                            {formatINR(matAmt)}
+                          </span>
+                          <span className="text-[10px] text-amber-400 font-medium">
+                            {daysLeft < 0
+                              ? `Matured ${Math.abs(daysLeft)}d ago`
+                              : daysLeft === 0
+                              ? "Matures Today"
+                              : `In ${daysLeft} days`}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1351,15 +1656,15 @@ export default function BondsSection() {
       {/* 7. TAB 3: PORTFOLIO ANALYTICS VIEW */}
       {activeTab === "analytics" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Chart 1: Bond Type Allocation */}
+          {/* Chart 1: Instrument Type Allocation */}
           <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] p-6 space-y-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--app-muted)]">
-              Asset Allocation by Bond Type
+              Fixed Income Allocation by Type
             </h3>
             <InteractiveDonutChart
-              title="Bond Types"
+              title="Instruments"
               totalLabel="Portfolio Value"
-              totalValue={stats.totalCurrentValue}
+              totalValue={combinedStats.totalValuation}
               segments={typeDonutSegments}
               formatter={formatINR}
               unitLabel="Type"
@@ -1369,15 +1674,15 @@ export default function BondsSection() {
           {/* Chart 2: Credit Safety Breakdown */}
           <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] p-6 space-y-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--app-muted)]">
-              Credit Safety & Rating Quality
+              Credit Safety &amp; Custody Breakdown
             </h3>
             <InteractiveDonutChart
-              title="Credit Ratings"
+              title="Ratings & Custody"
               totalLabel="Portfolio Value"
-              totalValue={stats.totalCurrentValue}
+              totalValue={combinedStats.totalValuation}
               segments={ratingDonutSegments}
               formatter={formatINR}
-              unitLabel="Rating"
+              unitLabel="Category"
             />
           </div>
 
@@ -1389,35 +1694,49 @@ export default function BondsSection() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="p-4 rounded-xl bg-[var(--app-card-elevated)] border border-[var(--app-border)]">
                 <span className="text-[10px] text-[var(--app-muted)] uppercase tracking-wider block">
-                  Weighted Coupon Rate
+                  Weighted Fixed Income Yield
                 </span>
                 <span className="text-xl font-bold text-emerald-400 mt-1 block">
-                  {stats.weightedCouponRate.toFixed(2)}%
+                  {combinedStats.weightedYield.toFixed(2)}%
                 </span>
-                <span className="text-[11px] text-[var(--app-muted)]">Annualized yield on Face Value</span>
+                <span className="text-[11px] text-[var(--app-muted)]">Blended annual rate across Bonds &amp; FDs</span>
               </div>
 
               <div className="p-4 rounded-xl bg-[var(--app-card-elevated)] border border-[var(--app-border)]">
                 <span className="text-[10px] text-[var(--app-muted)] uppercase tracking-wider block">
-                  Weighted YTM
+                  Projected FD Maturity Value
                 </span>
                 <span className="text-xl font-bold text-sky-400 mt-1 block">
-                  {stats.weightedYtm > 0 ? `${stats.weightedYtm.toFixed(2)}%` : "N/A"}
+                  {fdStats.activeCount > 0
+                    ? formatINR(fdStats.totalMaturity)
+                    : stats.weightedYtm > 0
+                    ? `${stats.weightedYtm.toFixed(2)}% YTM`
+                    : "N/A"}
                 </span>
-                <span className="text-[11px] text-[var(--app-muted)]">Yield to Maturity</span>
+                <span className="text-[11px] text-[var(--app-muted)]">
+                  {fdStats.activeCount > 0
+                    ? `${fdStats.activeCount} active bank FD(s)`
+                    : "Bond Yield to Maturity"}
+                </span>
               </div>
 
               <div className="p-4 rounded-xl bg-[var(--app-card-elevated)] border border-[var(--app-border)]">
                 <span className="text-[10px] text-[var(--app-muted)] uppercase tracking-wider block">
-                  Custody Platforms
+                  Custody &amp; Banks
                 </span>
                 <span className="text-xl font-bold text-emerald-400 mt-1 block truncate">
-                  {Array.from(new Set(holdings.filter((h) => Number(h.quantity) > 0).map((h) => h.platform))).join(", ") ||
-                    "Demat"}
+                  {[
+                    ...Array.from(new Set(holdings.filter((h) => Number(h.quantity) > 0).map((h) => h.platform))),
+                    ...fdStats.banks,
+                  ].join(", ") || "Demat / Bank"}
                 </span>
                 <span className="text-[11px] text-[var(--app-muted)]">
-                  {Array.from(new Set(holdings.filter((h) => Number(h.quantity) > 0).map((h) => h.demat_broker || "Demat"))).join(" • ") ||
-                    "CDSL / NSDL Demat"}
+                  {[
+                    holdings.length > 0 ? "CDSL / NSDL Demat" : null,
+                    fdStats.activeCount > 0 ? `${fdStats.activeCount} Bank FD(s)` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" • ") || "Zerodha Demat & Bank FDs"}
                 </span>
               </div>
             </div>
@@ -1509,10 +1828,19 @@ export default function BondsSection() {
         title={`Edit Bond (${editingBond?.isin || bondIsin})`}
         description="Update coupon terms, valuation price, custody broker, or notes."
         size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={savingBond} onClick={() => setIsBondModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="bond-edit-form" variant="primary" size="sm" disabled={savingBond}>
+              {savingBond ? "Saving..." : "Save Changes"}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSaveBond} className="space-y-3.5">
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <form id="bond-edit-form" onSubmit={handleSaveBond} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="ISIN *"
               placeholder="e.g. INE134E08KJ9"
@@ -1521,18 +1849,13 @@ export default function BondsSection() {
               disabled
               required
             />
-            <div className="sm:col-span-2">
-              <Input
-                label="Bond Name *"
-                placeholder="e.g. Power Finance Corp 7.50% 2033"
-                value={bondName}
-                onChange={(e) => setBondName(e.target.value)}
-                required
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Bond Name *"
+              placeholder="e.g. Power Finance Corp 7.50% 2033"
+              value={bondName}
+              onChange={(e) => setBondName(e.target.value)}
+              required
+            />
             <Input
               label="Issuer Name *"
               placeholder="e.g. Power Finance Corporation"
@@ -1540,42 +1863,9 @@ export default function BondsSection() {
               onChange={(e) => setBondIssuer(e.target.value)}
               required
             />
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
-                Bond Type
-              </label>
-              <select
-                value={bondType}
-                onChange={(e) => setBondType(e.target.value as BondHolding["bond_type"])}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
-              >
-                <option value="CORPORATE">CORPORATE</option>
-                <option value="GOVERNMENT">GOVERNMENT</option>
-                <option value="STATE_DEVELOPMENT">STATE DEVELOPMENT</option>
-                <option value="SGB">SGB</option>
-                <option value="TAX_FREE">TAX FREE</option>
-                <option value="OTHER">OTHER</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
-                Platform & Custody
-              </label>
-              <select
-                value={bondPlatform}
-                onChange={(e) => setBondPlatform(e.target.value as BondHolding["platform"])}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
-              >
-                <option value="INDIABONDS">IndiaBonds</option>
-                <option value="GOLDENPI">GoldenPi</option>
-                <option value="ZERODHA">Zerodha Kite / Demat</option>
-                <option value="WINT_WEALTH">Wint Wealth</option>
-                <option value="OTHER">Other Platform</option>
-              </select>
-            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <Input
               label="Quantity *"
               type="number"
@@ -1584,14 +1874,6 @@ export default function BondsSection() {
               value={bondQuantity}
               onChange={(e) => setBondQuantity(e.target.value)}
               required
-            />
-            <Input
-              label="Face Value (INR)"
-              type="number"
-              step="any"
-              min="1"
-              value={bondFaceValue}
-              onChange={(e) => setBondFaceValue(e.target.value)}
             />
             <Input
               label="Avg Buy Price"
@@ -1609,9 +1891,6 @@ export default function BondsSection() {
               value={bondCurPrice}
               onChange={(e) => setBondCurPrice(e.target.value)}
             />
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Input
               label="Coupon Rate (%)"
               type="number"
@@ -1620,45 +1899,26 @@ export default function BondsSection() {
               value={bondCouponRate}
               onChange={(e) => setBondCouponRate(e.target.value)}
             />
-            <Input
-              label="YTM (%)"
-              type="number"
-              step="0.01"
-              min="0"
-              value={bondYtm}
-              onChange={(e) => setBondYtm(e.target.value)}
-            />
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
-                Frequency
-              </label>
-              <select
-                value={bondFrequency}
-                onChange={(e) => setBondFrequency(e.target.value as BondHolding["coupon_frequency"])}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
-              >
-                <option value="MONTHLY">MONTHLY</option>
-                <option value="QUARTERLY">QUARTERLY</option>
-                <option value="SEMI_ANNUAL">SEMI ANNUAL</option>
-                <option value="ANNUAL">ANNUAL</option>
-                <option value="CUMULATIVE_AT_MATURITY">CUMULATIVE</option>
-              </select>
-            </div>
-            <Input
-              label="Demat Broker"
-              placeholder="e.g. Zerodha / CDSL"
-              value={bondBroker}
-              onChange={(e) => setBondBroker(e.target.value)}
-            />
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <Input
-              label="Next Payout Date"
-              type="date"
-              value={bondNextDate}
-              onChange={(e) => setBondNextDate(e.target.value)}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                Bond Type
+              </label>
+              <select
+                value={bondType}
+                onChange={(e) => setBondType(e.target.value as BondHolding["bond_type"])}
+                className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+              >
+                <option value="CORPORATE">CORPORATE</option>
+                <option value="GOVERNMENT">GOVERNMENT</option>
+                <option value="STATE_DEVELOPMENT">STATE DEVELOPMENT</option>
+                <option value="SGB">SGB</option>
+                <option value="TAX_FREE">TAX FREE</option>
+                <option value="OTHER">OTHER</option>
+              </select>
+            </div>
             <Input
               label="Maturity Date *"
               type="date"
@@ -1666,43 +1926,106 @@ export default function BondsSection() {
               onChange={(e) => setBondMaturityDate(e.target.value)}
               required
             />
-            <Input
-              label="Credit Rating"
-              placeholder="e.g. CRISIL AAA"
-              value={bondRating}
-              onChange={(e) => setBondRating(e.target.value)}
-            />
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
-                Tax Status
-              </label>
-              <select
-                value={bondTaxStatus}
-                onChange={(e) => setBondTaxStatus(e.target.value as BondHolding["tax_status"])}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
-              >
-                <option value="TAXABLE">TAXABLE</option>
-                <option value="TAX_FREE">TAX FREE</option>
-                <option value="TDS_EXEMPT">TDS EXEMPT</option>
-              </select>
+          </div>
+
+          <OptionalFormSection
+            key={editingBond?.id ?? "closed-bond"}
+            title="Custody, Rating & Coupon Schedule (Optional)"
+            summary="Platform, broker, face value, YTM, rating, tax status, notes"
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                  Platform &amp; Custody
+                </label>
+                <select
+                  value={bondPlatform}
+                  onChange={(e) => setBondPlatform(e.target.value as BondHolding["platform"])}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                >
+                  <option value="INDIABONDS">IndiaBonds</option>
+                  <option value="GOLDENPI">GoldenPi</option>
+                  <option value="ZERODHA">Zerodha Kite / Demat</option>
+                  <option value="WINT_WEALTH">Wint Wealth</option>
+                  <option value="OTHER">Other Platform</option>
+                </select>
+              </div>
+              <Input
+                label="Demat Broker"
+                placeholder="e.g. Zerodha / CDSL"
+                value={bondBroker}
+                onChange={(e) => setBondBroker(e.target.value)}
+              />
+              <Input
+                label="Face Value (INR)"
+                type="number"
+                step="any"
+                min="1"
+                value={bondFaceValue}
+                onChange={(e) => setBondFaceValue(e.target.value)}
+              />
+              <Input
+                label="YTM (%)"
+                type="number"
+                step="0.01"
+                min="0"
+                value={bondYtm}
+                onChange={(e) => setBondYtm(e.target.value)}
+              />
             </div>
-          </div>
 
-          <Input
-            label="Notes"
-            placeholder="Seniority, call option date, Demat order reference..."
-            value={bondNotes}
-            onChange={(e) => setBondNotes(e.target.value)}
-          />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                  Frequency
+                </label>
+                <select
+                  value={bondFrequency}
+                  onChange={(e) => setBondFrequency(e.target.value as BondHolding["coupon_frequency"])}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                >
+                  <option value="MONTHLY">MONTHLY</option>
+                  <option value="QUARTERLY">QUARTERLY</option>
+                  <option value="SEMI_ANNUAL">SEMI ANNUAL</option>
+                  <option value="ANNUAL">ANNUAL</option>
+                  <option value="CUMULATIVE_AT_MATURITY">CUMULATIVE</option>
+                </select>
+              </div>
+              <Input
+                label="Next Payout Date"
+                type="date"
+                value={bondNextDate}
+                onChange={(e) => setBondNextDate(e.target.value)}
+              />
+              <Input
+                label="Credit Rating"
+                placeholder="e.g. CRISIL AAA"
+                value={bondRating}
+                onChange={(e) => setBondRating(e.target.value)}
+              />
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                  Tax Status
+                </label>
+                <select
+                  value={bondTaxStatus}
+                  onChange={(e) => setBondTaxStatus(e.target.value as BondHolding["tax_status"])}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                >
+                  <option value="TAXABLE">TAXABLE</option>
+                  <option value="TAX_FREE">TAX FREE</option>
+                  <option value="TDS_EXEMPT">TDS EXEMPT</option>
+                </select>
+              </div>
+            </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button type="button" variant="outline" size="sm" disabled={savingBond} onClick={() => setIsBondModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={savingBond}>
-              {savingBond ? "Saving..." : "Save Changes"}
-            </Button>
-          </div>
+            <Input
+              label="Notes"
+              placeholder="Seniority, call option date, Demat order reference..."
+              value={bondNotes}
+              onChange={(e) => setBondNotes(e.target.value)}
+            />
+          </OptionalFormSection>
         </form>
       </Modal>
 

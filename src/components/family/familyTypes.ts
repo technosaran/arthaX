@@ -35,6 +35,7 @@ export interface FamilyExpenseItem {
   amount: number;
   expense_date: string;
   title?: string | null;
+  category?: string | null;
   notes?: string | null;
   account_id?: string | null;
   tags?: string[];

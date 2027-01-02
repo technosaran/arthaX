@@ -111,6 +111,7 @@ async function setupInvestmentDb() {
   await runSqlFile("supabase/migrations/20261206130000_harden_investment_constraints_and_rpc.sql");
   await runSqlFile("supabase/migrations/20261206140000_investment_quarantine_approval_and_conflict_guard.sql");
   await runSqlFile("supabase/migrations/20261207000000_allow_reingest_blocked_investment_statements.sql");
+  await runSqlFile("supabase/migrations/20270102000001_prevent_zero_qty_stock_holding_on_sell.sql");
 
   return db;
 }
@@ -365,6 +366,39 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     );
     expect(Number(infyHolding.rows[0].quantity)).toBe(8);
     expect(Number(infyHolding.rows[0].avg_buy_price)).toBe(1800);
+
+    // Standalone SELL in contract note with no existing holding must NOT insert a 0-qty stock_holdings row
+    await db.query(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'ZERODHA_CONTRACT_NOTE', 'cn_sell.pdf', 'file_hash_cn_sell', NULL, NULL, NULL, '[]'::jsonb, $2::jsonb, '{}'::jsonb)`,
+      [
+        userId,
+        JSON.stringify([
+          {
+            asset_class: "STOCK",
+            symbol_or_scheme: "BONFIG",
+            demat_account: "HXH648",
+            tx_date: "2026-10-23",
+            tx_type: "SELL",
+            units: 25,
+            price_or_nav: 528.45,
+            amount: 13211.25,
+            dedup_hash: "hash_cn_bonfig_sell",
+          },
+        ]),
+      ]
+    );
+    const bonfigHoldings = await db.query<{ id: string }>(
+      `SELECT id FROM public.stock_holdings WHERE user_id = $1 AND symbol = 'BONFIG'`,
+      [userId]
+    );
+    expect(bonfigHoldings.rows).toHaveLength(0);
+    const bonfigTxs = await db.query<{ type: string; holding_id: string | null }>(
+      `SELECT type, holding_id FROM public.stock_transactions WHERE user_id = $1 AND symbol = 'BONFIG'`,
+      [userId]
+    );
+    expect(bonfigTxs.rows).toHaveLength(1);
+    expect(bonfigTxs.rows[0].type).toBe("SELL");
+    expect(bonfigTxs.rows[0].holding_id).toBeNull();
 
     // Partial snapshot (e.g. Groww single-broker CSV) must NOT overwrite existing authoritative holding quantity
     await db.query(

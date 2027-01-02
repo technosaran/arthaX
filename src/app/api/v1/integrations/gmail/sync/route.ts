@@ -86,6 +86,7 @@ const GmailSyncRequestSchema = z
       .optional(),
     storePasswords: z.boolean().optional(),
     retrySavedPasswords: z.boolean().optional(),
+    retryFailedAttachments: z.boolean().optional(),
   })
   .strict();
 
@@ -145,6 +146,7 @@ export const POST = createApiRoute({
       ...(bankPasswords !== undefined ? { bankPasswords } : {}),
       ...(passwords !== undefined || bankPasswords !== undefined ? { storePasswords } : {}),
       ...(requestBody.retrySavedPasswords ? { retrySavedPasswords: true } : {}),
+      ...(requestBody.retryFailedAttachments ? { retryFailedAttachments: true } : {}),
     };
 
     const syncResult = await syncUserGmailStatements(userId!, syncOptions);

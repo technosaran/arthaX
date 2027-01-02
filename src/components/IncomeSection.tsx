@@ -1212,10 +1212,31 @@ export default function IncomeSection() {
         isOpen={isModalOpen}
         onClose={() => !submitting && setIsModalOpen(false)}
         title="Edit Income"
-        size="md"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setIsModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="income-edit-form"
+              variant="primary"
+              size="sm"
+              loading={submitting}
+            >
+              Update Inflow
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSubmitIncome} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <form id="income-edit-form" onSubmit={handleSubmitIncome} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="Income Title / Source *"
               placeholder="e.g. Salary, Dividend, Freelance"
@@ -1236,9 +1257,17 @@ export default function IncomeSection() {
               required
               leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
             />
+
+            <Input
+              label="Received Date *"
+              type="date"
+              value={receivedDate}
+              onChange={(e) => setReceivedDate(e.target.value)}
+              required
+            />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Select
               label="Source Category"
               value={category}
@@ -1258,16 +1287,6 @@ export default function IncomeSection() {
                 </option>
               ))}
             </Select>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Received Date"
-              type="date"
-              value={receivedDate}
-              onChange={(e) => setReceivedDate(e.target.value)}
-              required
-            />
 
             <Select
               label="Frequency"
@@ -1276,7 +1295,6 @@ export default function IncomeSection() {
               options={FREQUENCIES.map((freq) => ({ value: freq, label: freq }))}
             />
           </div>
-
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
@@ -1306,30 +1324,11 @@ export default function IncomeSection() {
                   Auto-learn rule for &ldquo;{editingRuleSuggestion.displayLabel}&rdquo;
                 </p>
                 <p className="text-[10px] text-[var(--app-muted)] mt-0.5 leading-relaxed">
-                  Automatically classify future synced inflows & matching uncategorized entries as <span className="text-indigo-400 font-semibold">{category}</span>.
+                  Automatically classify future synced inflows &amp; matching uncategorized entries as <span className="text-indigo-400 font-semibold">{category}</span>.
                 </p>
               </div>
             </label>
           )}
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={submitting}
-            >
-              Update Inflow
-            </Button>
-          </div>
         </form>
       </Modal>
 

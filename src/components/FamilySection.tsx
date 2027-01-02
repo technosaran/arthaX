@@ -21,6 +21,8 @@ import {
   ChevronLeft,
   ChevronRight,
   History,
+  LayoutGrid,
+  List,
   Calendar,
   Clock,
   AlertTriangle,
@@ -44,6 +46,7 @@ const InteractiveLineChart = dynamic(() => import("@/components/charts/Interacti
 import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   getCurrentMonthYear,
+  getLocalDateString,
   formatMonthDisplay,
   formatDisplayDate,
   formatChartMonthLabels,
@@ -57,6 +60,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { StatCard } from "@/components/ui/StatCard";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -92,8 +96,9 @@ export default function FamilySection() {
   const [familyExpenses, setFamilyExpenses] = useState<FamilyExpenseItem[]>([]);
   const [chartMode, setChartMode] = useState<"spending" | "allowance">("spending");
   const [activeTab, setActiveTab] = useState<"members" | "history">("members");
-  const [familyScope, setFamilyScope] = useState<"household" | "individual">("household");
-  const [viewMode] = useState<"grid" | "table">("grid");
+  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [historyMemberFilter, setHistoryMemberFilter] = useState<string>("ALL");
+  const [assigningExpenseId, setAssigningExpenseId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(() => members.length === 0);
   const [submitting, setSubmitting] = useState(false);
   const [reconcilingUpi, setReconcilingUpi] = useState(false);
@@ -111,10 +116,31 @@ export default function FamilySection() {
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
 
+  // Send Money / Record Transfer Modal
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferMemberId, setTransferMemberId] = useState<string>("");
+  const [transferAmountInput, setTransferAmountInput] = useState("");
+  const [transferDate, setTransferDate] = useState(() => getLocalDateString());
+  const [transferAccountId, setTransferAccountId] = useState("");
+  const [transferNotes, setTransferNotes] = useState("");
+
   const openAddMemberModal = useCallback(() => {
     setEditingMember(null);
     setMemberModalOpen(true);
   }, []);
+
+  const openTransferModal = useCallback(
+    (member?: FamilyMember) => {
+      const targetId = member?.id || members[0]?.id || "";
+      setTransferMemberId(targetId);
+      setTransferAmountInput("");
+      setTransferDate(getLocalDateString());
+      setTransferAccountId(accounts[0]?.id || "");
+      setTransferNotes("");
+      setTransferModalOpen(true);
+    },
+    [members, accounts]
+  );
 
   useEffect(() => {
     const handleOpenAddEvent = () => {
@@ -218,12 +244,13 @@ export default function FamilySection() {
         if (Array.isArray(json.data.expenses)) {
           setFamilyExpenses(
             json.data.expenses
-              .filter((e) => isFamilyTransfer(e) || (e as { category?: string }).category === "Family & Child Care")
+              .filter((e) => isFamilyTransfer(e) || e.category === "Family & Child Care")
               .map((e) => ({
                 id: e.id,
                 amount: Number(e.amount) || 0,
                 expense_date: e.expense_date,
                 title: e.title,
+                category: e.category ?? null,
                 notes: e.notes ?? null,
                 account_id: e.account_id ?? null,
                 tags: e.tags || [],
@@ -298,6 +325,7 @@ export default function FamilySection() {
       setAccounts([]);
       setFamilyExpenses([]);
       setMemberModalOpen(false);
+      setTransferModalOpen(false);
       setResetModalOpen(false);
       setDeleteMemberTarget(null);
       setDeleteTransferTarget(null);
@@ -399,12 +427,57 @@ export default function FamilySection() {
   );
 
   const filteredFamilyHistory = useMemo(() => {
-    return [...displayedFamilyExpenses].sort((a, b) => {
-      const dateA = a.expense_date ? new Date(a.expense_date).getTime() : 0;
-      const dateB = b.expense_date ? new Date(b.expense_date).getTime() : 0;
-      return dateB - dateA;
-    });
-  }, [displayedFamilyExpenses]);
+    return displayedFamilyExpenses
+      .filter((item) => {
+        if (historyMemberFilter === "ALL") return true;
+        if (historyMemberFilter === "UNASSIGNED") {
+          return !members.some((m) => doesExpenseMatchMember(item, m, members));
+        }
+        const target = members.find((m) => m.id === historyMemberFilter);
+        return target ? doesExpenseMatchMember(item, target, members) : true;
+      })
+      .sort((a, b) => {
+        const dateA = a.expense_date ? new Date(a.expense_date).getTime() : 0;
+        const dateB = b.expense_date ? new Date(b.expense_date).getTime() : 0;
+        return dateB - dateA;
+      });
+  }, [displayedFamilyExpenses, historyMemberFilter, members]);
+
+  const latestActivitySummary = useMemo(() => {
+    if (familyExpenses.length === 0) return null;
+    let latestMonth = "";
+    for (const e of familyExpenses) {
+      const m = e.expense_date?.slice(0, 7) || "";
+      if (m && m > latestMonth) latestMonth = m;
+    }
+    if (!latestMonth) return null;
+    const monthItems = familyExpenses.filter((e) => e.expense_date?.startsWith(latestMonth));
+    return {
+      month: latestMonth,
+      displayMonth: formatMonthDisplay(latestMonth),
+      total: sumMoney(monthItems.map((e) => Number(e.amount) || 0)),
+      count: monthItems.length,
+      allTimeTotal: sumMoney(familyExpenses.map((e) => Number(e.amount) || 0)),
+      allTimeCount: familyExpenses.length,
+    };
+  }, [familyExpenses]);
+
+  const getMemberLastActivity = useCallback(
+    (member: FamilyMember) => {
+      const matched = familyExpenses.filter((e) => doesExpenseMatchMember(e, member, members));
+      if (matched.length === 0) return null;
+      const sorted = [...matched].sort((a, b) => (b.expense_date || "").localeCompare(a.expense_date || ""));
+      const latest = sorted[0];
+      return {
+        month: latest.expense_date?.slice(0, 7) || "",
+        date: latest.expense_date || "",
+        latestAmount: Number(latest.amount) || 0,
+        allTimeTotal: sumMoney(matched.map((e) => Number(e.amount) || 0)),
+        count: matched.length,
+      };
+    },
+    [familyExpenses, members]
+  );
 
   const historyStats = useMemo(() => {
     const totalSent = filteredFamilyHistory.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
@@ -595,9 +668,14 @@ export default function FamilySection() {
             );
           }
         } else if (!silent) {
+          const missingIdentifiers = members.some(
+            (m) => !parseUpiVpaList(m.upi_vpa).length && !normalizePhone10(m.phone)
+          );
           showToast(
             "All Caught Up",
-            "No new imported UPI transfers matched your configured family UPI IDs or phone numbers.",
+            missingIdentifiers
+              ? "No new UPI transfers matched. Tip: add each member's UPI ID or phone number in Edit Member so bank imports auto-link."
+              : "No new imported UPI transfers matched your configured family UPI IDs or phone numbers.",
             "info"
           );
         }
@@ -611,7 +689,7 @@ export default function FamilySection() {
     } finally {
       setReconcilingUpi(false);
     }
-  }, [user, reconcilingUpi, membersKey, fetchAllData, showToast]);
+  }, [user, reconcilingUpi, members, membersKey, fetchAllData, showToast]);
 
   // Automatically scan & link any new imported UPI transfers on first Family view load
   useEffect(() => {
@@ -769,6 +847,97 @@ export default function FamilySection() {
       showToast("Save Failed", message, "error");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // Log Money Sent / Transfer Operation
+  const handleLogTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !transferMemberId || submitting) return;
+    const transferMember = members.find((m) => m.id === transferMemberId);
+    if (!transferMember) {
+      showToast("Select Member", "Please choose a family member.", "warning");
+      return;
+    }
+    const val = parseFloat(transferAmountInput);
+    if (!Number.isFinite(val) || val <= 0) {
+      showToast("Invalid Amount", "Enter a transfer amount greater than ₹0.", "warning");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const effectiveDate = transferDate || getLocalDateString();
+      const res = await fetchWithNetworkRetry("/api/v1/family", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "log_transfer",
+          member_id: transferMember.id,
+          amount: val,
+          account_id: transferAccountId || null,
+          transfer_date: effectiveDate,
+          notes: transferNotes.trim() || null,
+        }),
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not record money transfer to family member."));
+      }
+
+      showToast(
+        "Transfer Recorded",
+        `${formatINR(val)} sent to ${transferMember.name} logged successfully.`,
+        "success"
+      );
+      setTransferModalOpen(false);
+      const txMonth = effectiveDate.slice(0, 7);
+      if (!isAllTime && /^\d{4}-\d{2}$/.test(txMonth) && txMonth !== selectedMonthYear) {
+        setSelectedMonthYear(txMonth);
+      }
+      await invalidateAllFinancialCache(user.id);
+      await invalidateCacheKeys([membersKey]);
+      await fetchAllData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not record money transfer.";
+      showToast("Transfer Failed", msg, "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Assign an unlinked family expense to a specific family member
+  const handleAssignTransfer = async (expenseId: string, memberId: string) => {
+    if (!user || !memberId || assigningExpenseId) return;
+    setAssigningExpenseId(expenseId);
+    try {
+      const res = await fetchWithNetworkRetry("/api/v1/family", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "assign_transfer",
+          expense_id: expenseId,
+          member_id: memberId,
+        }),
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not link transfer to member."));
+      }
+      const member = members.find((m) => m.id === memberId);
+      showToast(
+        "Transfer Linked",
+        `Linked transfer to ${member?.name || "family member"}.`,
+        "success"
+      );
+      await invalidateAllFinancialCache(user.id);
+      await invalidateCacheKeys([membersKey]);
+      await fetchAllData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not link transfer.";
+      showToast("Link Failed", msg, "error");
+    } finally {
+      setAssigningExpenseId(null);
     }
   };
 
@@ -970,17 +1139,20 @@ export default function FamilySection() {
               </Button>
             )}
 
-            <Button
-              variant={familyScope === "household" ? "primary" : "outline"}
-              size="sm"
-              onClick={() => setFamilyScope(familyScope === "household" ? "individual" : "household")}
-              title="Toggle Household Consolidated vs Individual Allowance View"
-            >
-              {familyScope === "household" ? "Household Mode" : "Individual Mode"}
-            </Button>
+            {members.length > 0 && (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Send size={13} />}
+                onClick={() => openTransferModal()}
+                title="Record money sent to a family member"
+              >
+                Send Money
+              </Button>
+            )}
 
             <Button
-              variant="primary"
+              variant={members.length > 0 ? "outline" : "primary"}
               size="sm"
               icon={<UserPlus size={14} />}
               onClick={openAddMemberModal}
@@ -1061,6 +1233,53 @@ export default function FamilySection() {
           iconColor="sky"
         />
       </div>
+      )}
+
+      {/* Helpful Context Banner when selected month has ₹0 but historical transfers exist */}
+      {!loading && !isAllTime && displayedFamilyExpenses.length === 0 && latestActivitySummary && (
+        <div
+          className="mb-6 p-3.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <Calendar size={15} className="text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="text-[var(--app-fg)] leading-relaxed">
+              No transfers logged in <strong>{monthDisplayTitle}</strong> yet — your latest family support was{" "}
+              <strong className="font-mono text-emerald-400">{formatINR(latestActivitySummary.total)}</strong> in{" "}
+              <strong>{latestActivitySummary.displayMonth}</strong> ({latestActivitySummary.allTimeCount} total{" "}
+              {latestActivitySummary.allTimeCount === 1 ? "transfer" : "transfers"} across all time:{" "}
+              <strong className="font-mono">{formatINR(latestActivitySummary.allTimeTotal)}</strong>).
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-auto">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setIsAllTime(false);
+                setSelectedMonthYear(latestActivitySummary.month);
+              }}
+            >
+              Jump to {latestActivitySummary.displayMonth}
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => setIsAllTime(true)}
+            >
+              View All Time
+            </Button>
+            {members.length > 0 && (
+              <Button
+                variant="primary"
+                size="xs"
+                icon={<Send size={11} />}
+                onClick={() => openTransferModal()}
+              >
+                Send Money
+              </Button>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Row 2: Charts (Line Chart + Donut Chart) */}
@@ -1174,14 +1393,47 @@ export default function FamilySection() {
           <div className="flex items-center gap-2.5 flex-wrap self-end sm:self-auto">
             {activeTab === "members" ? (
               <>
+                {members.length > 0 && (
+                  <SegmentedControl
+                    ariaLabel="Family members view mode"
+                    options={[
+                      { value: "grid", label: <LayoutGrid size={13} />, ariaLabel: "Grid view", title: "Grid view" },
+                      { value: "table", label: <List size={13} />, ariaLabel: "Table view", title: "Table view" },
+                    ]}
+                    value={viewMode}
+                    onChange={(val) => setViewMode(val as "grid" | "table")}
+                    size="sm"
+                  />
+                )}
                 <Badge variant="outline" className="font-mono">
                   {members.length} Members • {isAllTime ? "All Time" : monthDisplayTitle}
                 </Badge>
               </>
             ) : (
-              <Badge variant="outline" className="font-mono">
-                {filteredFamilyHistory.length} Transfers • {isAllTime ? "All Time" : monthDisplayTitle}
-              </Badge>
+              <>
+                {members.length > 0 && (
+                  <select
+                    aria-label="Filter transfers by family member"
+                    value={historyMemberFilter}
+                    onChange={(e) => setHistoryMemberFilter(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border text-xs bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none focus:border-emerald-500/50"
+                    style={{ borderColor: "var(--app-border)" }}
+                  >
+                    <option value="ALL">All Members</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.relationship})
+                      </option>
+                    ))}
+                    {unassignedFamilyExpenses.length > 0 && (
+                      <option value="UNASSIGNED">Unassigned ({unassignedFamilyExpenses.length})</option>
+                    )}
+                  </select>
+                )}
+                <Badge variant="outline" className="font-mono">
+                  {filteredFamilyHistory.length} Transfers • {isAllTime ? "All Time" : monthDisplayTitle}
+                </Badge>
+              </>
             )}
           </div>
         </div>
@@ -1410,7 +1662,7 @@ export default function FamilySection() {
                         )}
 
                         {/* Contact & UPI Chips */}
-                        {(member.phone || member.email || member.upi_vpa) && (
+                        {(member.phone || member.email || member.upi_vpa) ? (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             {parseUpiVpaList(member.upi_vpa).map((vpa) => (
                               <span
@@ -1453,7 +1705,77 @@ export default function FamilySection() {
                               </a>
                             )}
                           </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMember(member);
+                              setMemberModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed text-[10px] font-mono text-[var(--app-fg-subtle)] hover:text-emerald-400 hover:border-emerald-500/40 transition-colors cursor-pointer"
+                            style={{ borderColor: "var(--app-border-subtle)" }}
+                          >
+                            <Phone size={10} />
+                            <span>Add UPI ID / phone for auto-tracking</span>
+                          </button>
                         )}
+
+                        {(() => {
+                          if (isAllTime || spending > 0) return null;
+                          const lastActivity = getMemberLastActivity(member);
+                          if (!lastActivity) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (lastActivity.month) {
+                                  setIsAllTime(false);
+                                  setSelectedMonthYear(lastActivity.month);
+                                } else {
+                                  setIsAllTime(true);
+                                }
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] font-mono text-[var(--app-fg-subtle)] hover:text-[var(--app-fg)] hover:border-emerald-500/35 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                              style={{
+                                borderColor: "var(--app-border-subtle)",
+                                backgroundColor: "var(--app-card-subtle)",
+                              }}
+                            >
+                              <span>
+                                Last sent: <strong className="text-emerald-400">{formatINR(lastActivity.latestAmount)}</strong> ({formatMonthDisplay(lastActivity.month)})
+                              </span>
+                              <span className="text-[10px] opacity-75">All-time {formatINR(lastActivity.allTimeTotal)} →</span>
+                            </button>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Card Footer: Send Money & History */}
+                      <div
+                        className="relative z-10 pt-4 mt-4 border-t flex items-center gap-2"
+                        style={{ borderColor: "var(--app-border-subtle)" }}
+                      >
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          className="flex-1"
+                          icon={<Send size={13} />}
+                          onClick={() => openTransferModal(member)}
+                        >
+                          Send Money
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={<History size={13} />}
+                          onClick={() => {
+                            setHistoryMemberFilter(member.id);
+                            setActiveTab("history");
+                          }}
+                          title={`View transfers to ${displayName}`}
+                        >
+                          History
+                        </Button>
                       </div>
 
                     </div>
@@ -1607,6 +1929,14 @@ export default function FamilySection() {
                                 <Button
                                   variant="ghost"
                                   size="icon-sm"
+                                  title="Send Money"
+                                  className="text-emerald-400 hover:bg-emerald-500/10"
+                                  icon={<Send size={12} />}
+                                  onClick={() => openTransferModal(member)}
+                                />
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
                                   title="Edit Member"
                                   icon={<Pencil size={12} />}
                                   onClick={() => {
@@ -1680,7 +2010,61 @@ export default function FamilySection() {
               <EmptyState
                 icon={<History size={24} className="text-muted-foreground" />}
                 title="No Transfer History Found"
-                description={`No family support transfers recorded for ${isAllTime ? "all time" : monthDisplayTitle}.`}
+                description={
+                  !isAllTime && latestActivitySummary
+                    ? `No family support transfers recorded for ${monthDisplayTitle}. Latest activity: ${formatINR(latestActivitySummary.total)} in ${latestActivitySummary.displayMonth}.`
+                    : `No family support transfers recorded for ${isAllTime ? "all time" : monthDisplayTitle}.`
+                }
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {!isAllTime && latestActivitySummary && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setIsAllTime(false);
+                          setSelectedMonthYear(latestActivitySummary.month);
+                        }}
+                      >
+                        Jump to {latestActivitySummary.displayMonth}
+                      </Button>
+                    )}
+                    {!isAllTime && familyExpenses.length > 0 && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setIsAllTime(true)}
+                      >
+                        View All Time
+                      </Button>
+                    )}
+                    {historyMemberFilter !== "ALL" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setHistoryMemberFilter("ALL")}
+                      >
+                        Show All Members
+                      </Button>
+                    )}
+                    {members.length > 0 && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon={<Send size={13} />}
+                        onClick={() => {
+                          const targetMember =
+                            historyMemberFilter !== "ALL" && historyMemberFilter !== "UNASSIGNED"
+                              ? members.find((m) => m.id === historyMemberFilter)
+                              : undefined;
+                          openTransferModal(targetMember);
+                        }}
+                      >
+                        Send Money Now
+                      </Button>
+                    )}
+                  </div>
+                }
               />
             ) : (
               <div
@@ -1771,13 +2155,35 @@ export default function FamilySection() {
                                   <div className="font-bold text-sm tracking-tight truncate capitalize">
                                     {recipientName}
                                   </div>
-                                  {relBadge && (
+                                  {relBadge ? (
                                     <div className="mt-0.5">
                                       <Badge variant={relBadge.variant}>
                                         {relBadge.label}
                                       </Badge>
                                     </div>
-                                  )}
+                                  ) : members.length > 0 ? (
+                                    <div className="mt-1">
+                                      <select
+                                        aria-label="Link transfer to family member"
+                                        disabled={assigningExpenseId === item.id}
+                                        value=""
+                                        onChange={(e) => {
+                                          const mId = e.target.value;
+                                          if (mId) void handleAssignTransfer(item.id, mId);
+                                        }}
+                                        className="px-2 py-0.5 rounded-md border text-[10px] font-mono bg-amber-500/10 border-amber-500/30 text-amber-300 cursor-pointer focus:outline-none"
+                                      >
+                                        <option value="">
+                                          {assigningExpenseId === item.id ? "Linking..." : "Link to member..."}
+                                        </option>
+                                        {members.map((m) => (
+                                          <option key={m.id} value={m.id} className="bg-[var(--app-card)] text-[var(--app-fg)]">
+                                            {m.name} ({m.relationship})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  ) : null}
                                 </div>
                               </div>
                             </td>
@@ -1846,122 +2252,9 @@ export default function FamilySection() {
           }
         }}
         title={editingMember ? "Edit Family Member" : "Add Family Member"}
-        size="md"
-      >
-        <form key={editingMember?.id ?? "new"} onSubmit={handleSaveMember} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Full Name *"
-              name="name"
-              required
-              placeholder="e.g. Mom, Dad, Aarav"
-              defaultValue={editingMember?.name || ""}
-            />
-
-            <Select
-              label="Relationship"
-              name="relationship"
-              defaultValue={editingMember?.relationship || "Parent"}
-              options={RELATIONSHIPS.map((rel) => ({ value: rel, label: rel }))}
-            />
-          </div>
-
-          <Select
-            label="Household Role"
-            name="role"
-            defaultValue={editingMember?.role || "member"}
-            options={[
-              { value: "admin", label: "Admin (Full Household Control)" },
-              { value: "member", label: "Member (Standard Tracker)" },
-              { value: "dependent", label: "Dependent (Allowance Tracking)" },
-              { value: "viewer", label: "Viewer (Read-Only)" },
-            ]}
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Monthly Allowance (₹ INR)"
-              type="number"
-              name="monthly_allowance"
-              step="100"
-              min="0"
-              placeholder="0"
-              defaultValue={editingMember?.monthly_allowance || ""}
-              leftIcon={<span className="font-mono text-xs">₹</span>}
-            />
-
-            <Input
-              label="Phone / UPI Number"
-              type="tel"
-              name="phone"
-              placeholder="+91 98765 43210"
-              defaultValue={editingMember?.phone || ""}
-              leftIcon={<Phone size={12} />}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="UPI ID(s) for Auto-Detection"
-              type="text"
-              name="upi_vpa"
-              placeholder="e.g. mom@okaxis, 9876543210@ybl"
-              defaultValue={editingMember?.upi_vpa || ""}
-            />
-
-            <Input
-              label="Bank Name Aliases (comma-separated)"
-              type="text"
-              name="aliases"
-              placeholder="e.g. Sunita Devi, Amma"
-              defaultValue={Array.isArray(editingMember?.aliases) ? editingMember.aliases.join(", ") : ""}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Email Address"
-              type="email"
-              name="email"
-              placeholder="e.g. parent@example.com"
-              defaultValue={editingMember?.email || ""}
-              leftIcon={<Mail size={12} />}
-            />
-
-            <Input
-              label="Member Notes"
-              type="text"
-              name="notes"
-              placeholder="Allowance schedule, medical coverage info..."
-              defaultValue={editingMember?.notes || ""}
-            />
-          </div>
-
-          {/* Compact Avatar Color Selector */}
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
-            <span className="text-[11px] font-semibold text-[var(--app-muted)] select-none">
-              Avatar Color
-            </span>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {AVATAR_COLORS.map((col) => (
-                <label key={col} className="relative cursor-pointer">
-                  <input
-                    type="radio"
-                    name="avatar_color"
-                    value={col}
-                    defaultChecked={(editingMember?.avatar_color || "#10B981") === col}
-                    className="peer sr-only"
-                  />
-                  <div
-                    className="w-5 h-5 rounded-full border peer-checked:ring-2 peer-checked:ring-emerald-400 peer-checked:scale-110 transition-all"
-                    style={{ backgroundColor: col, borderColor: "rgba(255,255,255,0.2)" }}
-                  />
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
+        size="lg"
+        footer={
+          <div className="flex items-center justify-between gap-2">
             {editingMember ? (
               <Button
                 type="button"
@@ -1991,6 +2284,7 @@ export default function FamilySection() {
               </Button>
               <Button
                 type="submit"
+                form="family-member-form"
                 variant="primary"
                 size="sm"
                 loading={submitting}
@@ -1999,10 +2293,226 @@ export default function FamilySection() {
               </Button>
             </div>
           </div>
+        }
+      >
+        <form id="family-member-form" key={editingMember?.id ?? "new"} onSubmit={handleSaveMember} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              label="Full Name *"
+              name="name"
+              required
+              placeholder="e.g. Mom, Dad, Aarav"
+              defaultValue={editingMember?.name || ""}
+            />
+
+            <Select
+              label="Relationship"
+              name="relationship"
+              defaultValue={editingMember?.relationship || "Parent"}
+              options={RELATIONSHIPS.map((rel) => ({ value: rel, label: rel }))}
+            />
+
+            <Select
+              label="Household Role"
+              name="role"
+              defaultValue={editingMember?.role || "member"}
+              options={[
+                { value: "admin", label: "Admin (Full Control)" },
+                { value: "member", label: "Member (Standard)" },
+                { value: "dependent", label: "Dependent (Allowance)" },
+                { value: "viewer", label: "Viewer (Read-Only)" },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              label="Monthly Allowance (₹)"
+              type="number"
+              name="monthly_allowance"
+              step="100"
+              min="0"
+              placeholder="0"
+              defaultValue={editingMember?.monthly_allowance || ""}
+              leftIcon={<span className="font-mono text-xs">₹</span>}
+            />
+
+            <Input
+              label="Phone / UPI Number"
+              type="tel"
+              name="phone"
+              placeholder="+91 98765 43210"
+              defaultValue={editingMember?.phone || ""}
+              leftIcon={<Phone size={12} />}
+            />
+
+            <Input
+              label="Email Address"
+              type="email"
+              name="email"
+              placeholder="parent@example.com"
+              defaultValue={editingMember?.email || ""}
+              leftIcon={<Mail size={12} />}
+            />
+          </div>
+
+          <OptionalFormSection
+            key={editingMember?.id ?? (memberModalOpen ? "create-member" : "closed-member")}
+            title="UPI Auto-Detection, Aliases & Avatar (Optional)"
+            summary="UPI IDs, bank aliases, notes, avatar color"
+            keepMounted
+            defaultOpen={Boolean(
+              editingMember &&
+                (editingMember.upi_vpa ||
+                  (Array.isArray(editingMember.aliases) && editingMember.aliases.length > 0) ||
+                  editingMember.notes)
+            )}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Input
+                label="UPI ID(s) for Auto-Detection"
+                type="text"
+                name="upi_vpa"
+                placeholder="e.g. mom@okaxis, 9876543210@ybl"
+                defaultValue={editingMember?.upi_vpa || ""}
+              />
+
+              <Input
+                label="Bank Name Aliases (comma-separated)"
+                type="text"
+                name="aliases"
+                placeholder="e.g. Sunita Devi, Amma"
+                defaultValue={Array.isArray(editingMember?.aliases) ? editingMember.aliases.join(", ") : ""}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+              <Input
+                label="Member Notes"
+                type="text"
+                name="notes"
+                placeholder="Allowance schedule, medical coverage info..."
+                defaultValue={editingMember?.notes || ""}
+              />
+
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                <span className="text-[11px] font-semibold text-[var(--app-muted)] select-none">
+                  Avatar Color
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {AVATAR_COLORS.map((col) => (
+                    <label key={col} className="relative cursor-pointer">
+                      <input
+                        type="radio"
+                        name="avatar_color"
+                        value={col}
+                        defaultChecked={(editingMember?.avatar_color || "#10B981") === col}
+                        className="peer sr-only"
+                      />
+                      <div
+                        className="w-5 h-5 rounded-full border peer-checked:ring-2 peer-checked:ring-emerald-400 peer-checked:scale-110 transition-all"
+                        style={{ backgroundColor: col, borderColor: "rgba(255,255,255,0.2)" }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </OptionalFormSection>
         </form>
       </Modal>
 
-      {/* MODAL 2: RESET SPENDING CYCLE */}
+      {/* MODAL 2: SEND MONEY / RECORD TRANSFER */}
+      <Modal
+        isOpen={transferModalOpen && members.length > 0}
+        onClose={() => {
+          if (!submitting) setTransferModalOpen(false);
+        }}
+        title="Send Money to Family Member"
+        description="Log a financial support transfer or allowance payment and update account balances."
+        size="md"
+      >
+        <form onSubmit={handleLogTransfer} className="space-y-3">
+          <Select
+            label="Recipient Family Member *"
+            value={transferMemberId}
+            onChange={(e) => setTransferMemberId(e.target.value)}
+            options={members.map((m) => ({
+              value: m.id,
+              label: `${m.name} (${m.relationship})`,
+            }))}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Amount Sent (₹ INR) *"
+              type="number"
+              step="1"
+              min="1"
+              placeholder="e.g. 5000"
+              value={transferAmountInput}
+              onChange={(e) => setTransferAmountInput(e.target.value)}
+              required
+              autoFocus
+              leftIcon={<span className="font-mono text-xs">₹</span>}
+            />
+
+            <Input
+              label="Transfer Date"
+              type="date"
+              value={transferDate}
+              onChange={(e) => setTransferDate(e.target.value)}
+              leftIcon={<Calendar size={12} />}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Select
+              label="Payment Account"
+              value={transferAccountId}
+              onChange={(e) => setTransferAccountId(e.target.value)}
+              options={[
+                { value: "", label: "Unlinked / Direct Cash" },
+                ...accounts.map((acc) => ({
+                  value: acc.id,
+                  label: `${acc.name} (${formatINR(acc.balance)})`,
+                })),
+              ]}
+            />
+
+            <Input
+              label="Purpose / Notes"
+              type="text"
+              placeholder="e.g. Monthly allowance, Medical, Maintenance"
+              value={transferNotes}
+              onChange={(e) => setTransferNotes(e.target.value)}
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={submitting}
+              onClick={() => setTransferModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={submitting}
+              icon={<Send size={13} />}
+            >
+              Record Transfer
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL 3: RESET SPENDING CYCLE */}
       <Modal
         isOpen={resetModalOpen && !!resetMember}
         onClose={() => {

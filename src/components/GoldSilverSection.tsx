@@ -34,6 +34,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Modal } from "@/components/ui/Modal";
+import { OptionalFormSection } from "@/components/ui/OptionalFormSection";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -1370,11 +1371,28 @@ export default function GoldSilverSection() {
         onClose={() => !submitting && setIsAddModalOpen(false)}
         title="Add Physical Bullion Asset"
         description="Record physical gold or silver bars, coins, sovereigns, or jewelry."
-        size="md"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsAddModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              type="submit"
+              form="bullion-add-form"
+              disabled={submitting}
+              className="bg-amber-500 hover:bg-amber-600 text-white"
+            >
+              {submitting ? "Saving..." : "Add to Portfolio"}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSaveAdd} className="space-y-2.5">
-          {/* Row 1: Metal Choice & Form Factor */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <form id="bullion-add-form" onSubmit={handleSaveAdd} className="space-y-3">
+          {/* Row 1: Metal, Form Factor & Purity */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="block text-[11px] sm:text-xs font-semibold tracking-tight text-[var(--app-fg)] mb-1 select-none">
                 Precious Metal
@@ -1409,21 +1427,10 @@ export default function GoldSilverSection() {
             </div>
 
             <Select
-              label="Form Factor / Item Type"
+              label="Form Factor"
               value={formItemType}
               onChange={(e) => setFormItemType(e.target.value as BullionItemType)}
               options={ITEM_TYPE_OPTIONS}
-            />
-          </div>
-
-          {/* Row 2: Asset Name & Purity */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Asset Description / Name *"
-              placeholder={formMetal === "GOLD" ? "e.g., 24K Gold Bar 10g" : "e.g., 999 Silver Coin 50g"}
-              value={formName}
-              onChange={(e) => setFormName(e.target.value)}
-              required
             />
 
             <Select
@@ -1434,10 +1441,17 @@ export default function GoldSilverSection() {
             />
           </div>
 
-          {/* Row 3: Weight & Quantity */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* Row 2: Asset Name, Weight & Quantity */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
-              label="Weight in Grams *"
+              label="Asset Name *"
+              placeholder={formMetal === "GOLD" ? "e.g., 24K Gold Bar 10g" : "e.g., 999 Silver Coin 50g"}
+              value={formName}
+              onChange={(e) => setFormName(e.target.value)}
+              required
+            />
+            <Input
+              label="Weight (grams) *"
               type="number"
               step="0.001"
               min="0.001"
@@ -1446,7 +1460,6 @@ export default function GoldSilverSection() {
               onChange={(e) => setFormWeightGrams(e.target.value)}
               required
             />
-
             <Input
               label="Quantity *"
               type="number"
@@ -1458,7 +1471,7 @@ export default function GoldSilverSection() {
             />
           </div>
 
-          {/* Row 4: Buy Rate & Purchase Date */}
+          {/* Row 3: Buy Rate & Purchase Date */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input
               label="Buy Rate (₹ / gram) *"
@@ -1468,7 +1481,6 @@ export default function GoldSilverSection() {
               onChange={(e) => setFormBuyPricePerGram(e.target.value)}
               required
             />
-
             <Input
               label="Purchase Date"
               type="date"
@@ -1478,55 +1490,57 @@ export default function GoldSilverSection() {
             />
           </div>
 
-          {/* Row 5: Making Charges, GST, Storage & HUID */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Making Charges (₹)"
-              type="number"
-              step="0.01"
-              min="0"
-              value={formMakingCharges}
-              onChange={(e) => setFormMakingCharges(e.target.value)}
-            />
-            <Input
-              label="Tax / GST (₹)"
-              type="number"
-              step="0.01"
-              min="0"
-              value={formTaxGst}
-              onChange={(e) => setFormTaxGst(e.target.value)}
-            />
-          </div>
+          <OptionalFormSection
+            key={isAddModalOpen ? "open-bullion-add" : "closed-bullion-add"}
+            title="Making Charges, Vault & HUID (Optional)"
+            summary="Making charges, GST, storage location, HUID, notes"
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <Input
+                label="Making Charges (₹)"
+                type="number"
+                step="0.01"
+                min="0"
+                value={formMakingCharges}
+                onChange={(e) => setFormMakingCharges(e.target.value)}
+              />
+              <Input
+                label="Tax / GST (₹)"
+                type="number"
+                step="0.01"
+                min="0"
+                value={formTaxGst}
+                onChange={(e) => setFormTaxGst(e.target.value)}
+              />
+              <Select
+                label="Storage Location"
+                value={formStorageLocation}
+                onChange={(e) => setFormStorageLocation(e.target.value)}
+                options={[
+                  { value: "Home Safe", label: "Home Safe" },
+                  { value: "Bank Locker", label: "Bank Locker" },
+                  { value: "Digital Vault", label: "Digital Vault" },
+                  ...(formStorageLocation &&
+                  !["Home Safe", "Bank Locker", "Digital Vault"].includes(formStorageLocation)
+                    ? [{ value: formStorageLocation, label: formStorageLocation }]
+                    : []),
+                ]}
+              />
+              <Input
+                label="HUID Cert ID"
+                placeholder="6-char HUID"
+                value={formCertId}
+                onChange={(e) => setFormCertId(e.target.value)}
+              />
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Select
-              label="Storage Location"
-              value={formStorageLocation}
-              onChange={(e) => setFormStorageLocation(e.target.value)}
-              options={[
-                { value: "Home Safe", label: "Home Safe" },
-                { value: "Bank Locker", label: "Bank Locker" },
-                { value: "Digital Vault", label: "Digital Vault" },
-                ...(formStorageLocation &&
-                !["Home Safe", "Bank Locker", "Digital Vault"].includes(formStorageLocation)
-                  ? [{ value: formStorageLocation, label: formStorageLocation }]
-                  : []),
-              ]}
-            />
             <Input
-              label="Hallmark / HUID Cert ID"
-              placeholder="e.g. BIS HUID 6-char"
-              value={formCertId}
-              onChange={(e) => setFormCertId(e.target.value)}
+              label="Notes"
+              placeholder="Dealer invoice #, purity hallmark details..."
+              value={formNotes}
+              onChange={(e) => setFormNotes(e.target.value)}
             />
-          </div>
-
-          <Input
-            label="Notes"
-            placeholder="Dealer invoice #, purity hallmark details..."
-            value={formNotes}
-            onChange={(e) => setFormNotes(e.target.value)}
-          />
+          </OptionalFormSection>
 
           {/* Total Cost Calculation Summary */}
           {formWeightGrams && formBuyPricePerGram && (
@@ -1545,21 +1559,6 @@ export default function GoldSilverSection() {
               </span>
             </div>
           )}
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsAddModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              type="submit"
-              disabled={submitting}
-              className="bg-amber-500 hover:bg-amber-600 text-white"
-            >
-              {submitting ? "Saving..." : "Add to Portfolio"}
-            </Button>
-          </div>
         </form>
       </Modal>
 
@@ -1660,33 +1659,41 @@ export default function GoldSilverSection() {
         isOpen={isEditModalOpen}
         onClose={() => !submitting && setIsEditModalOpen(false)}
         title="Edit Physical Bullion Asset"
-        size="md"
+        size="lg"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsEditModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" type="submit" form="bullion-edit-form" disabled={submitting}>
+              {submitting ? "Updating..." : "Save Changes"}
+            </Button>
+          </div>
+        }
       >
-        <form onSubmit={handleSaveEdit} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <form id="bullion-edit-form" onSubmit={handleSaveEdit} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
-              label="Asset Description / Name *"
+              label="Asset Name *"
               value={formName}
               onChange={(e) => setFormName(e.target.value)}
               required
             />
-
             <Select
               label="Form Factor"
               value={formItemType}
               onChange={(e) => setFormItemType(e.target.value as BullionItemType)}
               options={ITEM_TYPE_OPTIONS}
             />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Select
               label="Purity Grade"
               value={formPurity}
               onChange={(e) => handlePurityChange(e.target.value)}
               options={formMetal === "GOLD" ? GOLD_PURITY_OPTIONS : SILVER_PURITY_OPTIONS}
             />
+          </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <Input
               label="Weight (grams) *"
               type="number"
@@ -1695,9 +1702,6 @@ export default function GoldSilverSection() {
               onChange={(e) => setFormWeightGrams(e.target.value)}
               required
             />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <Input
               label="Quantity *"
               type="number"
@@ -1724,61 +1728,56 @@ export default function GoldSilverSection() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Making Charges (₹)"
-              type="number"
-              step="0.01"
-              min="0"
-              value={formMakingCharges}
-              onChange={(e) => setFormMakingCharges(e.target.value)}
-            />
-            <Input
-              label="Tax / GST (₹)"
-              type="number"
-              step="0.01"
-              min="0"
-              value={formTaxGst}
-              onChange={(e) => setFormTaxGst(e.target.value)}
-            />
-          </div>
+          <OptionalFormSection
+            key={selectedHolding?.id ?? "closed-bullion-edit"}
+            title="Making Charges, Vault & HUID (Optional)"
+            summary="Making charges, GST, storage location, HUID, notes"
+            defaultOpen={Boolean(Number(formMakingCharges) > 0 || Number(formTaxGst) > 0 || formCertId || formNotes)}
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <Input
+                label="Making Charges (₹)"
+                type="number"
+                step="0.01"
+                min="0"
+                value={formMakingCharges}
+                onChange={(e) => setFormMakingCharges(e.target.value)}
+              />
+              <Input
+                label="Tax / GST (₹)"
+                type="number"
+                step="0.01"
+                min="0"
+                value={formTaxGst}
+                onChange={(e) => setFormTaxGst(e.target.value)}
+              />
+              <Select
+                label="Storage Location"
+                value={formStorageLocation}
+                onChange={(e) => setFormStorageLocation(e.target.value)}
+                options={[
+                  { value: "Home Safe", label: "Home Safe" },
+                  { value: "Bank Locker", label: "Bank Locker" },
+                  { value: "Digital Vault", label: "Digital Vault" },
+                  ...(formStorageLocation &&
+                  !["Home Safe", "Bank Locker", "Digital Vault"].includes(formStorageLocation)
+                    ? [{ value: formStorageLocation, label: formStorageLocation }]
+                    : []),
+                ]}
+              />
+              <Input
+                label="HUID Cert ID"
+                value={formCertId}
+                onChange={(e) => setFormCertId(e.target.value)}
+              />
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Select
-              label="Storage Location"
-              value={formStorageLocation}
-              onChange={(e) => setFormStorageLocation(e.target.value)}
-              options={[
-                { value: "Home Safe", label: "Home Safe" },
-                { value: "Bank Locker", label: "Bank Locker" },
-                { value: "Digital Vault", label: "Digital Vault" },
-                ...(formStorageLocation &&
-                !["Home Safe", "Bank Locker", "Digital Vault"].includes(formStorageLocation)
-                  ? [{ value: formStorageLocation, label: formStorageLocation }]
-                  : []),
-              ]}
-            />
             <Input
-              label="Hallmark / HUID Cert ID"
-              value={formCertId}
-              onChange={(e) => setFormCertId(e.target.value)}
+              label="Notes"
+              value={formNotes}
+              onChange={(e) => setFormNotes(e.target.value)}
             />
-          </div>
-
-          <Input
-            label="Notes"
-            value={formNotes}
-            onChange={(e) => setFormNotes(e.target.value)}
-          />
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsEditModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" size="sm" type="submit" disabled={submitting}>
-              {submitting ? "Updating..." : "Save Changes"}
-            </Button>
-          </div>
+          </OptionalFormSection>
         </form>
       </Modal>
 

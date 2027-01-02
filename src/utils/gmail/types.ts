@@ -11,6 +11,7 @@ export interface GmailSyncOptions {
   bankPasswords?: Record<string, string>;
   storePasswords?: boolean;
   retrySavedPasswords?: boolean;
+  retryFailedAttachments?: boolean;
   timeBudgetSeconds?: number;
 }
 

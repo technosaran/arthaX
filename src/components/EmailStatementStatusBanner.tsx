@@ -375,6 +375,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
       bankPasswords?: Record<string, string>;
       storePasswords?: boolean;
       retrySavedPasswords?: boolean;
+      retryFailedAttachments?: boolean;
       silent?: boolean;
     }) => {
       const isSilent = Boolean(overrideOptions?.silent);
@@ -393,14 +394,16 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
       setSyncing(true);
       try {
         const headers = await getAuthHeaders(true);
-        const hasUnlockPasswords = Boolean(
+        const hasRetryScope = Boolean(
           (overrideOptions?.bankPasswords && Object.keys(overrideOptions.bankPasswords).length > 0) ||
-            overrideOptions?.retrySavedPasswords
+            overrideOptions?.retrySavedPasswords ||
+            overrideOptions?.retryFailedAttachments
         );
         const bodyPayload: Record<string, unknown> = {
-          lookbackDays: hasUnlockPasswords ? 365 : 90,
-          ...(hasUnlockPasswords ? { maxMessages: 50 } : {}),
+          lookbackDays: hasRetryScope ? 365 : 90,
+          ...(hasRetryScope ? { maxMessages: 50 } : {}),
           ...(overrideOptions?.retrySavedPasswords ? { retrySavedPasswords: true } : {}),
+          ...(overrideOptions?.retryFailedAttachments ? { retryFailedAttachments: true } : {}),
         };
         if (overrideOptions?.bankPasswords) {
           bodyPayload.bankPasswords = overrideOptions.bankPasswords;
@@ -988,7 +991,7 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
               size="sm"
               icon={<RefreshCw size={12} className={syncing ? "animate-spin" : ""} />}
               disabled={syncing || dismissingId !== null}
-              onClick={() => void syncEmail()}
+              onClick={() => void syncEmail({ retryFailedAttachments: true })}
               className="min-h-[36px]"
             >
               Retry Sync

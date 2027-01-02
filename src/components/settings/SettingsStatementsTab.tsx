@@ -52,28 +52,35 @@ export function SettingsStatementsTab({
   onExportAllJSON,
   onRollbackStatement,
 }: SettingsStatementsTabProps) {
+  const headerButtonClass =
+    "h-6 px-2 text-[10px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]";
+  const rowExportButtonClass =
+    "inline-flex items-center gap-1 h-6 px-2 text-[10px] font-medium rounded-md border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus";
+
   return (
     <div className="animate-in fade-in duration-200">
-      <Card className="p-3 sm:p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--app-border-subtle)]">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-6 h-6 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center flex-shrink-0">
-              <FileText size={13} />
+      <Card className="p-2.5 sm:p-3 space-y-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-[var(--app-border-subtle)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="w-5 h-5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center flex-shrink-0">
+              <FileText size={11} />
             </div>
-            <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-xs font-semibold tracking-tight text-[var(--app-fg)] truncate">Statements & Reports</h2>
-              <Badge variant="neutral" size="sm" className="font-mono text-[11px] px-2 py-0.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h2 className="text-xs font-semibold tracking-tight text-[var(--app-fg)] truncate">
+                Statements &amp; Reports
+              </h2>
+              <Badge variant="neutral" size="xs" className="font-mono text-[10px] px-1.5 py-0">
                 {loadingCounts ? "..." : `${totalCount} items`}
               </Badge>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+          <div className="flex items-center gap-1 flex-wrap sm:flex-nowrap">
             <Button
               variant="secondary"
               size="xs"
-              className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-              icon={exportingTarget === "master_pdf" ? <Loader2 size={11} className="animate-spin text-rose-400" /> : <FileText size={11} className="text-rose-400" />}
+              className={headerButtonClass}
+              icon={exportingTarget === "master_pdf" ? <Loader2 size={10} className="animate-spin text-rose-400" /> : <FileText size={10} className="text-rose-400" />}
               disabled={exportingTarget !== null}
               onClick={onExportMasterPDF}
               title="Export consolidated Master Portfolio PDF"
@@ -84,8 +91,8 @@ export function SettingsStatementsTab({
             <Button
               variant="secondary"
               size="xs"
-              className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-              icon={exportingTarget === "all_csv" ? <Loader2 size={11} className="animate-spin text-emerald-400" /> : <FolderDown size={11} className="text-emerald-400" />}
+              className={headerButtonClass}
+              icon={exportingTarget === "all_csv" ? <Loader2 size={10} className="animate-spin text-emerald-400" /> : <FolderDown size={10} className="text-emerald-400" />}
               disabled={exportingTarget !== null}
               onClick={onExportAllCSVs}
               title="Export all tables into CSV files"
@@ -96,8 +103,8 @@ export function SettingsStatementsTab({
             <Button
               variant="secondary"
               size="xs"
-              className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-              icon={exportingTarget === "all_json" ? <Loader2 size={11} className="animate-spin text-sky-400" /> : <Download size={11} className="text-sky-400" />}
+              className={headerButtonClass}
+              icon={exportingTarget === "all_json" ? <Loader2 size={10} className="animate-spin text-sky-400" /> : <Download size={10} className="text-sky-400" />}
               disabled={exportingTarget !== null}
               onClick={onExportAllJSON}
               title="Full workspace JSON backup"
@@ -108,8 +115,8 @@ export function SettingsStatementsTab({
             <Button
               variant="secondary"
               size="xs"
-              className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-              icon={<FileSpreadsheet size={11} className="text-emerald-400" />}
+              className={headerButtonClass}
+              icon={<FileSpreadsheet size={10} className="text-emerald-400" />}
               onClick={() => {
                 window.open("/api/v1/workspace/export?format=xlsx&entity=all", "_blank", "noopener,noreferrer");
               }}
@@ -120,57 +127,67 @@ export function SettingsStatementsTab({
           </div>
         </div>
 
-        <div className="divide-y divide-[var(--app-border-subtle)] rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-bg)] overflow-hidden">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-1.5">
           {datasetRows.map((ds) => {
             const Icon = ds.icon;
+            const actions = [
+              {
+                label: "PDF",
+                target: ds.pdfTarget,
+                onClick: ds.pdfFn,
+                icon: FileText,
+                colorClass: "text-rose-700 dark:text-rose-400",
+              },
+              {
+                label: "CSV",
+                target: ds.csvTarget,
+                onClick: ds.csvFn,
+                icon: FileSpreadsheet,
+                colorClass: "text-emerald-700 dark:text-emerald-400",
+              },
+            ];
             return (
               <div
                 key={ds.id}
-                className="flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 gap-2 hover:bg-[var(--app-card-hover)] transition-colors"
+                className="flex items-center justify-between px-2 py-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-bg)] hover:bg-[var(--app-card-hover)] gap-2 transition-colors min-w-0"
                 title={ds.desc}
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <div className={`w-5 h-5 rounded border flex items-center justify-center flex-shrink-0 ${ds.iconColor}`}>
-                    <Icon size={11} />
+                    <Icon size={10} />
                   </div>
-                  <span className="font-medium text-xs tracking-tight truncate text-[var(--app-fg)]">
+                  <span className="font-medium text-[11px] tracking-tight truncate text-[var(--app-fg)]" title={ds.name}>
                     {ds.name}
                   </span>
-                  <span className="text-[11px] font-mono text-[var(--app-fg-muted)] bg-[var(--app-card)] px-2 py-0.5 rounded border border-[var(--app-border-subtle)] flex-shrink-0">
-                    {ds.count} {ds.count === 1 ? "row" : "rows"}
+                  <span
+                    className="text-[10px] font-mono text-[var(--app-fg-muted)] bg-[var(--app-card)] px-1.5 py-0 rounded border border-[var(--app-border-subtle)] flex-shrink-0 tabular-nums"
+                    title={`${ds.count} ${ds.count === 1 ? "row" : "rows"}`}
+                  >
+                    {ds.count}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 flex-shrink-0">
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1.5 min-h-10 px-3 text-[11px] font-medium rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus"
-                    disabled={exportingTarget !== null}
-                    onClick={ds.pdfFn}
-                    title={`Export ${ds.name} as PDF`}
-                  >
-                    {exportingTarget === ds.pdfTarget ? (
-                      <Loader2 size={12} className="animate-spin text-rose-700 dark:text-rose-400" />
-                    ) : (
-                      <FileText size={12} className="text-rose-700 dark:text-rose-400" />
-                    )}
-                    <span>PDF</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1.5 min-h-10 px-3 text-[11px] font-medium rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus"
-                    disabled={exportingTarget !== null}
-                    onClick={ds.csvFn}
-                    title={`Export ${ds.name} as CSV`}
-                  >
-                    {exportingTarget === ds.csvTarget ? (
-                      <Loader2 size={12} className="animate-spin text-emerald-700 dark:text-emerald-400" />
-                    ) : (
-                      <FileSpreadsheet size={12} className="text-emerald-700 dark:text-emerald-400" />
-                    )}
-                    <span>CSV</span>
-                  </button>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {actions.map((action) => {
+                    const ActionIcon = action.icon;
+                    return (
+                      <button
+                        key={action.label}
+                        type="button"
+                        className={rowExportButtonClass}
+                        disabled={exportingTarget !== null}
+                        onClick={action.onClick}
+                        title={`Export ${ds.name} as ${action.label}`}
+                      >
+                        {exportingTarget === action.target ? (
+                          <Loader2 size={10} className={`animate-spin ${action.colorClass}`} />
+                        ) : (
+                          <ActionIcon size={10} className={action.colorClass} />
+                        )}
+                        <span>{action.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             );

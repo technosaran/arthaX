@@ -13,18 +13,7 @@ import {
   Sun,
   Moon,
   RefreshCw,
-  Plus,
-  Bell,
   Lock,
-  TrendingDown,
-  TrendingUp,
-  ArrowLeftRight,
-  Building2,
-  Percent,
-  Upload,
-  CheckCheck,
-  X,
-  Users,
   Calculator,
 } from "lucide-react";
 import Logo from "@/components/Logo";
@@ -37,7 +26,6 @@ import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { runMasterSync } from "@/utils/autoSyncClient";
 import { usePrivacyMode } from "@/utils/privacyMode";
 import { readAppLockConfig } from "@/utils/appLock";
-import { fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import {
   isGoogleAccount,
   resolveDisplayName,
@@ -64,45 +52,10 @@ export default function TopNav({
   const { isPrivacyMasked, togglePrivacyMask: toggleGlobalPrivacy } = usePrivacyMode();
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
-  const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<
-    Array<{ id: string; title: string; message: string; severity?: string; action_tab?: string | null; is_read?: boolean }>
-  >([]);
-  const [unreadCount, setUnreadCount] = useState(0);
   const [appLockActive, setAppLockActive] = useState(false);
   const [isMasterSyncing, setIsMasterSyncing] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
-  const quickAddRef = useRef<HTMLDivElement>(null);
-  const notifRef = useRef<HTMLDivElement>(null);
-
-  const fetchNotifications = useCallback(async () => {
-    if (!user?.id) return;
-    try {
-      const res = await fetchWithNetworkRetry("/api/v1/notifications");
-      const json = await readJsonSafe<{
-        success?: boolean;
-        data?: {
-          notifications?: Array<{
-            id: string;
-            title: string;
-            message: string;
-            severity?: string;
-            action_tab?: string | null;
-            is_read?: boolean;
-          }>;
-          unreadCount?: number;
-        };
-      }>(res);
-      if (res.ok && json?.success && json.data) {
-        setNotifications(json.data.notifications || []);
-        setUnreadCount(Number(json.data.unreadCount || 0));
-      }
-    } catch {
-      // non-blocking
-    }
-  }, [user?.id]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -124,19 +77,11 @@ export default function TopNav({
       if (profileMenuRef.current && !profileMenuRef.current.contains(target)) {
         setIsProfileOpen(false);
       }
-      if (quickAddRef.current && !quickAddRef.current.contains(target)) {
-        setIsQuickAddOpen(false);
-      }
-      if (notifRef.current && !notifRef.current.contains(target)) {
-        setIsNotifOpen(false);
-      }
     }
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setIsProfileOpen(false);
-        setIsQuickAddOpen(false);
-        setIsNotifOpen(false);
       }
     }
 
@@ -336,174 +281,6 @@ export default function TopNav({
 
       {/* Right: Quick Controls & Profile Popover */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
-        {/* Global + Add Quick-Create Dropdown (hidden on Crypto) */}
-        {activeTab !== "crypto" && (
-        <div className="relative" ref={quickAddRef}>
-          <button
-            type="button"
-            onClick={() => {
-              setIsQuickAddOpen((p) => !p);
-              setIsNotifOpen(false);
-              setIsProfileOpen(false);
-            }}
-            className="h-9 px-2.5 sm:px-3 rounded-xl border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer active:scale-95 fintech-focus"
-            aria-label="Quick add entry"
-            aria-expanded={isQuickAddOpen}
-          >
-            <Plus size={14} />
-            <span className="hidden sm:inline">Add</span>
-          </button>
-
-          {isQuickAddOpen && (
-            <div
-              className="absolute right-0 mt-2.5 w-56 rounded-2xl border p-2 shadow-lg z-50 space-y-1"
-              style={{
-                backgroundColor: "var(--app-card-elevated)",
-                borderColor: "var(--app-border)",
-                color: "var(--app-fg)",
-              }}
-            >
-              {[
-                { tab: "expenses", label: "Expense", icon: TrendingDown, tone: "text-rose-500" },
-                { tab: "income", label: "Income", icon: TrendingUp, tone: "text-emerald-500" },
-                { tab: "accounts", label: "Account / Transfer", icon: ArrowLeftRight, tone: "text-sky-500" },
-                { tab: "wealth-vault", label: "Asset / Real Estate / EPF", icon: Building2, tone: "text-amber-500" },
-                { tab: "loans", label: "Liability / Loan", icon: Percent, tone: "text-rose-400" },
-                { tab: "family", label: "Family Member", icon: Users, tone: "text-emerald-400" },
-                { tab: "settings", label: "Import Statement", icon: Upload, tone: "text-teal-500" },
-              ].map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.tab}
-                    type="button"
-                    onClick={() => {
-                      setIsQuickAddOpen(false);
-                      if (item.tab === "family" && activeTab === "family") {
-                        window.dispatchEvent(new CustomEvent("arthax:open-add-family"));
-                        return;
-                      }
-                      setActiveTab(item.tab);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-xl hover:bg-[var(--app-card-hover)] transition-colors cursor-pointer text-left"
-                  >
-                    <Icon size={14} className={item.tone} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-        )}
-
-        {/* Notifications Bell Popover */}
-        <div className="relative" ref={notifRef}>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !isNotifOpen;
-              setIsNotifOpen(next);
-              setIsQuickAddOpen(false);
-              setIsProfileOpen(false);
-              if (next) void fetchNotifications();
-            }}
-            className="w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 relative fintech-focus"
-            title="Notifications"
-            aria-label="Open notifications"
-            aria-expanded={isNotifOpen}
-          >
-            <Bell size={14} className="opacity-85" />
-            {unreadCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
-                {unreadCount > 9 ? "9+" : unreadCount}
-              </span>
-            )}
-          </button>
-
-          {isNotifOpen && (
-            <div
-              className="absolute right-0 mt-2.5 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border p-3.5 shadow-lg z-50 space-y-3"
-              style={{
-                backgroundColor: "var(--app-card-elevated)",
-                borderColor: "var(--app-border)",
-                color: "var(--app-fg)",
-              }}
-            >
-              <div className="flex items-center justify-between border-b border-[var(--app-border-subtle)] pb-2">
-                <span className="text-xs font-bold">Notifications</span>
-                {notifications.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await fetchWithNetworkRetry("/api/v1/notifications", {
-                        method: "PATCH",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ markAllRead: true }),
-                      });
-                      setUnreadCount(0);
-                      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-                    }}
-                    className="text-[11px] font-semibold text-[var(--app-accent)] hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <CheckCheck size={12} /> Mark all read
-                  </button>
-                )}
-              </div>
-
-              {notifications.length === 0 ? (
-                <div className="py-4 text-center text-xs text-[var(--app-muted)]">
-                  No new alerts. You&apos;re all caught up!
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto">
-                  {notifications.slice(0, 8).map((n) => (
-                    <div
-                      key={n.id}
-                      className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
-                        n.is_read
-                          ? "border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] opacity-75"
-                          : "border-emerald-500/30 bg-emerald-500/5"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (n.action_tab) {
-                            setIsNotifOpen(false);
-                            setActiveTab(n.action_tab);
-                          }
-                        }}
-                        className="text-left min-w-0 flex-1 cursor-pointer"
-                      >
-                        <div className="font-bold truncate">{n.title}</div>
-                        <div className="text-[11px] text-[var(--app-muted)] line-clamp-2 mt-0.5">
-                          {n.message}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setNotifications((prev) => prev.filter((x) => x.id !== n.id));
-                          await fetchWithNetworkRetry("/api/v1/notifications", {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ id: n.id, is_dismissed: true }),
-                          });
-                        }}
-                        className="p-1 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-                        aria-label="Dismiss notification"
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
         {/* Instant App Lock Button (when 4-digit PIN is configured) */}
         {appLockActive && (
           <button
