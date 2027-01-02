@@ -277,6 +277,14 @@ textarea {
   color: var(--app-fg);
 }
 
+[data-theme="dark"] input[type="month"]::-webkit-calendar-picker-indicator,
+[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator,
+.dark input[type="month"]::-webkit-calendar-picker-indicator,
+.dark input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.85) opacity(0.8);
+  cursor: pointer;
+}
+
 select.appearance-none {
   -webkit-appearance: none !important;
   -moz-appearance: none !important;

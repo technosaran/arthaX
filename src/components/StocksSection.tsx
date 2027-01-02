@@ -1120,7 +1120,7 @@ export default function StocksSection() {
             >
               {portfolioStats.totalPnLPercentDefined !== null
                 ? `${portfolioStats.totalPnL >= 0 ? "+" : ""}${portfolioStats.totalPnLPercentDefined.toFixed(2)}% absolute return`
-                : "N/A (no cost basis)"}
+                : "N/A (no buy price)"}
             </span>
           }
           icon={
@@ -1957,13 +1957,13 @@ export default function StocksSection() {
               <div className="p-4 border-b border-[var(--app-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-bold text-[var(--app-fg)]">Unified Cross-Asset Ledger</h3>
+                    <h3 className="text-sm font-bold text-[var(--app-fg)]">All Investment Transactions</h3>
                     <Badge variant="sky">{crossLedger.length} {crossLedger.length === 1 ? "Entry" : "Entries"}</Badge>
                   </div>
                   <p className="text-xs text-[var(--app-muted)] mt-0.5">
                     {hasNonStockCrossEntries
-                      ? "Combined Stocks, Mutual Funds, Bonds, Bullion, Crypto & F&O journal"
-                      : "Mirrors your Stock executions above — Mutual Funds, Bonds, Bullion, Crypto & F&O entries will appear here automatically"}
+                      ? "Combined Stocks, Mutual Funds, Bonds, Gold & Silver, and F&O transactions"
+                      : "Mirrors your Stock trades above — Mutual Funds, Bonds, Gold & Silver, and F&O entries will appear here automatically"}
                   </p>
                 </div>
 

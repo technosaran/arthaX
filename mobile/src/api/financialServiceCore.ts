@@ -6,7 +6,6 @@ import {
   StockHolding,
   MutualFundHolding,
   BullionRate,
-  CryptoHolding,
   BondHolding,
   FnoPosition,
   SavingsGoal,
@@ -287,24 +286,13 @@ export const fallbackInvestments: InvestmentAsset[] = [
   },
   {
     id: 'inv-3',
-    name: 'Sovereign Gold Bonds & Bullion',
+    name: 'Gold & Silver',
     symbol: 'SGB / 24K',
     assetClass: 'GOLD_SILVER',
     investedValue: 300000,
     currentValue: 440000,
     pnl: 140000,
     pnlPercentage: 46.67,
-    lastUpdated: new Date().toISOString(),
-  },
-  {
-    id: 'inv-4',
-    name: 'Crypto & Digital Assets',
-    symbol: 'BTC/ETH',
-    assetClass: 'CRYPTO',
-    investedValue: 250000,
-    currentValue: 460000,
-    pnl: 210000,
-    pnlPercentage: 84.0,
     lastUpdated: new Date().toISOString(),
   },
   {
@@ -416,45 +404,6 @@ export const fallbackMutualFunds: MutualFundHolding[] = [
     xirr: 17.8,
     nav: 112.4,
     folioNumber: 'MIR-391024',
-  },
-];
-
-export const fallbackCrypto: CryptoHolding[] = [
-  {
-    id: 'cry-1',
-    symbol: 'BTC',
-    name: 'Bitcoin',
-    holdings: 0.35,
-    currentPrice: 7950000,
-    currentValue: 2782500,
-    avgBuyPrice: 4800000,
-    totalPnl: 1102500,
-    pnlPercentage: 65.62,
-    dayChangePercentage: 2.8,
-  },
-  {
-    id: 'cry-2',
-    symbol: 'ETH',
-    name: 'Ethereum',
-    holdings: 2.8,
-    currentPrice: 285000,
-    currentValue: 798000,
-    avgBuyPrice: 210000,
-    totalPnl: 210000,
-    pnlPercentage: 35.71,
-    dayChangePercentage: 1.4,
-  },
-  {
-    id: 'cry-3',
-    symbol: 'SOL',
-    name: 'Solana',
-    holdings: 15.0,
-    currentPrice: 18200,
-    currentValue: 273000,
-    avgBuyPrice: 9400,
-    totalPnl: 132000,
-    pnlPercentage: 93.62,
-    dayChangePercentage: 4.1,
   },
 ];
 
@@ -1086,45 +1035,6 @@ export function createFinancialService(supabase: SupabaseClientLike) {
     }
   }
 
-  async function fetchCryptoHoldings(isDemoUser = false): Promise<CryptoHolding[]> {
-    if (isDemoUser) return fallbackCrypto.map((c) => ({ ...c, currency: 'INR' }));
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return [];
-      const { data, error } = await supabase
-        .from('crypto_holdings')
-        .select('*')
-        .eq('user_id', user.id);
-      if (error || !data) return [];
-      return (data as Array<Record<string, unknown>>)
-        .filter((c) => (Number(c.total_quantity) || 0) > 0)
-        .map((c) => {
-          const qty = Number(c.total_quantity) || 0;
-          const curPrice = Number(c.current_price_usd) || 0;
-          const curVal = Number(c.total_value_usd) || qty * curPrice;
-          const avgBuy = Number(c.avg_buy_price_usd) > 0 ? Number(c.avg_buy_price_usd) : curPrice;
-          const costBasis = qty * avgBuy;
-          const pnl = Number(c.avg_buy_price_usd) > 0 ? curVal - costBasis : 0;
-          const pnlPct = Number(c.avg_buy_price_usd) > 0 && costBasis > 0 ? Number(((pnl / costBasis) * 100).toFixed(2)) : (Number(c.change_24h) || 0);
-          return {
-            id: String(c.id),
-            symbol: String(c.asset),
-            name: String(c.name || c.asset),
-            holdings: qty,
-            currentPrice: curPrice,
-            currentValue: curVal,
-            avgBuyPrice: avgBuy,
-            totalPnl: pnl,
-            pnlPercentage: pnlPct,
-            dayChangePercentage: Number(c.change_24h) || 0,
-            currency: 'USD' as const,
-          };
-        });
-    } catch {
-      return [];
-    }
-  }
-
   async function fetchBonds(isDemoUser = false): Promise<BondHolding[]> {
     if (isDemoUser) return fallbackBonds;
     try {
@@ -1378,7 +1288,6 @@ export function createFinancialService(supabase: SupabaseClientLike) {
     fetchStocks,
     fetchMutualFunds,
     fetchBullionPortfolio,
-    fetchCryptoHoldings,
     fetchBonds,
     fetchFnoPositions,
     fetchGoals,

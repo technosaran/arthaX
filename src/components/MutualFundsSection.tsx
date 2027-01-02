@@ -970,7 +970,7 @@ export default function MutualFundsSection() {
         <StatCard
           label="Total Investment"
           value={formatINR(portfolioStats.totalInvested)}
-          subtitle="Net Cost Basis"
+          subtitle="Total Invested"
           icon={<Wallet size={16} className="text-emerald-400" />}
           trend={{
             direction: portfolioStats.totalPnL >= 0 ? "up" : "down",
@@ -1535,7 +1535,7 @@ export default function MutualFundsSection() {
               <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
                 <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)] flex items-center gap-1.5">
                   <TrendingUp size={12} className="text-emerald-400" />
-                  Portfolio XIRR
+                  Annual Return (XIRR)
                 </div>
                 <div className="text-xl font-black font-mono text-[var(--app-fg)] mt-1">
                   {quantMetrics.xirr_percent !== null && quantMetrics.xirr_percent !== undefined
@@ -1549,7 +1549,7 @@ export default function MutualFundsSection() {
                 )}
               </div>
               <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
-                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">CAGR Return</div>
+                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">Annual Growth (CAGR)</div>
                 <div className="text-xl font-black font-mono text-[var(--app-fg)] mt-1">
                   {quantMetrics.cagr_percent !== null && quantMetrics.cagr_percent !== undefined
                     ? `${quantMetrics.cagr_percent.toFixed(2)}%`
@@ -1641,7 +1641,7 @@ export default function MutualFundsSection() {
                   className="rounded-2xl border border-[var(--app-border)] p-4 text-xs text-[var(--app-muted)]"
                   style={{ backgroundColor: "var(--app-card)" }}
                 >
-                  Portfolio overlap &amp; benchmark analytics are computed by Python AFCE and are currently unavailable.
+                  Portfolio overlap &amp; benchmark comparison is currently unavailable.
                 </div>
               );
             }
@@ -1691,7 +1691,7 @@ export default function MutualFundsSection() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-[var(--app-fg)]">Reference Benchmark Comparison</h3>
-                      <p className="text-xs text-[var(--app-muted)]">Compares your XIRR / return against Indian reference benchmarks</p>
+                      <p className="text-xs text-[var(--app-muted)]">Compares your annual return against Indian market benchmarks</p>
                     </div>
                     <select
                       aria-label="Select benchmark"
@@ -1710,7 +1710,7 @@ export default function MutualFundsSection() {
                       <span className="font-mono font-bold text-sm">{benchRes.portfolioReturnPct}%</span>
                     </div>
                     <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                      <span className="text-[10px] text-[var(--app-muted)] block">Reference CAGR</span>
+                      <span className="text-[10px] text-[var(--app-muted)] block">Benchmark Growth</span>
                       <span className="font-mono font-bold text-sm">{benchRes.benchmarkReferenceAnnualPct}%</span>
                     </div>
                     <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">

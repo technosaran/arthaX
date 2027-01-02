@@ -508,28 +508,6 @@ def _decode_supabase_jwt(
     return payload
 
 
-def _decode_hs256_jwt(
-    token: str,
-    secret: Optional[str],
-    verify_signature: bool = True,
-    expected_audience: Optional[str] = "authenticated",
-    expected_issuer: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Backwards-compatible HS256 decoder helper backed by PyJWT."""
-    if verify_signature:
-        header = jwt.get_unverified_header(token.strip())
-        if str(header.get("alg") or "").strip().upper() != "HS256":
-            raise ValueError("Unsupported JWT algorithm")
-    return _decode_supabase_jwt(
-        token,
-        jwt_secret=secret,
-        jwks_url=None,
-        verify_signature=verify_signature,
-        expected_audience=expected_audience,
-        expected_issuer=expected_issuer,
-    )
-
-
 def _build_jwt_auth_result(sub: str, role: str, auth_method: str) -> dict:
     admin_uid = (os.getenv("ADMIN_USER_ID") or "").strip()
     is_admin = bool(admin_uid and sub == admin_uid)

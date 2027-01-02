@@ -254,28 +254,22 @@ describe("2026-12-31 Full-Stack Enhancements", () => {
     );
   });
 
-  it("wires enhanced Forex Desk converter/ticker/toggle, Dashboard accessibility, Intelligence tablist, and Telegram ledger parity", () => {
+  it("wires enhanced Forex Desk toggle, Dashboard accessibility, Intelligence tablist, and Telegram ledger parity", () => {
     const readRepo = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
     const forexUi = readRepo("src/components/ForexSection.tsx");
-    expect(forexUi).toContain("Live FX Spot Desk");
-    expect(forexUi).toContain("Instant FX Converter");
-    expect(forexUi).toContain("convertForexAmount");
+    expect(forexUi).not.toContain("Live FX Spot Desk");
+    expect(forexUi).not.toContain("Live Exchange Rates");
+    expect(forexUi).not.toContain("Instant FX Converter");
     expect(forexUi).toContain('displayCurrency === "USD"');
     expect(forexUi).toContain("buildCsvContent");
     expect(forexUi).toContain("Export CSV");
     expect(forexUi).toContain("pnlPercentOnMargin");
 
     const dashboardUi = readRepo("src/components/DashboardSection.tsx");
-    expect(dashboardUi).toContain("Quick Desks");
-    expect(dashboardUi).toContain('id: "forex"');
-    expect(dashboardUi).toContain("onNavigate?.(desk.id)");
+    expect(dashboardUi).not.toContain("Quick Links");
+    expect(dashboardUi).toContain("onNavigate?.(qa.id)");
     expect(dashboardUi).not.toContain('role="button"');
-
-    const intelUi = readRepo("src/components/WealthIntelligencePanel.tsx");
-    expect(intelUi).toContain('role="tablist"');
-    expect(intelUi).toContain('role="tab"');
-    expect(intelUi).toContain("Quick Prompts:");
 
     const telegramRoute = readRepo("src/app/api/webhooks/telegram/route.ts");
     expect(telegramRoute).toContain("postExpenseJournal");

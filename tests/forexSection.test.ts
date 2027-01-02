@@ -469,7 +469,7 @@ describe("Forex API Routes & Navigation Wiring", () => {
     const readRepo = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
     const sidebar = readRepo("src/components/Sidebar.tsx");
-    expect(sidebar).toContain('forex: "stocks"');
+    expect(sidebar).toContain('id: "forex"');
     expect(sidebar).toContain('id: "stocks"');
 
     const homeClient = readRepo("src/app/HomeClient.tsx");

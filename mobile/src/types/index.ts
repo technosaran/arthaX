@@ -55,7 +55,7 @@ export interface InvestmentAsset {
   id: string;
   name: string;
   symbol?: string;
-  assetClass: 'STOCKS' | 'MUTUAL_FUNDS' | 'GOLD_SILVER' | 'CRYPTO' | 'BONDS' | 'FNO';
+  assetClass: 'STOCKS' | 'MUTUAL_FUNDS' | 'GOLD_SILVER' | 'BONDS' | 'FNO';
   investedValue: number;
   currentValue: number;
   pnl: number;
@@ -99,20 +99,6 @@ export interface BullionRate {
   investedValue?: number;
   currentValue?: number;
   totalWeightGrams?: number;
-}
-
-export interface CryptoHolding {
-  id: string;
-  symbol: string;
-  name: string;
-  holdings: number;
-  currentPrice: number;
-  currentValue: number;
-  avgBuyPrice: number;
-  totalPnl: number;
-  pnlPercentage: number;
-  dayChangePercentage: number;
-  currency?: 'INR' | 'USD';
 }
 
 export interface NetWorthSnapshotPoint {
@@ -270,7 +256,6 @@ export interface TaxHarvestingMetrics {
   stcgRealized: number;
   nonEquityRealizedGain?: number;
   nonEquityLtcgRealized?: number;
-  cryptoVdaGain?: number;
   estimatedTaxPayable: number;
   taxLossHarvestingPotential: number;
   confirmedHarvestingLoss?: number;

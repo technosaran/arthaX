@@ -382,9 +382,9 @@ export default function LoginClient() {
           aria-pressed={theme === "light"}
         >
           {theme === "dark" ? (
-            <Moon size={16} aria-hidden="true" className="text-sky-400" />
+            <Sun size={16} aria-hidden="true" className="text-amber-400" />
           ) : (
-            <Sun size={16} aria-hidden="true" className="text-amber-500" />
+            <Moon size={16} aria-hidden="true" className="text-sky-600" />
           )}
         </button>
       </header>
@@ -419,7 +419,7 @@ export default function LoginClient() {
                 <div>
                   <h2 className="text-xs font-bold">Private &amp; Protected</h2>
                   <p className="text-[11px] text-[var(--app-fg-muted)] leading-relaxed mt-0.5">
-                    Database records are isolated per user by PostgreSQL Row-Level Security, with TLS in transit and AES-256-GCM encryption for stored credentials and tokens.
+                    Your records are strictly isolated per account with encrypted connections and encrypted storage for saved credentials.
                   </p>
                 </div>
               </Card>
@@ -441,7 +441,7 @@ export default function LoginClient() {
                   <TrendingUp size={18} />
                 </div>
                 <div>
-                  <h2 className="text-xs font-bold">Unified Ledger & Analytics</h2>
+                  <h2 className="text-xs font-bold">Unified Passbook &amp; Insights</h2>
                   <p className="text-[11px] text-[var(--app-fg-muted)] leading-relaxed mt-0.5">
                     Portfolio net worth calculation, liquid balances, category budgets, and detailed exportable statements.
                   </p>
@@ -463,12 +463,12 @@ export default function LoginClient() {
         {/* Right Column: Authentication Card */}
         <div className="w-full lg:col-span-6 flex justify-center">
           <Card
-            className="w-full max-w-md p-5 sm:p-7 md:p-9 shadow-2xl backdrop-blur-2xl space-y-6"
+            className="w-full max-w-md p-5 sm:p-6 md:p-7 shadow-2xl backdrop-blur-2xl space-y-4"
           >
             {/* Mobile Header Brand */}
-            <div className="flex lg:hidden flex-col items-center text-center space-y-2 pb-2">
+            <div className="flex lg:hidden flex-col items-center text-center space-y-1.5 pb-1">
               <Link href="/" prefetch={false} aria-label="arthaX Home" className="group rounded-xl fintech-focus py-1">
-                <Logo size={42} showText={true} />
+                <Logo size={38} showText={true} />
               </Link>
               <h1 className="text-base font-bold tracking-tight text-[var(--app-fg)] max-w-xs">
                 Intelligent Personal Finance &amp; Wealth Management
@@ -478,6 +478,7 @@ export default function LoginClient() {
             {/* Mode Switcher Tabs */}
             {mode !== "forgot" ? (
               <SegmentedControl
+                fullWidth
                 options={[
                   { value: "signin", label: "Sign In" },
                   { value: "signup", label: "Create Account" },
@@ -491,28 +492,14 @@ export default function LoginClient() {
                 }}
               />
             ) : (
-              <div className="flex items-center justify-between pb-1 border-b border-[var(--app-border-subtle)]">
-                <div className="flex items-center gap-2">
-                  <div aria-hidden="true" className="p-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
-                    <KeyRound size={16} />
-                  </div>
-                  <div>
-                    <h2 className="text-sm font-bold">Password Recovery</h2>
-                    <p className="text-[11px] text-[var(--app-fg-muted)]">Enter your email to receive recovery instructions</p>
-                  </div>
+              <div className="flex items-center gap-2.5 pb-2 border-b border-[var(--app-border-subtle)]">
+                <div aria-hidden="true" className="p-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                  <KeyRound size={16} />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode("signin");
-                    setErrorMessage(null);
-                    setFieldErrors({});
-                    setSuccessMessage(null);
-                  }}
-                  className="min-h-10 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-lg fintech-focus"
-                >
-                  Cancel
-                </button>
+                <div>
+                  <h2 className="text-sm font-bold">Password Recovery</h2>
+                  <p className="text-[11px] text-[var(--app-fg-muted)]">Enter your email to receive recovery instructions</p>
+                </div>
               </div>
             )}
 
@@ -523,7 +510,7 @@ export default function LoginClient() {
                 tabIndex={-1}
                 role="alert"
                 aria-live="assertive"
-                className="flex items-start gap-2.5 p-3.5 text-xs border border-rose-500/30 rounded-2xl bg-rose-500/10 text-rose-700 dark:text-rose-400 outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                className="flex items-start gap-2.5 p-3 text-xs border border-rose-500/30 rounded-2xl bg-rose-500/10 text-rose-700 dark:text-rose-400 outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               >
                 <AlertCircle aria-hidden="true" size={16} className="flex-shrink-0 mt-0.5" />
                 <span className="leading-relaxed font-medium">{errorMessage}</span>
@@ -668,38 +655,40 @@ export default function LoginClient() {
                   />
 
                   {/* Password validation cues */}
-                  {password.length > 0 && (
-                    <div className="flex items-center gap-3 pt-1 text-[11px] font-mono">
+                  <div className="flex items-center gap-3 pt-0.5 text-[11px] font-mono">
+                    <span
+                      className={`inline-flex items-center gap-1.5 ${
+                        password.length >= 8
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : password.length > 0
+                          ? "text-amber-800 dark:text-amber-400"
+                          : "text-[var(--app-fg-muted)]"
+                      }`}
+                    >
+                      {password.length >= 8 ? (
+                        <Check aria-hidden="true" size={12} />
+                      ) : (
+                        <Circle aria-hidden="true" size={10} />
+                      )}
+                      8+ characters
+                    </span>
+                    {confirmPassword.length > 0 && (
                       <span
                         className={`inline-flex items-center gap-1.5 ${
-                          password.length >= 8 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-800 dark:text-amber-400"
+                          password === confirmPassword
+                            ? "text-emerald-700 dark:text-emerald-400"
+                            : "text-rose-700 dark:text-rose-400"
                         }`}
                       >
-                        {password.length >= 8 ? (
+                        {password === confirmPassword ? (
                           <Check aria-hidden="true" size={12} />
                         ) : (
-                          <Circle aria-hidden="true" size={10} />
+                          <XIcon aria-hidden="true" size={12} />
                         )}
-                        8+ characters
+                        {password === confirmPassword ? "match" : "mismatch"}
                       </span>
-                      {confirmPassword.length > 0 && (
-                        <span
-                          className={`inline-flex items-center gap-1.5 ${
-                            password === confirmPassword
-                              ? "text-emerald-700 dark:text-emerald-400"
-                              : "text-rose-700 dark:text-rose-400"
-                          }`}
-                        >
-                          {password === confirmPassword ? (
-                            <Check aria-hidden="true" size={12} />
-                          ) : (
-                            <XIcon aria-hidden="true" size={12} />
-                          )}
-                          {password === confirmPassword ? "match" : "mismatch"}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -780,41 +769,9 @@ export default function LoginClient() {
               </div>
             )}
 
-            {/* Mode Switcher Alternative Footer Link */}
-            <div className="pt-2 text-center text-xs text-[var(--app-fg-muted)]">
-              {mode === "signin" ? (
-                <p>
-                  Don&apos;t have a personal account yet?{" "}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode("signup");
-                      setErrorMessage(null);
-                      setFieldErrors({});
-                      setSuccessMessage(null);
-                    }}
-                    className="min-h-10 inline-flex items-center px-1.5 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
-                  >
-                    Create one now
-                  </button>
-                </p>
-              ) : mode === "signup" ? (
-                <p>
-                  Already have an account?{" "}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode("signin");
-                      setErrorMessage(null);
-                      setFieldErrors({});
-                      setSuccessMessage(null);
-                    }}
-                    className="min-h-10 inline-flex items-center px-1.5 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
-                  >
-                    Sign In
-                  </button>
-                </p>
-              ) : (
+            {/* Return to Sign In link (Password Recovery only) */}
+            {mode === "forgot" && (
+              <div className="text-center text-xs text-[var(--app-fg-muted)]">
                 <button
                   type="button"
                   onClick={() => {
@@ -827,31 +784,28 @@ export default function LoginClient() {
                 >
                   Return to Sign In
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Privacy & Tenant Isolation Assurance */}
             <footer
-              className="pt-4 border-t border-[var(--app-border-subtle)] flex flex-col items-center justify-center gap-2 text-[11px] text-[var(--app-fg-muted)] text-center"
+              className="pt-3 border-t border-[var(--app-border-subtle)] flex flex-col items-center justify-center gap-1.5 text-[11px] text-[var(--app-fg-muted)] text-center"
             >
               <div className="flex items-center gap-1.5">
                 <ShieldCheck aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400 flex-shrink-0" />
                 <span>Private &amp; Secure • Protected Sessions</span>
               </div>
-              <nav aria-label="Legal and support links" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px]">
-                <Link href="/" prefetch={false} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+              <nav aria-label="Legal and support links" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px]">
+                <Link href="/" prefetch={false} className="min-h-9 inline-flex items-center hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Home
                 </Link>
-                <span aria-hidden="true">•</span>
-                <Link href="/privacy" prefetch={false} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <Link href="/privacy" prefetch={false} className="min-h-9 inline-flex items-center hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Privacy Policy
                 </Link>
-                <span aria-hidden="true">•</span>
-                <Link href="/terms" prefetch={false} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <Link href="/terms" prefetch={false} className="min-h-9 inline-flex items-center hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Terms of Service
                 </Link>
-                <span aria-hidden="true">•</span>
-                <a href={`mailto:${siteConfig.links.supportEmail}`} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <a href={`mailto:${siteConfig.links.supportEmail}`} className="min-h-9 inline-flex items-center hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Support
                 </a>
               </nav>

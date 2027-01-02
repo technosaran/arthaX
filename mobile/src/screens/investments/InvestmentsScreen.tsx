@@ -8,7 +8,6 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   ShieldCheck,
-  Bitcoin,
   ArrowLeftRight,
 } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
@@ -30,8 +29,6 @@ export const InvestmentsScreen = () => {
     bullion,
     bullionTotalValue,
     bullionTotalInvested,
-    cryptoAssets,
-    cryptoTotalUsd,
     bonds,
     fnoPositions,
     forexPositions,
@@ -44,7 +41,7 @@ export const InvestmentsScreen = () => {
     refreshData,
   } = useFinancial();
 
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'STOCKS' | 'MUTUAL_FUNDS' | 'CRYPTO' | 'BONDS' | 'FNO' | 'FOREX' | 'BULLION'>('OVERVIEW');
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'STOCKS' | 'MUTUAL_FUNDS' | 'BONDS' | 'FNO' | 'FOREX' | 'BULLION'>('OVERVIEW');
   const [forexCurrency, setForexCurrency] = useState<'USD' | 'INR'>('USD');
 
   const totalInvested = sumMoney(investments.map((i) => i.investedValue));
@@ -57,8 +54,8 @@ export const InvestmentsScreen = () => {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <Header
-        title="Markets & Portfolio"
-        subtitle="Demat, F&O, Bonds, Crypto & Bullion"
+        title="Investments"
+        subtitle="Stocks, Mutual Funds, Bonds, Gold & Silver"
         onRefresh={refreshData}
         isRefreshing={isRefreshing}
       />
@@ -68,7 +65,7 @@ export const InvestmentsScreen = () => {
         refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={refreshData} tintColor={colors.primary} />}
         showsVerticalScrollIndicator={false}
       >
-        {/* Live Bullion & Crypto Top Ticker */}
+        {/* Live Gold & Silver Ticker */}
         <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
           {bullion.map((b, idx) => (
             <View
@@ -118,7 +115,7 @@ export const InvestmentsScreen = () => {
             <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textSecondary, textTransform: 'uppercase', letterSpacing: 0.5 }}>
               Total Investment Portfolio
             </Text>
-            <Badge label="Zerodha + AMFI + Binance" size="sm" variant="primary" />
+            <Badge label="Zerodha + Mutual Funds" size="sm" variant="primary" />
           </View>
 
           <CurrencyText amount={totalCurrent} style={{ fontSize: 32, fontWeight: '900', color: colors.text, marginVertical: 8 }} />
@@ -146,7 +143,7 @@ export const InvestmentsScreen = () => {
         {/* Navigation Tabs (Scrollable across all asset classes) */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            {(['OVERVIEW', 'STOCKS', 'MUTUAL_FUNDS', 'CRYPTO', 'BONDS', 'FNO', 'FOREX', 'BULLION'] as const).map((tab) => {
+            {(['OVERVIEW', 'STOCKS', 'MUTUAL_FUNDS', 'BONDS', 'FNO', 'FOREX', 'BULLION'] as const).map((tab) => {
               const isSelected = activeTab === tab;
               const label =
                 tab === 'OVERVIEW'
@@ -155,15 +152,13 @@ export const InvestmentsScreen = () => {
                   ? `Stocks (${stocks.length})`
                   : tab === 'MUTUAL_FUNDS'
                   ? `Mutual Funds (${mutualFunds.length})`
-                  : tab === 'CRYPTO'
-                  ? `Crypto (${cryptoAssets.length})`
                   : tab === 'BONDS'
                   ? `Bonds (${bonds.length})`
                   : tab === 'FNO'
                   ? `F&O (${fnoPositions.length})`
                   : tab === 'FOREX'
-                  ? `Forex (${forexPositions.length})`
-                  : 'Gold & SGB';
+                  ? `Currency (${forexPositions.length})`
+                  : 'Gold & Silver';
               return (
                 <TouchableOpacity
                   key={tab}
@@ -212,10 +207,6 @@ export const InvestmentsScreen = () => {
                 Icon = Gem;
                 iconBg = 'rgba(234, 179, 8, 0.15)';
                 iconColor = colors.gold;
-              } else if (asset.assetClass === 'CRYPTO') {
-                Icon = Bitcoin;
-                iconBg = 'rgba(236, 72, 153, 0.15)';
-                iconColor = colors.crypto;
               } else if (asset.assetClass === 'BONDS') {
                 Icon = ShieldCheck;
                 iconBg = 'rgba(6, 182, 212, 0.15)';
@@ -335,59 +326,6 @@ export const InvestmentsScreen = () => {
           </View>
         )}
 
-        {/* TAB 4: CRYPTO & DIGITAL ASSETS */}
-        {activeTab === 'CRYPTO' && (
-          <View style={{ gap: 10 }}>
-            {cryptoTotalUsd > 0 && (
-              <Card style={{ padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textSecondary }}>
-                  Separate USD Crypto Total
-                </Text>
-                <CurrencyText amount={cryptoTotalUsd} currency="$" style={{ fontSize: 16, fontWeight: '800' }} />
-              </Card>
-            )}
-            {cryptoAssets.map((cry) => (
-              <Card key={cry.id} style={{ padding: 14 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <View style={{ flex: 1, marginRight: 10 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={{ fontSize: 15, fontWeight: '800', color: colors.text }}>
-                        {cry.name} ({cry.symbol})
-                      </Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        {cry.dayChangePercentage >= 0 ? (
-                          <ArrowUpRight size={12} color={colors.credit} />
-                        ) : (
-                          <ArrowDownRight size={12} color={colors.debit} />
-                        )}
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: cry.dayChangePercentage >= 0 ? colors.credit : colors.debit }}>
-                          {cry.dayChangePercentage > 0 ? '+' : ''}{cry.dayChangePercentage}%
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-                      {cry.holdings} {cry.symbol} • Unit: <CurrencyText amount={cry.currentPrice} currency={cry.currency === 'USD' ? '$' : '₹'} style={{ fontSize: 11 }} />
-                    </Text>
-                  </View>
-
-                  <View style={{ alignItems: 'flex-end' }}>
-                    <CurrencyText amount={cry.currentValue} currency={cry.currency === 'USD' ? '$' : '₹'} style={{ fontSize: 16, fontWeight: '800' }} />
-                    {cry.totalPnl !== 0 && (
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                        <CurrencyText amount={cry.totalPnl} currency={cry.currency === 'USD' ? '$' : '₹'} colored showSign style={{ fontSize: 12, fontWeight: '700' }} />
-                        <Text style={{ fontSize: 11, color: cry.totalPnl >= 0 ? colors.credit : colors.debit, fontWeight: '700' }}>
-                          ({cry.pnlPercentage.toFixed(1)}%)
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-                </View>
-              </Card>
-            ))}
-          </View>
-        )}
-
         {/* TAB 5: BONDS & FIXED INCOME */}
         {activeTab === 'BONDS' && (
           <View style={{ gap: 10 }}>
@@ -458,12 +396,12 @@ export const InvestmentsScreen = () => {
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <ArrowLeftRight size={16} color="#f59e0b" />
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>Forex Desk Unavailable</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>Currency Tracker Unavailable</Text>
                   </View>
                   <Badge label="Unavailable" size="sm" variant="warning" />
                 </View>
                 <Text style={{ fontSize: 12, color: colors.textSecondary, lineHeight: 18 }}>
-                  {forexError || 'Forex desk engine (Python AFCE) is temporarily unavailable. Pull to refresh once connected.'}
+                  {forexError || 'Currency service is temporarily unavailable. Pull to refresh once connected.'}
                 </Text>
               </Card>
             ) : (
@@ -473,7 +411,7 @@ export const InvestmentsScreen = () => {
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <ArrowLeftRight size={16} color={colors.primary} />
                   <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text }}>
-                    Forex {forexCurrency} Desk
+                    Currency ({forexCurrency})
                   </Text>
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -495,7 +433,7 @@ export const InvestmentsScreen = () => {
                     </Text>
                   </TouchableOpacity>
                   <Badge
-                    label={forexQuotes['USD/INR']?.rate ? `USD/INR ${forexQuotes['USD/INR'].rate.toFixed(4)}` : 'Live FX'}
+                    label={forexQuotes['USD/INR']?.rate ? `USD/INR ${forexQuotes['USD/INR'].rate.toFixed(4)}` : 'Live Rates'}
                     size="sm"
                     variant="primary"
                   />
@@ -503,7 +441,7 @@ export const InvestmentsScreen = () => {
               </View>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
                 <View>
-                  <Text style={{ fontSize: 10, color: colors.textMuted }}>OPEN NOTIONAL ({forexCurrency})</Text>
+                  <Text style={{ fontSize: 10, color: colors.textMuted }}>OPEN VALUE ({forexCurrency})</Text>
                   <CurrencyText
                     amount={forexCurrency === 'USD' ? forexTotalUsd : forexSummary.totalNotionalInr}
                     currency={forexCurrency === 'USD' ? '$' : '₹'}
@@ -511,7 +449,7 @@ export const InvestmentsScreen = () => {
                   />
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={{ fontSize: 10, color: colors.textMuted }}>UNREALIZED MTM</Text>
+                  <Text style={{ fontSize: 10, color: colors.textMuted }}>OPEN P&L</Text>
                   <CurrencyText
                     amount={
                       forexCurrency === 'USD' && forexQuotes['USD/INR']?.rate
@@ -612,7 +550,7 @@ export const InvestmentsScreen = () => {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
-                    Physical Bullion &amp; Sovereign Gold
+                    Gold &amp; Silver Holdings
                   </Text>
                   <Text style={{ fontSize: 12, color: colors.textSecondary }}>
                     {sgbHoldings.length > 0

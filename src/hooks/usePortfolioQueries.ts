@@ -41,9 +41,6 @@ export interface TaxAnalysisData {
     bondsLtcgTax: number;
     bondsStcgGain: number;
     bondsStcgTax: number;
-    cryptoGain: number;
-    cryptoLosses: number;
-    cryptoTax: number;
     fnoIncome: number;
     fnoTax: number;
     totalRealizedGains: number;
@@ -52,13 +49,13 @@ export interface TaxAnalysisData {
   harvestingOpportunities: Array<{
     id: string;
     symbol: string;
-    assetClass: "equity" | "mutual_fund" | "debt_fund" | "bullion" | "crypto";
+    assetClass: "equity" | "mutual_fund" | "debt_fund" | "bullion";
     buyDate: string;
     investedAmount: number;
     currentValue: number;
     unrealizedLoss: number;
     holdingPeriodMonths: number;
-    gainType: "LTCG" | "STCG" | "VDA_LOSS_UNOFFSETTABLE";
+    gainType: "LTCG" | "STCG";
     potentialTaxSavings: number;
     effectiveTaxRate: number;
     recommendation: string;
@@ -312,8 +309,8 @@ export async function fetchAnalyticsSnapshot(
 }
 
 /**
- * Shared TanStack Query hook for `/api/v1/analytics` so DashboardSection and
- * WealthIntelligencePanel deduplicate concurrent analytics requests.
+ * Shared TanStack Query hook for `/api/v1/analytics` so multiple sections
+ * deduplicate concurrent analytics requests.
  */
 export function useAnalyticsQuery(month?: string, enabled = true) {
   const { user } = useAuth();
@@ -322,29 +319,6 @@ export function useAnalyticsQuery(month?: string, enabled = true) {
   return useQuery<AnalyticsSnapshotData | null>({
     queryKey: analyticsQueryKey(user?.id, targetMonth),
     queryFn: () => fetchAnalyticsSnapshot(targetMonth, false),
-    enabled: !!user && enabled,
-    staleTime: 60 * 1000,
-  });
-}
-
-export interface PassiveIncomeSummaryData {
-  monthlyEquivalent?: number;
-  expectedAnnualRunRate?: {
-    estimatedMonthlyAverage?: number;
-  };
-  [key: string]: unknown;
-}
-
-export function usePassiveIncomeQuery(enabled = true) {
-  const { user } = useAuth();
-  return useQuery<PassiveIncomeSummaryData | null>({
-    queryKey: ["passive_income", user?.id],
-    queryFn: async () => {
-      const res = await fetch("/api/v1/wealth/passive-income");
-      if (!res.ok) return null;
-      const json = await readJsonSafe<{ data?: PassiveIncomeSummaryData }>(res);
-      return json?.data ?? null;
-    },
     enabled: !!user && enabled,
     staleTime: 60 * 1000,
   });
@@ -410,195 +384,6 @@ export async function fetchRunwayForecast(
     burn_trend: String(rData.burn_trend || "stable"),
     provenance: (json.provenance as CalculationProvenancePayload) || undefined,
   };
-}
-
-export function useRunwayForecastQuery(input: RunwayForecastInput | null, enabled = true) {
-  const { user } = useAuth();
-  return useQuery<RunwayForecastResponse | null>({
-    queryKey: runwayQueryKey(user?.id, input),
-    queryFn: () => (input ? fetchRunwayForecast(input) : Promise.resolve(null)),
-    enabled: !!user && !!input && enabled,
-    staleTime: 60 * 1000,
-  });
-}
-
-export interface WealthForecastMilestoneHorizon {
-  year: number;
-  base_nominal: number;
-  base_real_inflation_adjusted: number;
-  best_nominal: number;
-  adverse_nominal: number;
-}
-
-export interface MonteCarloBandPoint {
-  year: number;
-  p10_nominal: number;
-  p25_nominal: number;
-  p50_median_nominal: number;
-  p75_nominal: number;
-  p90_nominal: number;
-  p50_median_real: number;
-}
-
-export interface WealthForecastResponse {
-  currency?: string;
-  summary?: {
-    current_net_worth?: number;
-    base_case_end_nominal?: number;
-    base_case_end_real?: number;
-    best_case_end_nominal?: number;
-    adverse_case_end_nominal?: number;
-  };
-  milestone_horizons?: Record<string, WealthForecastMilestoneHorizon>;
-  monte_carlo_bands?: MonteCarloBandPoint[];
-  assumptions?: Record<string, unknown>;
-  assumptions_vs_historical?: {
-    return_model?: string;
-    expected_annual_return_pct?: number;
-    assumed_annual_volatility_pct?: number;
-    assumed_inflation_pct?: number;
-    simulations?: number;
-    is_assumption_driven?: boolean;
-    historical_backtest_used?: boolean;
-  };
-  data_classification?: string;
-  provenance?: CalculationProvenancePayload;
-  [key: string]: unknown;
-}
-
-export function useWealthForecastQuery(
-  input: {
-    current_net_worth: number;
-    monthly_investment: number;
-    annual_return_pct?: number;
-    annual_volatility_pct?: number;
-    inflation_pct?: number;
-    horizon_years?: number;
-    num_simulations?: number;
-  } | null,
-  enabled = true
-) {
-  const { user } = useAuth();
-  return useQuery<WealthForecastResponse | null>({
-    queryKey: [
-      "wealth_forecast",
-      user?.id,
-      input ? Math.round(input.current_net_worth) : 0,
-      input ? Math.round(input.monthly_investment) : 0,
-      input?.annual_return_pct ?? 12,
-      input?.annual_volatility_pct ?? 15,
-      input?.inflation_pct ?? 6,
-      input?.horizon_years ?? 10,
-    ],
-    queryFn: async () => {
-      if (!input) return null;
-      const res = await fetch("/api/v1/calculations/wealth-forecast", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          current_net_worth: input.current_net_worth,
-          monthly_investment: Math.max(0, input.monthly_investment),
-          base_return_pct: input.annual_return_pct ?? 12,
-          annual_volatility_pct: input.annual_volatility_pct ?? 15,
-          inflation_pct: input.inflation_pct ?? 6,
-          horizon_years: input.horizon_years ?? 10,
-          num_simulations: input.num_simulations ?? 500,
-        }),
-      });
-      if (!res.ok) return null;
-      const json = await readJsonSafe<Record<string, unknown>>(res);
-      if (!json) return null;
-      const inner = (json.data as Record<string, unknown>) || (json.result as Record<string, unknown>) || json;
-      return {
-        ...inner,
-        provenance: (json.provenance as CalculationProvenancePayload) || (inner.provenance as CalculationProvenancePayload),
-      } as WealthForecastResponse;
-    },
-    enabled: !!user && !!input && enabled,
-    staleTime: 60 * 1000,
-  });
-}
-
-export interface PortfolioRiskResponse {
-  currency?: string;
-  portfolio_value?: string;
-  holdings_count?: number;
-  active_holdings_count?: number;
-  concentration_risk?: {
-    holding_weights?: Array<{ symbol: string; asset_class?: string; current_value?: string; weight_pct: number }>;
-    hhi?: number;
-    effective_n?: number;
-    top_1_concentration_pct?: number;
-    top_3_concentration_pct?: number;
-    diversification_grade?: string;
-    warning_messages?: string[];
-    sector_concentration?: {
-      sectors?: Array<{ sector: string; current_value?: string; weight_pct: number }>;
-      sector_hhi?: number;
-      unspecified_weight_pct?: number;
-      metadata_complete?: boolean;
-    };
-  };
-  risk_adjusted_metrics?: {
-    metrics_available?: boolean;
-    reason?: string | null;
-    observation_count?: number;
-    periods_per_year?: number;
-    risk_free_rate?: number;
-    annualized_return_pct?: number | null;
-    annualized_volatility_pct?: number | null;
-    sharpe_ratio?: number | null;
-    sortino_ratio?: number | null;
-    max_drawdown_pct?: number | null;
-    max_drawdown_peak_date?: string | null;
-    max_drawdown_trough_date?: string | null;
-    calmar_ratio?: number | null;
-    historical_var_95_pct?: number | null;
-    cvar_95_pct?: number | null;
-  };
-  mutual_fund_overlap?: {
-    fund_count?: number;
-    redundant_pair_count?: number;
-    pairs?: Array<{ scheme_a: string; scheme_b: string; overlap_score_pct: number; same_category: boolean; same_amc: boolean }>;
-    methodology?: string;
-    requires_constituent_holdings_for_exact_overlap?: boolean;
-  };
-  benchmark_comparison?: {
-    available?: boolean;
-    portfolio_annualized_return_pct?: number | null;
-    reference_benchmarks?: Array<{ id: string; name: string; annual_cagr_pct: number; excess_return_pct: number | null }>;
-    source_disclosure?: string;
-  };
-  provenance?: CalculationProvenancePayload;
-  [key: string]: unknown;
-}
-
-export function usePortfolioRiskQuery(
-  payload: Record<string, unknown> | null,
-  enabled = true
-) {
-  const { user } = useAuth();
-  return useQuery<PortfolioRiskResponse | null>({
-    queryKey: ["portfolio_risk", user?.id, payload ? JSON.stringify(payload) : null],
-    queryFn: async () => {
-      if (!payload) return null;
-      const res = await fetch("/api/v1/calculations/portfolio-risk", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) return null;
-      const json = await readJsonSafe<Record<string, unknown>>(res);
-      if (!json) return null;
-      const inner = (json.data as Record<string, unknown>) || (json.result as Record<string, unknown>) || json;
-      return {
-        ...inner,
-        provenance: (json.provenance as CalculationProvenancePayload) || (inner.provenance as CalculationProvenancePayload),
-      } as PortfolioRiskResponse;
-    },
-    enabled: !!user && !!payload && enabled,
-    staleTime: 60 * 1000,
-  });
 }
 
 export { useQueryClient };

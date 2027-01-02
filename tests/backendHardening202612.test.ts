@@ -92,7 +92,6 @@ describe("Backend Hardening Regressions (2026-12)", () => {
     const { POST: fnoPost } = await import("@/app/api/v1/fno/positions/route");
     const { POST: bondTxPost } = await import("@/app/api/v1/bonds/transactions/route");
     const { POST: bullionTxPost } = await import("@/app/api/v1/bullion/transactions/route");
-    const { POST: binanceConnectPost } = await import("@/app/api/v1/crypto/binance/connect/route");
     const { POST: calcPost } = await import("@/app/api/v1/calculations/[...path]/route");
 
     const makeBadReq = (url: string) =>
@@ -105,7 +104,6 @@ describe("Backend Hardening Regressions (2026-12)", () => {
     expect((await fnoPost(makeBadReq("https://arthax.vercel.app/api/v1/fno/positions"))).status).toBe(400);
     expect((await bondTxPost(makeBadReq("https://arthax.vercel.app/api/v1/bonds/transactions"))).status).toBe(400);
     expect((await bullionTxPost(makeBadReq("https://arthax.vercel.app/api/v1/bullion/transactions"))).status).toBe(400);
-    expect((await binanceConnectPost(makeBadReq("https://arthax.vercel.app/api/v1/crypto/binance/connect"))).status).toBe(400);
     expect(
       (
         await calcPost(makeBadReq("https://arthax.vercel.app/api/v1/calculations/networth"), {

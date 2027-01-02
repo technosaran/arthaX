@@ -38,7 +38,6 @@ const SipItemSchema = z.object({
     "Real Estate",
     "Commodities",
     "Cash & Savings",
-    "Crypto",
     "Alternatives",
     "Other",
   ]),

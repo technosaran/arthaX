@@ -1156,7 +1156,7 @@ export default function FnoSection() {
                 <div>
                   <h2 className="text-sm font-bold text-[var(--app-fg)] flex items-center gap-2">
                     <History size={16} className="text-sky-400" />
-                    <span>F&amp;O Execution &amp; Statutory Charges Ledger</span>
+                    <span>F&amp;O Trades &amp; Brokerage Charges</span>
                   </h2>
                   <p className="text-xs text-[var(--app-muted)]">
                     Includes computed Zerodha brokerage cap, STT, exchange fees &amp; GST

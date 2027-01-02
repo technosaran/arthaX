@@ -168,12 +168,6 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
               error: null,
             });
           }
-          if (table === "crypto_holdings") {
-            return Promise.resolve({
-              data: [{ asset: "BTC", total_quantity: 0.1, current_price_usd: 90000, total_value_usd: 9000 }],
-              error: null,
-            });
-          }
           return Promise.resolve({ data: [], error: null });
         }),
       })),
@@ -185,7 +179,6 @@ describe("Shared FX Policy & Python/TS Net-Worth Parity", () => {
 
     const inrResult = await handleGetNetWorth(mockDb, "user-fx-1", "INR");
     expect(inrResult.totalNetWorth).toBe(100000);
-    expect(inrResult.cryptoUsd).toBe(9000);
     expect(inrResult.exchangeRate).toBeNull();
     expect(inrResult.fxAvailable).toBe(false);
     expect(inrResult.isPriceFallback).toBe(true);

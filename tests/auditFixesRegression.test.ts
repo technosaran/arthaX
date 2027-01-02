@@ -1,39 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { calculateCryptoValuations, BinanceTicker } from "@/utils/binance";
 import { callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
-  });
-
-  it("preserves LDO token symbol instead of stripping 'LD' prefix while resolving LDUSDT Earn balance", () => {
-    const tickers: Record<string, BinanceTicker> = {
-      LDOUSDT: { symbol: "LDOUSDT", lastPrice: "2.50", priceChangePercent: "4.00" },
-      BTCUSDT: { symbol: "BTCUSDT", lastPrice: "80000.00", priceChangePercent: "1.00" },
-    };
-
-    const result = calculateCryptoValuations(
-      [
-        { asset: "LDO", free: 100, locked: 0, total: 100 },
-        { asset: "LDUSDT", free: 500, locked: 0, total: 500 },
-        { asset: "LDBTC", free: 0.1, locked: 0, total: 0.1 },
-      ],
-      tickers
-    );
-
-    const ldo = result.assets.find((a) => a.asset === "LDO");
-    const ldusdt = result.assets.find((a) => a.asset === "LDUSDT");
-    const ldbtc = result.assets.find((a) => a.asset === "LDBTC");
-
-    expect(ldo?.currentPriceUsd).toBe(2.5);
-    expect(ldo?.totalValueUsd).toBe(250);
-    expect(ldusdt?.currentPriceUsd).toBe(1);
-    expect(ldusdt?.totalValueUsd).toBe(500);
-    expect(ldbtc?.currentPriceUsd).toBe(80000);
-    expect(ldbtc?.totalValueUsd).toBe(8000);
   });
 
   it("guards negative/non-finite inputs in Python AFCE calculate_zerodha_charges", async () => {
@@ -320,7 +292,7 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
     expect(updatedBondPayloads[0]?.invested_amount).toBe(666.67);
   });
 
-  it("hardens MCP tools (bullion quantity/cost valuation, crypto asset key, budget month filter & transfer exclusion, active accounts, transfer same-account guard)", async () => {
+  it("hardens MCP tools (bullion quantity/cost valuation, budget month filter & transfer exclusion, active accounts, transfer same-account guard)", async () => {
     const { handleGetHoldings } = await import("@/mcp/tools/holdings");
     const { handleGetBudgets } = await import("@/mcp/tools/budgets");
     const { handleListAccounts } = await import("@/mcp/tools/accounts");
@@ -347,11 +319,6 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
             if (table === "bullion_holdings") {
               resolve({
                 data: [{ id: "b1", metal: "GOLD", weight_grams: 10, quantity: 4, total_buy_price: 320000, purity: "24K" }],
-                error: null,
-              });
-            } else if (table === "crypto_holdings") {
-              resolve({
-                data: [{ id: "c1", asset: "BTC", total_quantity: 0.2, current_price_usd: 90000, total_value_usd: 18000 }],
                 error: null,
               });
             } else if (table === "budgets") {
@@ -391,7 +358,6 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
     const holdings = await handleGetHoldings(mockDb, "u-1", "all");
     expect(holdings.bullion?.[0].weightGrams).toBe(40);
     expect(holdings.bullion?.[0].currentValue).toBe(320000);
-    expect(holdings.crypto?.[0].symbol).toBe("BTC");
 
     const budgets = await handleGetBudgets(mockDb, "u-1", "2026-11");
     expect(budgets.budgets).toHaveLength(1);

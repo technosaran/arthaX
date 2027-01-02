@@ -9,23 +9,11 @@ import { normalizeCategoryName } from "../../utils/budgetUtils";
 import { getCurrentMonthYear } from "../../utils/monthUtils";
 import { addMoney, roundMoney, subMoney } from "../../utils/money";
 import { expandExpenseCategoryAllocations, parseExpenseSemantics } from "../../utils/transactionSemantics";
+import { isTransferOrExcludedExpense, type CashflowExpenseLike } from "../../utils/expenseFilter";
 import { MONTH_YEAR_REGEX, safeInvalidateCaches, validatePositiveFiniteAmount, validateUuid } from "./helpers";
 
 function isTransferOrFamilyExpense(exp: Record<string, unknown>): boolean {
-  const txType = String(exp.transaction_type || "").toLowerCase();
-  if (txType === "transfer_out" || txType === "transfer_in" || txType === "transfer") return true;
-  if (exp.transfer_id) return true;
-  const tags = Array.isArray(exp.tags) ? exp.tags : [];
-  if (tags.some((t) => ["family", "family_support", "transfer", "internal_transfer"].includes(String(t || "").toLowerCase()))) {
-    return true;
-  }
-  const cat = String(exp.category || "").toLowerCase();
-  const title = String(exp.title || "").toLowerCase();
-  const notes = String(exp.notes || "").toLowerCase();
-  if (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) return true;
-  if (title.includes("money sent to") || notes.includes("family support transfer") || notes.includes("family allowance")) return true;
-  if (cat === "transfer" || title.startsWith("transfer to") || title.startsWith("transfer from")) return true;
-  return false;
+  return isTransferOrExcludedExpense(exp as unknown as CashflowExpenseLike);
 }
 
 export async function handleGetBudgets(

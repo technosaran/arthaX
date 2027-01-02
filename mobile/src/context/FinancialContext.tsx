@@ -8,7 +8,6 @@ import {
   StockHolding,
   MutualFundHolding,
   BullionRate,
-  CryptoHolding,
   BondHolding,
   FnoPosition,
   ForexPosition,
@@ -27,7 +26,6 @@ import {
   fetchStocks,
   fetchMutualFunds,
   fetchBullionPortfolio,
-  fetchCryptoHoldings,
   fetchBonds,
   fetchFnoPositions,
   fetchGoals,
@@ -87,7 +85,6 @@ interface FinancialContextType {
   stocks: StockHolding[];
   mutualFunds: MutualFundHolding[];
   bullion: BullionRate[];
-  cryptoAssets: CryptoHolding[];
   bonds: BondHolding[];
   fnoPositions: FnoPosition[];
   forexPositions: ForexPosition[];
@@ -103,7 +100,6 @@ interface FinancialContextType {
   familyMembersCount: number;
   bullionTotalValue: number;
   bullionTotalInvested: number;
-  cryptoTotalUsd: number;
   isDemoMode: boolean;
   isLoading: boolean;
   isRefreshing: boolean;
@@ -165,17 +161,6 @@ const FinancialContext = createContext<FinancialContextType>({
     taxLossHarvestingPotential: 0,
     harvestingCandidates: [],
   },
-  reconciliation: {
-    openingBalance: 0,
-    closingBalance: 0,
-    totalCredits: 0,
-    totalDebits: 0,
-    expectedClosing: null,
-    variance: null,
-    isBalanced: false,
-    source: 'UNAVAILABLE',
-    reconciliationStatus: 'UNAVAILABLE',
-  },
   reconciliationIssues: [],
   notifications: [],
   unreadNotificationCount: 0,
@@ -187,7 +172,6 @@ const FinancialContext = createContext<FinancialContextType>({
   stocks: [],
   mutualFunds: [],
   bullion: [],
-  cryptoAssets: [],
   bonds: [],
   fnoPositions: [],
   forexPositions: [],
@@ -212,7 +196,6 @@ const FinancialContext = createContext<FinancialContextType>({
   familyMembersCount: 0,
   bullionTotalValue: 0,
   bullionTotalInvested: 0,
-  cryptoTotalUsd: 0,
   isDemoMode: false,
   isLoading: true,
   isRefreshing: false,
@@ -237,7 +220,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [bullion, setBullion] = useState<BullionRate[]>([]);
   const [bullionTotalValue, setBullionTotalValue] = useState(0);
   const [bullionTotalInvested, setBullionTotalInvested] = useState(0);
-  const [cryptoAssets, setCryptoAssets] = useState<CryptoHolding[]>([]);
   const [bonds, setBonds] = useState<BondHolding[]>([]);
   const [fnoPositions, setFnoPositions] = useState<FnoPosition[]>([]);
   const [forexPositions, setForexPositions] = useState<ForexPosition[]>([]);
@@ -298,7 +280,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         stkList,
         mfList,
         bullionRes,
-        cryList,
         bndList,
         fnoList,
         goalList,
@@ -314,7 +295,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         fetchStocks(demo),
         fetchMutualFunds(demo),
         fetchBullionPortfolio(demo),
-        fetchCryptoHoldings(demo),
         fetchBonds(demo),
         fetchFnoPositions(demo),
         fetchGoals(demo),
@@ -387,7 +367,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           hasUnconvertedQuotes: false,
         });
         setForexAvailable(false);
-        setForexError(forexRes?.error || 'Forex desk engine (Python AFCE) is temporarily unavailable.');
+        setForexError(forexRes?.error || 'Currency calculation service is temporarily unavailable.');
       }
 
       // Fetch 10-year server wealth forecast & cashflow runway from Python AFCE when authenticated (non-blocking)
@@ -449,7 +429,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setBullion(bullionRes.rates);
       setBullionTotalInvested(bullionRes.totalInvested);
       setBullionTotalValue(bullionRes.totalCurrentValue);
-      setCryptoAssets(cryList);
       setBonds(bndList);
       setFnoPositions(fnoList);
       setGoals(goalList);
@@ -484,7 +463,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setBullion([]);
       setBullionTotalValue(0);
       setBullionTotalInvested(0);
-      setCryptoAssets([]);
       setBonds([]);
       setFnoPositions([]);
       setForexPositions([]);
@@ -523,20 +501,12 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     await loadData();
   };
 
-  // Derive grouped INR Investments & separate USD Crypto
   const demoMode = Boolean(isDemoUser && !user);
   const forexSource: 'LIVE_AFCE' | 'UNAVAILABLE' | 'DEMO' = demoMode
     ? 'DEMO'
     : forexAvailable
       ? 'LIVE_AFCE'
       : 'UNAVAILABLE';
-  const cryptoTotalUsd = useMemo(
-    () =>
-      cryptoAssets
-        .filter((c) => c.currency === 'USD')
-        .reduce((sum, c) => sum + (Number(c.currentValue) || 0), 0),
-    [cryptoAssets]
-  );
 
   const forexTotalUsd = useMemo(() => {
     const usdInr = forexQuotes['USD/INR']?.rate || 0;
@@ -854,7 +824,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         stcgRealized: Number(r.equityStcgGain ?? 0),
         nonEquityRealizedGain: Number(r.debtGain ?? 0),
         nonEquityLtcgRealized: Number(r.nonEquityLtcgGain ?? 0),
-        cryptoVdaGain: Number(r.cryptoGain ?? 0),
         estimatedTaxPayable: Number(estimatedTaxWithCess ?? 0),
         taxLossHarvestingPotential: harvestableLoss,
         confirmedHarvestingLoss: harvestableLoss,
@@ -993,7 +962,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         stocks,
         mutualFunds,
         bullion,
-        cryptoAssets,
         bonds,
         fnoPositions,
         forexPositions,
@@ -1009,7 +977,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         familyMembersCount,
         bullionTotalValue,
         bullionTotalInvested,
-        cryptoTotalUsd,
         isDemoMode: demoMode,
         isLoading,
         isRefreshing,

@@ -18,8 +18,6 @@ const mocks = vi.hoisted(() => ({
   verifyAndPurgeUserCaches: vi.fn(),
   bestEffortRevokeExternalIntegrations: vi.fn(),
   purgeUserVaultBucket: vi.fn(),
-  fetchBinanceSpotAccount: vi.fn(),
-  fetchBinanceApiRestrictions: vi.fn(),
   runZerodhaCronSync: vi.fn(),
   syncUserGmailStatements: vi.fn(),
 }));
@@ -99,15 +97,6 @@ vi.mock("@/lib/backend/marketValuation", async () => {
   };
 });
 
-vi.mock("@/utils/binance", async () => {
-  const actual = await vi.importActual<typeof import("@/utils/binance")>("@/utils/binance");
-  return {
-    ...actual,
-    fetchBinanceSpotAccount: mocks.fetchBinanceSpotAccount,
-    fetchBinanceApiRestrictions: mocks.fetchBinanceApiRestrictions,
-  };
-});
-
 vi.mock("@/utils/zerodhaCron", () => ({
   runZerodhaCronSync: mocks.runZerodhaCronSync,
 }));
@@ -182,7 +171,7 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
     const homeClientSrc = fs.readFileSync(path.resolve(process.cwd(), "src/app/HomeClient.tsx"), "utf8");
     const loansSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/LoansSection.tsx"), "utf8");
 
-    expect(sidebarSrc).toMatch(/planningItems\s*=\s*NAV_ITEMS\.filter\([^;]+"loans"/);
+    expect(sidebarSrc).toMatch(/planningItems\s*=\s*NAV_ITEMS\.filter\([\s\S]+?"loans"/);
     expect(mobileNavSrc).toContain('case "loans":');
     expect(mobileNavSrc).toContain('label="Loans"');
     expect(homeClientSrc).toContain("loans: {");
@@ -539,33 +528,6 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
     expect(netWorthOut.total_liabilities).toBe("25000.00");
     expect(summaryOut.liquidAssets).toBe(100000);
     expect(summaryOut.totalLiabilities).toBe(25000);
-  });
-
-  it("fails closed in /api/v1/crypto/binance/connect when apiRestrictions permission check fails", async () => {
-    const { POST } = await import("@/app/api/v1/crypto/binance/connect/route");
-    mocks.fetchBinanceSpotAccount.mockResolvedValueOnce({
-      success: true,
-      data: { canTrade: false, balances: [] },
-    });
-    mocks.fetchBinanceApiRestrictions.mockResolvedValueOnce({
-      success: false,
-      error: "Binance sapi restrictions unavailable",
-    });
-
-    const res = await POST(
-      new NextRequest("http://localhost:3000/api/v1/crypto/binance/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiKey: "binance_key_1234567890",
-          apiSecret: "binance_secret_1234567890",
-        }),
-      })
-    );
-    expect(res.status).toBe(400);
-    const json = await res.json();
-    expect(json.success).toBe(false);
-    expect(json.error.code).toBe("BINANCE_PERMISSIONS_CHECK_FAILED");
   });
 
   it("returns HTTP 500 when Zerodha or Gmail scheduled cron fails completely", async () => {

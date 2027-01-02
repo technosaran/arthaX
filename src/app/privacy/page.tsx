@@ -139,10 +139,10 @@ export default function PrivacyPolicyPage() {
                 <li><strong className="text-[var(--app-fg)]">Supabase &amp; Vercel:</strong> Primary PostgreSQL storage governed by <code className="px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-xs">auth.uid()</code> Row-Level Security (RLS) and web application hosting.</li>
                 <li><strong className="text-[var(--app-fg)]">Vercel Python (Calculation &amp; Parser Engine):</strong> Server-side PDF/statement parsing and portfolio analytics over authenticated internal service requests.</li>
                 <li><strong className="text-[var(--app-fg)]">Sentry:</strong> Production error monitoring with PII redaction for reliability diagnostics (no advertising trackers).</li>
-                <li><strong className="text-[var(--app-fg)]">Optional Connected Services:</strong> Google (OAuth / Gmail when connected in Settings), Zerodha Kite, Binance, Telegram, Resend (email digests), and Gemini AI (optional statement enrichment/classification) are invoked only when you configure or trigger them.</li>
+                <li><strong className="text-[var(--app-fg)]">Optional Connected Services:</strong> Google (OAuth / Gmail when connected in Settings), Zerodha Kite, Telegram, Resend (email digests), and Gemini AI (optional statement enrichment/classification) are invoked only when you configure or trigger them.</li>
               </ul>
               <p className="text-[var(--app-fg-muted)] text-xs sm:text-sm pt-1">
-                Sensitive fields—including stored Google OAuth tokens, Zerodha and Binance API secrets, banking identity details (PAN/DOB/phone/account number), and statement decryption passwords—are encrypted at rest with server-managed AES-256-GCM before database storage.
+                Sensitive fields—including stored Google OAuth tokens, Zerodha API secrets, banking identity details (PAN/DOB/phone/account number), and statement decryption passwords—are encrypted at rest with server-managed AES-256-GCM before database storage.
               </p>
             </section>
 

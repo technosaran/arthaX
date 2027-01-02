@@ -10,20 +10,26 @@ import {
   CandlestickChart,
   Coins,
   ShieldCheck,
-  Bitcoin,
+  Gem,
+  Zap,
+  TrendingUp,
+  TrendingDown,
   Target,
   Trophy,
   Users,
   BookOpen,
   ReceiptIndianRupee,
+  Scissors,
   Settings,
   X,
   ChevronRight,
   Download,
   Percent,
+  BarChart3,
   Building2,
-  Calculator,
 } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
+import { useHiddenSidebarTabs } from "@/utils/sidebarPreferences";
 
 export type MobileNavGroup = "dashboard" | "portfolio" | "cashflow" | "more";
 
@@ -46,13 +52,11 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "dashboard":
       return "dashboard";
     case "allocation":
-    case "snapshots":
     case "wealth-vault":
     case "stocks":
     case "mutual-funds":
     case "bonds":
     case "gold-silver":
-    case "crypto":
     case "fno":
     case "forex":
     case "accounts":
@@ -67,8 +71,6 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "tax-harvesting":
     case "goals":
     case "loans":
-    case "essentials":
-    case "calculators":
     case "family":
     case "settings":
     case "profile":
@@ -83,6 +85,8 @@ interface MobileBottomNavProps {
 }
 
 export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottomNavProps) {
+  const { user } = useAuth();
+  const { isTabVisible } = useHiddenSidebarTabs(user?.id);
   const [sheetOpen, setSheetOpen] = useState(false);
   const subscribeNoop = useCallback(() => () => {}, []);
   const isStandalone = useSyncExternalStore(
@@ -120,7 +124,19 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
       setSheetOpen(true);
     } else {
       setSheetOpen(false);
-      onSelectTab(dest.defaultTab);
+      let targetTab = dest.defaultTab;
+      if (dest.id === "portfolio" && !isTabVisible(targetTab)) {
+        targetTab =
+          ["stocks", "mutual-funds", "bonds", "wealth-vault", "accounts"].find((t) =>
+            isTabVisible(t)
+          ) || dest.defaultTab;
+      } else if (dest.id === "cashflow" && !isTabVisible(targetTab)) {
+        targetTab =
+          ["expenses", "income", "ledger", "budgets", "money-insights"].find((t) =>
+            isTabVisible(t)
+          ) || dest.defaultTab;
+      }
+      onSelectTab(targetTab);
     }
   };
 
@@ -128,6 +144,34 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
     setSheetOpen(false);
     onSelectTab(tab);
   };
+
+  const visibleInvestmentsCount = [
+    "stocks",
+    "mutual-funds",
+    "bonds",
+    "gold-silver",
+    "wealth-vault",
+    "fno",
+    "forex",
+  ].filter((id) => isTabVisible(id)).length;
+
+  const visibleCashFlowCount = [
+    "accounts",
+    "income",
+    "expenses",
+    "budgets",
+    "money-insights",
+    "ledger",
+  ].filter((id) => isTabVisible(id)).length;
+
+  const visiblePlanningCount = [
+    "goals",
+    "loans",
+    "family",
+    "tax",
+    "tax-harvesting",
+    "settings",
+  ].filter((id) => isTabVisible(id)).length;
 
   return (
     <>
@@ -201,7 +245,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
             <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border-subtle)] mb-4">
               <div>
                 <h3 className="text-base font-bold tracking-tight">All Modules</h3>
-                <p className="text-xs opacity-60 font-mono">Select a module to view</p>
+                <p className="text-xs opacity-60 font-mono">Customize visible tabs in Settings</p>
               </div>
               <button
                 ref={closeSheetRef}
@@ -217,126 +261,189 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
             {/* Categorized Grid */}
             <div className="space-y-4">
               {/* Investments */}
-              <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-emerald-700 dark:text-emerald-400 mb-2">
-                  Investments &amp; Assets
+              {visibleInvestmentsCount > 0 && (
+                <div>
+                  <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-emerald-700 dark:text-emerald-400 mb-2">
+                    Investments &amp; Assets
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {isTabVisible("stocks") && (
+                      <ModuleItem
+                        icon={CandlestickChart}
+                        label="Stocks"
+                        active={activeTab === "stocks"}
+                        onClick={() => handleSelectModule("stocks")}
+                      />
+                    )}
+                    {isTabVisible("mutual-funds") && (
+                      <ModuleItem
+                        icon={Coins}
+                        label="Mutual Funds"
+                        active={activeTab === "mutual-funds"}
+                        onClick={() => handleSelectModule("mutual-funds")}
+                      />
+                    )}
+                    {isTabVisible("bonds") && (
+                      <ModuleItem
+                        icon={ShieldCheck}
+                        label="Bonds & FDs"
+                        active={activeTab === "bonds"}
+                        onClick={() => handleSelectModule("bonds")}
+                      />
+                    )}
+                    {isTabVisible("gold-silver") && (
+                      <ModuleItem
+                        icon={Gem}
+                        label="Gold & Silver"
+                        active={activeTab === "gold-silver"}
+                        onClick={() => handleSelectModule("gold-silver")}
+                      />
+                    )}
+                    {isTabVisible("wealth-vault") && (
+                      <ModuleItem
+                        icon={Building2}
+                        label="Real Estate & EPF"
+                        active={activeTab === "wealth-vault"}
+                        onClick={() => handleSelectModule("wealth-vault")}
+                      />
+                    )}
+                    {isTabVisible("fno") && (
+                      <ModuleItem
+                        icon={Zap}
+                        label="Futures & Options"
+                        active={activeTab === "fno"}
+                        onClick={() => handleSelectModule("fno")}
+                      />
+                    )}
+                    {isTabVisible("forex") && (
+                      <ModuleItem
+                        icon={ArrowLeftRight}
+                        label="Currency"
+                        active={activeTab === "forex"}
+                        onClick={() => handleSelectModule("forex")}
+                      />
+                    )}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <ModuleItem
-                    icon={PieChart}
-                    label="Portfolio"
-                    active={activeTab === "allocation" || activeTab === "snapshots"}
-                    onClick={() => handleSelectModule("allocation")}
-                  />
-                  <ModuleItem
-                    icon={CandlestickChart}
-                    label="Stocks & Trading"
-                    active={activeTab === "stocks" || activeTab === "fno" || activeTab === "forex"}
-                    onClick={() => handleSelectModule("stocks")}
-                  />
-                  <ModuleItem
-                    icon={Coins}
-                    label="Mutual Funds"
-                    active={activeTab === "mutual-funds"}
-                    onClick={() => handleSelectModule("mutual-funds")}
-                  />
-                  <ModuleItem
-                    icon={ShieldCheck}
-                    label="Bonds & Bullion"
-                    active={activeTab === "bonds" || activeTab === "gold-silver"}
-                    onClick={() => handleSelectModule("bonds")}
-                  />
-                  <ModuleItem
-                    icon={Building2}
-                    label="Vault & Protection"
-                    active={activeTab === "wealth-vault" || activeTab === "essentials"}
-                    onClick={() => handleSelectModule("wealth-vault")}
-                  />
-                  <ModuleItem
-                    icon={Bitcoin}
-                    label="Crypto"
-                    active={activeTab === "crypto"}
-                    onClick={() => handleSelectModule("crypto")}
-                  />
-                </div>
-              </div>
+              )}
 
               {/* Cash Flow */}
-              <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-sky-700 dark:text-sky-400 mb-2">
-                  Cash Flow &amp; Ledger
+              {visibleCashFlowCount > 0 && (
+                <div>
+                  <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-sky-700 dark:text-sky-400 mb-2">
+                    Cash Flow &amp; Ledger
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {isTabVisible("accounts") && (
+                      <ModuleItem
+                        icon={Landmark}
+                        label="Accounts"
+                        active={activeTab === "accounts"}
+                        onClick={() => handleSelectModule("accounts")}
+                      />
+                    )}
+                    {isTabVisible("income") && (
+                      <ModuleItem
+                        icon={TrendingUp}
+                        label="Income"
+                        active={activeTab === "income"}
+                        onClick={() => handleSelectModule("income")}
+                      />
+                    )}
+                    {isTabVisible("expenses") && (
+                      <ModuleItem
+                        icon={TrendingDown}
+                        label="Expenses"
+                        active={activeTab === "expenses"}
+                        onClick={() => handleSelectModule("expenses")}
+                      />
+                    )}
+                    {isTabVisible("budgets") && (
+                      <ModuleItem
+                        icon={Target}
+                        label="Budgets"
+                        active={activeTab === "budgets"}
+                        onClick={() => handleSelectModule("budgets")}
+                      />
+                    )}
+                    {isTabVisible("money-insights") && (
+                      <ModuleItem
+                        icon={BarChart3}
+                        label="Money Insights"
+                        active={activeTab === "money-insights"}
+                        onClick={() => handleSelectModule("money-insights")}
+                      />
+                    )}
+                    {isTabVisible("ledger") && (
+                      <ModuleItem
+                        icon={BookOpen}
+                        label="Ledger"
+                        active={activeTab === "ledger"}
+                        onClick={() => handleSelectModule("ledger")}
+                      />
+                    )}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <ModuleItem
-                    icon={Landmark}
-                    label="Accounts"
-                    active={activeTab === "accounts"}
-                    onClick={() => handleSelectModule("accounts")}
-                  />
-                  <ModuleItem
-                    icon={BookOpen}
-                    label="Transactions"
-                    active={
-                      activeTab === "expenses" ||
-                      activeTab === "income" ||
-                      activeTab === "money-insights" ||
-                      activeTab === "ledger"
-                    }
-                    onClick={() => handleSelectModule("expenses")}
-                  />
-                  <ModuleItem
-                    icon={Target}
-                    label="Budgets"
-                    active={activeTab === "budgets"}
-                    onClick={() => handleSelectModule("budgets")}
-                  />
-                </div>
-              </div>
+              )}
 
               {/* Tax & Workspace */}
-              <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-amber-600 dark:text-amber-400 mb-2">
-                  Planning, Tax &amp; Settings
+              {visiblePlanningCount > 0 && (
+                <div>
+                  <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-amber-600 dark:text-amber-400 mb-2">
+                    Planning, Tax &amp; Settings
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {isTabVisible("goals") && (
+                      <ModuleItem
+                        icon={Trophy}
+                        label="Goals"
+                        active={activeTab === "goals"}
+                        onClick={() => handleSelectModule("goals")}
+                      />
+                    )}
+                    {isTabVisible("loans") && (
+                      <ModuleItem
+                        icon={Percent}
+                        label="Loans"
+                        active={activeTab === "loans"}
+                        onClick={() => handleSelectModule("loans")}
+                      />
+                    )}
+                    {isTabVisible("family") && (
+                      <ModuleItem
+                        icon={Users}
+                        label="Family"
+                        active={activeTab === "family"}
+                        onClick={() => handleSelectModule("family")}
+                      />
+                    )}
+                    {isTabVisible("tax") && (
+                      <ModuleItem
+                        icon={ReceiptIndianRupee}
+                        label="Tax Overview"
+                        active={activeTab === "tax"}
+                        onClick={() => handleSelectModule("tax")}
+                      />
+                    )}
+                    {isTabVisible("tax-harvesting") && (
+                      <ModuleItem
+                        icon={Scissors}
+                        label="Tax Savings"
+                        active={activeTab === "tax-harvesting"}
+                        onClick={() => handleSelectModule("tax-harvesting")}
+                      />
+                    )}
+                    {isTabVisible("settings") && (
+                      <ModuleItem
+                        icon={Settings}
+                        label="Settings"
+                        active={activeTab === "settings" || activeTab === "profile"}
+                        onClick={() => handleSelectModule("settings")}
+                      />
+                    )}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <ModuleItem
-                    icon={Trophy}
-                    label="Goals"
-                    active={activeTab === "goals"}
-                    onClick={() => handleSelectModule("goals")}
-                  />
-                  <ModuleItem
-                    icon={Percent}
-                    label="Loans"
-                    active={activeTab === "loans"}
-                    onClick={() => handleSelectModule("loans")}
-                  />
-                  <ModuleItem
-                    icon={Users}
-                    label="Family"
-                    active={activeTab === "family"}
-                    onClick={() => handleSelectModule("family")}
-                  />
-                  <ModuleItem
-                    icon={ReceiptIndianRupee}
-                    label="Tax & Harvesting"
-                    active={activeTab === "tax" || activeTab === "tax-harvesting"}
-                    onClick={() => handleSelectModule("tax")}
-                  />
-                  <ModuleItem
-                    icon={Calculator}
-                    label="Calculators"
-                    active={activeTab === "calculators"}
-                    onClick={() => handleSelectModule("calculators")}
-                  />
-                  <ModuleItem
-                    icon={Settings}
-                    label="Settings"
-                    active={activeTab === "settings" || activeTab === "profile"}
-                    onClick={() => handleSelectModule("settings")}
-                  />
-                </div>
-              </div>
+              )}
 
               {/* Install PWA Quick Tile */}
               {!isStandalone && (

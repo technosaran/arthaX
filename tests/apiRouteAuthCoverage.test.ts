@@ -23,7 +23,6 @@ const INTENTIONAL_PUBLIC_API_ROUTES = new Set([
   "src/app/api/health/route.ts",
   "src/app/api/v1/bonds/directory/route.ts",
   "src/app/api/v1/bullion/rates/route.ts",
-  "src/app/api/v1/crypto/icon/route.ts",
   "src/app/api/v1/mutual-funds/nav/route.ts",
   "src/app/api/v1/mutual-funds/search/route.ts",
   "src/app/api/v1/stocks/quote/route.ts",

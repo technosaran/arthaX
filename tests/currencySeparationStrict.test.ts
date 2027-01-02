@@ -8,9 +8,9 @@ describe("Strict Currency Separation & Donut Pluralization", () => {
   const donutPath = path.resolve(__dirname, "../src/components/charts/InteractiveDonutChart.tsx");
   const donut = fs.readFileSync(donutPath, "utf-8");
 
-  it("does not convert crypto to INR or include crypto in INR totalInvestments", () => {
-    expect(dashboard).not.toMatch(/cryptoUsdTotal\s*\*\s*84\.5/);
-    expect(dashboard).not.toMatch(/map\["Crypto"\]\s*=\s*\(map\["Crypto"\]/);
+  it("does not include crypto references in DashboardSection", () => {
+    expect(dashboard).not.toMatch(/USD Crypto/);
+    expect(dashboard).not.toMatch(/cryptoHoldings/);
   });
 
   it("properly pluralizes 'Class' to 'Classes' rather than 'Classs'", () => {

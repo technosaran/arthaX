@@ -4,8 +4,6 @@ import React, { useState, useMemo } from "react";
 import Link from "next/link";
 import {
   LayoutDashboard,
-  PieChart,
-  Camera,
   BarChart3,
   Plus,
   RotateCcw,
@@ -27,32 +25,24 @@ import { formatINRClean, sumMoney, subMoney, addMoney } from "@/utils/money";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import InteractiveLineChart, { type LinePoint } from "@/components/charts/InteractiveLineChart";
-import AllocationSection from "@/components/AllocationSection";
-import SnapshotsSection, { type SnapshotItem } from "@/components/SnapshotsSection";
 import MoneyInsightsSection from "@/components/MoneyInsightsSection";
 import {
-  DEFAULT_TARGET_ALLOCATION,
   formatCompactInr,
-  type AllocationCategory,
-  type AutoSnapshotSchedule,
   type NormalizedHolding,
-  type SipPlanItem,
-  type SubTargetMap,
 } from "@/utils/allocationEngine";
 import {
   DEMO_LIQUID_CASH,
   INITIAL_DEMO_GOALS,
   INITIAL_DEMO_HOLDINGS,
   INITIAL_DEMO_LIABILITIES,
-  INITIAL_DEMO_SIP_ITEMS,
   INITIAL_DEMO_SNAPSHOTS,
   ZERODHA_IMPORT_HOLDINGS,
   buildDemoCashflowData,
   mapTypeToAllocationCategory,
 } from "@/utils/demoData";
 
-type DemoTab = "dashboard" | "allocation" | "wealth-insights" | "insights";
-type AddAssetType = "Mutual Fund" | "Stock" | "Gold" | "Fixed Deposit" | "Real Estate" | "Crypto";
+type DemoTab = "dashboard" | "insights";
+type AddAssetType = "Mutual Fund" | "Stock" | "Gold" | "Fixed Deposit" | "Real Estate";
 
 export default function DemoWorkspaceView() {
   const { theme, setTheme } = useTheme();
@@ -65,33 +55,6 @@ export default function DemoWorkspaceView() {
   // Interactive demo state
   const [holdings, setHoldings] = useState<NormalizedHolding[]>(INITIAL_DEMO_HOLDINGS);
   const [zerodhaImported, setZerodhaImported] = useState(false);
-  const [targetAllocation, setTargetAllocation] = useState<Record<AllocationCategory, number>>({
-    ...DEFAULT_TARGET_ALLOCATION,
-  });
-  const [subTargets, setSubTargets] = useState<SubTargetMap>({});
-  const [sipBudget, setSipBudget] = useState(50000);
-  const [sipPlan, setSipPlan] = useState<SipPlanItem[]>(INITIAL_DEMO_SIP_ITEMS);
-
-  const [snapshots, setSnapshots] = useState<SnapshotItem[]>(() =>
-    INITIAL_DEMO_SNAPSHOTS.map((s, idx, arr) => {
-      const prev = idx > 0 ? arr[idx - 1] : null;
-      return {
-        id: s.id,
-        snapshot_date: s.snapshot_date,
-        total_assets: s.total_assets,
-        total_liabilities: s.total_liabilities,
-        net_worth: s.net_worth,
-        currency: "INR",
-        label: s.label ?? null,
-        bank_balances: DEMO_LIQUID_CASH,
-        line_items: s.lineItems,
-        delta_net_worth: prev ? subMoney(s.net_worth, prev.net_worth) : null,
-        delta_assets: prev ? subMoney(s.total_assets, prev.total_assets) : null,
-        delta_liabilities: prev ? subMoney(s.total_liabilities, prev.total_liabilities) : null,
-      };
-    })
-  );
-  const [snapSchedule, setSnapSchedule] = useState<AutoSnapshotSchedule>("off");
 
   // Add Asset bar
   const [addOpen, setAddOpen] = useState(false);
@@ -101,6 +64,7 @@ export default function DemoWorkspaceView() {
 
   // Dashboard interactive filters & collapsible cards
   const [holdingsFilter, setHoldingsFilter] = useState<string>("All");
+  const [showAllHoldings, setShowAllHoldings] = useState(false);
   const [wealthOpen, setWealthOpen] = useState(true);
   const [invOpen, setInvOpen] = useState(true);
   const [goalsOpen, setGoalsOpen] = useState(true);
@@ -122,7 +86,6 @@ export default function DemoWorkspaceView() {
       Debt: 0,
       Commodities: 0,
       "Cash & Savings": DEMO_LIQUID_CASH,
-      Crypto: 0,
     };
     for (const h of holdings) {
       byClass[h.category] = addMoney(byClass[h.category] || 0, h.currentValue);
@@ -168,10 +131,19 @@ export default function DemoWorkspaceView() {
       subType: mapped.subType,
       currentValue: val,
       investedValue: val,
-      region: mapped.category === "Crypto" ? "Global" : "India",
+      region: "India",
       currency: "INR",
       isEquityLike: mapped.isEquityLike,
-      sourceTab: "allocation",
+      sourceTab:
+        newAssetType === "Stock"
+          ? "stocks"
+          : newAssetType === "Mutual Fund"
+          ? "mutual-funds"
+          : newAssetType === "Gold"
+          ? "gold-silver"
+          : newAssetType === "Fixed Deposit"
+          ? "bonds"
+          : "wealth-vault",
     };
     setHoldings((prev) => [item, ...prev]);
     setNewAssetName("");
@@ -183,37 +155,27 @@ export default function DemoWorkspaceView() {
   const handleReset = () => {
     setHoldings(INITIAL_DEMO_HOLDINGS);
     setZerodhaImported(false);
-    setTargetAllocation({ ...DEFAULT_TARGET_ALLOCATION });
-    setSubTargets({});
-    setSipBudget(50000);
-    setSipPlan(INITIAL_DEMO_SIP_ITEMS);
     setAddOpen(false);
     showToast("Demo Reset", "Restored initial 10 holdings and sample data.", "info");
   };
 
-  // All holdings including liquid cash for AllocationSection
-  const allDemoHoldingsForAllocation: NormalizedHolding[] = useMemo(
-    () => [
-      ...holdings,
-      {
-        id: "demo-cash-1",
-        name: "HDFC & SBI Savings Accounts",
-        category: "Cash & Savings",
-        subType: "Bank & Cash",
-        currentValue: DEMO_LIQUID_CASH,
-        investedValue: DEMO_LIQUID_CASH,
-        region: "India",
-        currency: "INR",
-        isEquityLike: false,
-        sourceTab: "accounts",
-      },
-    ],
-    [holdings]
-  );
-
-  const prevSnapNetWorth = snapshots.length >= 2 ? snapshots[snapshots.length - 2].net_worth : totals.netWorth;
+  const prevSnapNetWorth = INITIAL_DEMO_SNAPSHOTS.length >= 2 ? INITIAL_DEMO_SNAPSHOTS[INITIAL_DEMO_SNAPSHOTS.length - 2].net_worth : totals.netWorth;
   const deltaVsLastSnap = subMoney(totals.netWorth, prevSnapNetWorth);
   const deltaPct = prevSnapNetWorth > 0 ? (deltaVsLastSnap / prevSnapNetWorth) * 100 : 0;
+
+  const filteredHoldings = useMemo(
+    () => holdings.filter((h) => holdingsFilter === "All" || h.category === holdingsFilter),
+    [holdings, holdingsFilter]
+  );
+  const visibleHoldings = showAllHoldings ? filteredHoldings : filteredHoldings.slice(0, 6);
+
+  const liveSnapshots = useMemo(
+    () =>
+      INITIAL_DEMO_SNAPSHOTS.map((s, idx, arr) =>
+        idx === arr.length - 1 ? { ...s, net_worth: totals.netWorth } : s
+      ),
+    [totals.netWorth]
+  );
 
   return (
     <div
@@ -236,8 +198,6 @@ export default function DemoWorkspaceView() {
             {(
               [
                 { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-                { id: "allocation", label: "Allocation", icon: PieChart },
-                { id: "wealth-insights", label: "Wealth insights", icon: Camera },
                 { id: "insights", label: "Insights", icon: BarChart3 },
               ] as const
             ).map((item) => {
@@ -307,7 +267,7 @@ export default function DemoWorkspaceView() {
               icon={<Plus size={13} />}
               onClick={() => setAddOpen((o) => !o)}
             >
-              + Add asset
+              Add asset
             </Button>
             <Button size="xs" variant="ghost" icon={<RotateCcw size={13} />} onClick={handleReset}>
               Reset
@@ -322,133 +282,48 @@ export default function DemoWorkspaceView() {
         {addOpen && (
           <form
             onSubmit={handleAddAsset}
-            className="max-w-7xl mx-auto mt-3 pt-3 border-t border-[var(--app-border-subtle)] flex flex-wrap items-end gap-2.5"
+            className="max-w-7xl mx-auto mt-3 pt-3 border-t border-[var(--app-border-subtle)] flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5"
           >
             <input
               type="text"
-              placeholder="Asset name (e.g. Test Bitcoin)"
+              placeholder="Asset name (e.g. Nifty 50 Index)"
               value={newAssetName}
               onChange={(e) => setNewAssetName(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs min-w-[180px]"
+              className="h-9 px-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs flex-1 min-w-[220px]"
             />
-            <input
-              type="number"
-              min={1}
-              placeholder="Value (₹)"
-              value={newAssetValue}
-              onChange={(e) => setNewAssetValue(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-mono w-36"
-            />
-            <select
-              value={newAssetType}
-              onChange={(e) => setNewAssetType(e.target.value as AddAssetType)}
-              className="px-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs"
-            >
-              <option value="Mutual Fund">Mutual Fund</option>
-              <option value="Stock">Stock</option>
-              <option value="Gold">Gold</option>
-              <option value="Fixed Deposit">Fixed Deposit</option>
-              <option value="Real Estate">Real Estate</option>
-              <option value="Crypto">Crypto</option>
-            </select>
-            <Button type="submit" size="xs" variant="primary">
-              Add
-            </Button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                type="number"
+                min={1}
+                placeholder="Value (₹)"
+                value={newAssetValue}
+                onChange={(e) => setNewAssetValue(e.target.value)}
+                className="h-9 px-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-mono w-36"
+              />
+              <select
+                value={newAssetType}
+                onChange={(e) => setNewAssetType(e.target.value as AddAssetType)}
+                className="h-9 px-3 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-xs"
+              >
+                <option value="Mutual Fund">Mutual Fund</option>
+                <option value="Stock">Stock</option>
+                <option value="Gold">Gold</option>
+                <option value="Fixed Deposit">Fixed Deposit</option>
+                <option value="Real Estate">Real Estate</option>
+              </select>
+              <Button type="submit" size="sm" variant="primary" className="h-9">
+                Add
+              </Button>
+            </div>
           </form>
         )}
       </div>
 
       {/* Active Demo View */}
       <main className="flex-1">
-        {activeTab === "allocation" ? (
-          <AllocationSection
-            demoProps={{
-              holdings: allDemoHoldingsForAllocation,
-              targetAllocation,
-              subTargets,
-              sipBudget,
-              sipPlan,
-              onSavePreferences: (patch) => {
-                if (patch.targetAllocation) setTargetAllocation(patch.targetAllocation);
-                if (patch.subTargets) setSubTargets(patch.subTargets);
-                if (patch.sipBudget !== undefined) setSipBudget(patch.sipBudget);
-                if (patch.sipPlan) setSipPlan(patch.sipPlan);
-              },
-            }}
-          />
-        ) : activeTab === "wealth-insights" ? (
-          <SnapshotsSection
-            demoProps={{
-              snapshots,
-              schedule: snapSchedule,
-              onCaptureLive: (label) => {
-                const today = new Date().toISOString().slice(0, 10);
-                setSnapshots((prev) => [
-                  ...prev,
-                  {
-                    id: `snap-${Date.now()}`,
-                    snapshot_date: today,
-                    total_assets: totals.totalAssets,
-                    total_liabilities: totals.totalLiabilities,
-                    net_worth: totals.netWorth,
-                    currency: "INR",
-                    label: label ?? null,
-                    bank_balances: DEMO_LIQUID_CASH,
-                    line_items: [
-                      { label: "Investments", amount: totals.investmentsTotal, kind: "asset" },
-                      { label: "Cash & Savings", amount: DEMO_LIQUID_CASH, kind: "asset" },
-                      { label: "Liabilities", amount: totals.totalLiabilities, kind: "liability" },
-                    ],
-                    delta_net_worth: null,
-                    delta_assets: null,
-                    delta_liabilities: null,
-                  },
-                ]);
-              },
-              onAddPastEntry: (entry) => {
-                const nw = subMoney(entry.total_assets, entry.total_liabilities);
-                setSnapshots((prev) => [
-                  ...prev,
-                  {
-                    id: `snap-${Date.now()}`,
-                    snapshot_date: entry.snapshot_date,
-                    total_assets: entry.total_assets,
-                    total_liabilities: entry.total_liabilities,
-                    net_worth: nw,
-                    currency: "INR",
-                    label: entry.label ?? null,
-                    bank_balances: 0,
-                    line_items: [],
-                    delta_net_worth: null,
-                    delta_assets: null,
-                    delta_liabilities: null,
-                  },
-                ]);
-              },
-              onUpdateSnapshot: (entry) => {
-                setSnapshots((prev) =>
-                  prev.map((s) =>
-                    s.id === entry.id
-                      ? {
-                          ...s,
-                          snapshot_date: entry.snapshot_date,
-                          total_assets: entry.total_assets,
-                          total_liabilities: entry.total_liabilities,
-                          net_worth: subMoney(entry.total_assets, entry.total_liabilities),
-                          label: entry.label ?? null,
-                        }
-                      : s
-                  )
-                );
-              },
-              onDeleteSnapshot: (id) => {
-                setSnapshots((prev) => prev.filter((s) => s.id !== id));
-              },
-              onChangeSchedule: setSnapSchedule,
-            }}
-          />
-        ) : activeTab === "insights" ? (
+        {activeTab === "insights" ? (
           <MoneyInsightsSection
+            hideTotals={hideTotals}
             demoProps={{
               expenses: cashflow.expenses,
               incomes: cashflow.incomes,
@@ -472,21 +347,12 @@ export default function DemoWorkspaceView() {
                 </div>
                 <div className="text-xs font-mono text-emerald-500 font-semibold">
                   {deltaVsLastSnap >= 0 ? "+" : ""}
-                  {mask(`₹${formatCompactInr(deltaVsLastSnap)}`)} ({deltaPct.toFixed(1)}%) vs last snapshot
-                </div>
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("wealth-insights")}
-                    className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
-                  >
-                    View snapshot history →
-                  </button>
+                  {mask(`₹${formatCompactInr(deltaVsLastSnap)}`)} ({deltaPct.toFixed(1)}%) vs last checkpoint
                 </div>
               </div>
               <div className="lg:col-span-7">
                 <InteractiveLineChart
-                  data={snapshots.map(
+                  data={liveSnapshots.map(
                     (s): LinePoint => ({
                       key: s.id,
                       label: s.snapshot_date.slice(5),
@@ -497,8 +363,9 @@ export default function DemoWorkspaceView() {
                   type="networth"
                   color="#10b981"
                   gradientId="demo-nw-spark"
-                  title="Net Worth Trajectory"
-                  subtitle="Sample snapshot timeline"
+                  title="Net Worth Over Time"
+                  subtitle="Sample timeline"
+                  hideValues={hideTotals}
                   formatter={(v) => mask(formatINRClean(v))}
                 />
               </div>
@@ -528,7 +395,7 @@ export default function DemoWorkspaceView() {
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-[var(--app-card-subtle)]">
-                    <div className="text-[var(--app-muted)]">Out (+₹45K inv)</div>
+                    <div className="text-[var(--app-muted)]">Out (+{mask("₹45K")} inv)</div>
                     <div className="text-base font-extrabold font-mono text-rose-500 mt-0.5">
                       {mask("₹43.8K")}
                     </div>
@@ -573,13 +440,13 @@ export default function DemoWorkspaceView() {
               <button
                 type="button"
                 onClick={() => setWealthOpen((o) => !o)}
-                className="w-full p-5 flex items-center justify-between cursor-pointer hover:bg-[var(--app-card-hover)]"
+                className="w-full p-5 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--app-card-hover)]"
               >
-                <div className="flex items-center gap-2 text-sm font-bold">
+                <div className="flex items-center gap-2 text-sm font-bold shrink-0">
                   {wealthOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                   <span>Wealth Breakdown</span>
                 </div>
-                <span className="text-xs font-mono text-[var(--app-muted)]">
+                <span className="text-xs font-mono text-[var(--app-muted)] whitespace-nowrap">
                   Assets {mask(`₹${formatCompactInr(totals.totalAssets)}`)} · Liabilities{" "}
                   {mask(`₹${formatCompactInr(totals.totalLiabilities)}`)}
                 </span>
@@ -638,7 +505,7 @@ export default function DemoWorkspaceView() {
               {invOpen && (
                 <div className="px-5 pb-5 pt-2 border-t border-[var(--app-border-subtle)] space-y-4">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {["All", "Real Estate", "Equity", "Debt", "Commodities", "Crypto"].map((cat) => {
+                    {["All", "Real Estate", "Equity", "Debt", "Commodities"].map((cat) => {
                       const count =
                         cat === "All"
                           ? holdings.length
@@ -648,7 +515,10 @@ export default function DemoWorkspaceView() {
                         <button
                           key={cat}
                           type="button"
-                          onClick={() => setHoldingsFilter(cat)}
+                          onClick={() => {
+                            setHoldingsFilter(cat);
+                            setShowAllHoldings(false);
+                          }}
                           className={`px-3 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
                             holdingsFilter === cat
                               ? "bg-[var(--app-accent)] text-[var(--app-accent-fg)] border-transparent"
@@ -661,24 +531,34 @@ export default function DemoWorkspaceView() {
                     })}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {holdings
-                      .filter((h) => holdingsFilter === "All" || h.category === holdingsFilter)
-                      .slice(0, 6)
-                      .map((h) => (
-                        <div
-                          key={h.id}
-                          className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-bold truncate">{h.name}</div>
-                            <div className="text-[11px] text-[var(--app-muted)]">{h.subType}</div>
-                          </div>
-                          <span className="font-mono font-bold text-emerald-500 shrink-0">
-                            {mask(`₹${formatCompactInr(h.currentValue)}`)}
-                          </span>
+                    {visibleHoldings.map((h) => (
+                      <div
+                        key={h.id}
+                        className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold truncate">{h.name}</div>
+                          <div className="text-[11px] text-[var(--app-muted)]">{h.subType}</div>
                         </div>
-                      ))}
+                        <span className="font-mono font-bold text-emerald-500 shrink-0">
+                          {mask(`₹${formatCompactInr(h.currentValue)}`)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
+                  {filteredHoldings.length > 6 && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllHoldings((v) => !v)}
+                        className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer px-3 py-1"
+                      >
+                        {showAllHoldings
+                          ? "Show top 6"
+                          : `View all ${filteredHoldings.length} holdings`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -716,15 +596,15 @@ export default function DemoWorkspaceView() {
                     const reqSip = Math.round(Math.max(0, g.targetAmount - effectiveCurrent) / months);
                     return (
                       <div key={g.id} className="space-y-1 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2">
                           <span className="font-bold">
                             {g.title}{" "}
                             <span className="text-[var(--app-muted)] font-normal">
-                              (₹{formatCompactInr(g.targetAmount)} by {g.targetDate.slice(0, 4)})
+                              ({mask(`₹${formatCompactInr(g.targetAmount)}`)} by {g.targetDate.slice(0, 4)})
                             </span>
                           </span>
                           <span className="font-mono text-amber-500">
-                            {pct}% · invest ₹{formatCompactInr(reqSip)}/mo
+                            {pct}% · invest {mask(`₹${formatCompactInr(reqSip)}`)}/mo
                           </span>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-[var(--app-track-bg)] overflow-hidden">

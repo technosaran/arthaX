@@ -164,45 +164,44 @@ export function PublicFooter() {
 
   return (
     <footer className="border-t border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]/50 px-4 sm:px-8 py-10 transition-colors">
-      <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6 text-xs text-[var(--app-fg-muted)]">
-        <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-center md:text-left">
+      <div className="max-w-6xl mx-auto flex flex-col lg:flex-row items-center justify-between gap-4 lg:gap-6 text-xs text-[var(--app-fg-muted)]">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-center lg:justify-start gap-2.5 text-center lg:text-left shrink-0">
           <Link
             href="/"
             prefetch={false}
-            className="inline-flex items-center py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            className="inline-flex items-center py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0"
             aria-label="arthaX Home"
           >
             <Logo size={28} showText={true} />
           </Link>
-          <span aria-hidden="true" className="text-[var(--app-fg-subtle)] hidden sm:inline">|</span>
-          <span>© {currentYear} {siteConfig.name}. All rights reserved.</span>
+          <span className="whitespace-nowrap">© {currentYear} {siteConfig.name}. All rights reserved.</span>
         </div>
 
         <nav
           aria-label="Footer navigation"
           className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1"
         >
-          <Link href="/privacy" prefetch={false} className="min-h-10 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+          <Link href="/privacy" prefetch={false} className="min-h-10 inline-flex items-center whitespace-nowrap hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Privacy Policy
           </Link>
-          <Link href="/terms" prefetch={false} className="min-h-10 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+          <Link href="/terms" prefetch={false} className="min-h-10 inline-flex items-center whitespace-nowrap hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Terms of Service
           </Link>
-          <Link href="/login" prefetch={false} className="min-h-10 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+          <Link href="/login" prefetch={false} className="min-h-10 inline-flex items-center whitespace-nowrap hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Sign In
           </Link>
           <a
             href="https://developers.google.com/terms/api-services-user-data-policy"
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-10 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
+            className="min-h-10 whitespace-nowrap hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
           >
             <span>Google API User Data Policy</span>
             <ExternalLink aria-hidden="true" size={11} />
           </a>
           <a
             href={`mailto:${siteConfig.links.supportEmail}`}
-            className="min-h-10 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
+            className="min-h-10 whitespace-nowrap hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
           >
             <Mail aria-hidden="true" size={11} />
             <span>{siteConfig.links.supportEmail}</span>

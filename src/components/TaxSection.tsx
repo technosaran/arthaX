@@ -71,9 +71,8 @@ function formatLakhs(amount: number): string {
 const ASSET_LABEL_MAP: Record<string, string> = {
   equity: "Stock",
   debt_fund: "Debt / Bond",
-  bullion: "Bullion",
-  crypto: "Crypto VDA",
-  mutual_fund: "Equity MF",
+  bullion: "Gold & Silver",
+  mutual_fund: "Mutual Fund",
 };
 
 interface TaxSectionProps {
@@ -232,7 +231,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
 
   // Harvesting Filters & Multi-select
   const [searchQuery] = useState("");
-  const [assetFilter, setAssetFilter] = useState<"all" | "equity" | "mutual_fund" | "bullion" | "crypto">("all");
+  const [assetFilter, setAssetFilter] = useState<"all" | "equity" | "mutual_fund" | "bullion">("all");
   const [termFilter, setTermFilter] = useState<"all" | "STCG" | "LTCG">("all");
   const [sortBy, setSortBy] = useState<"savings" | "loss" | "holding">("savings");
   const [deselectedIds, setDeselectedIds] = useState<Set<string>>(new Set());
@@ -532,7 +531,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
         throw new Error(
           extractApiErrorMessage(
             json,
-            "Tax calculation engine (Python AFCE) is temporarily unavailable. Your entered values have been preserved."
+            "Tax calculation service is temporarily unavailable. Your entered values have been preserved."
           )
         );
       }
@@ -541,7 +540,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
         json?.data ??
         json) as TaxRegimeComparisonData | null;
       if (!payload || !payload.newRegime || !payload.oldRegime) {
-        throw new Error("Invalid response received from Python AFCE tax calculation service.");
+        throw new Error("Invalid response received from the tax calculation service.");
       }
       return payload;
     },
@@ -579,7 +578,6 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       list = list.filter((o) => {
         if (assetFilter === "equity") return o.assetClass === "equity";
         if (assetFilter === "bullion") return o.assetClass === "bullion";
-        if (assetFilter === "crypto") return o.assetClass === "crypto";
         return o.assetClass === "mutual_fund" || o.assetClass === "debt_fund";
       });
     }
@@ -635,7 +633,6 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   const equityStcgRatePct = formatRatePercent(activeRules.equity.stcgRate);
   const bullionLtcgRatePct = formatRatePercent(activeRules.bullion.ltcgRate);
   const bondsLtcgRatePct = formatRatePercent(activeRules.bondsListed.ltcgRate);
-  const cryptoEffectivePct = formatRatePercent(activeRules.cryptoVda.effectiveRate);
   const realizedLtcg = taxData?.realized.equityLtcgGain || 0;
   const ltcgUsedPercent =
     ltcgExemptionLimit > 0
@@ -698,11 +695,10 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       ["Equity STCG (111A)", r.equityStcgGain, r.equityStcgGain, r.equityStcgTax].map(escapeCsvCell).join(","),
       ["Debt Funds", r.debtGain, r.debtGain, r.debtTax].map(escapeCsvCell).join(","),
       ["Non-Equity LTCG", r.nonEquityLtcgGain, r.nonEquityLtcgGain, r.nonEquityLtcgTax].map(escapeCsvCell).join(","),
-      ["Bullion LTCG", r.bullionLtcgGain, r.bullionLtcgGain, r.bullionLtcgTax].map(escapeCsvCell).join(","),
-      ["Bullion STCG", r.bullionStcgGain, r.bullionStcgGain, r.bullionStcgTax].map(escapeCsvCell).join(","),
-      ["Bonds LTCG", r.bondsLtcgGain, r.bondsLtcgGain, r.bondsLtcgTax].map(escapeCsvCell).join(","),
-      ["Bonds STCG", r.bondsStcgGain, r.bondsStcgGain, r.bondsStcgTax].map(escapeCsvCell).join(","),
-      ["Crypto VDA (115BBH)", r.cryptoGain, r.cryptoGain, r.cryptoTax].map(escapeCsvCell).join(","),
+      ["Gold & Silver Long-Term", r.bullionLtcgGain, r.bullionLtcgGain, r.bullionLtcgTax].map(escapeCsvCell).join(","),
+      ["Gold & Silver Short-Term", r.bullionStcgGain, r.bullionStcgGain, r.bullionStcgTax].map(escapeCsvCell).join(","),
+      ["Bonds Long-Term", r.bondsLtcgGain, r.bondsLtcgGain, r.bondsLtcgTax].map(escapeCsvCell).join(","),
+      ["Bonds Short-Term", r.bondsStcgGain, r.bondsStcgGain, r.bondsStcgTax].map(escapeCsvCell).join(","),
       ["F&O Trading Income", r.fnoIncome, r.fnoIncome, r.fnoTax].map(escapeCsvCell).join(","),
       ["Total Base Tax", r.totalRealizedGains, "", r.totalEstimatedTax].map(escapeCsvCell).join(","),
     ];
@@ -928,8 +924,8 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       )}`,
     },
     {
-      title: "Bullion & Bonds",
-      badge: `${bullionLtcgRatePct} LTCG`,
+      title: "Gold, Silver & Bonds",
+      badge: `${bullionLtcgRatePct} Long-Term`,
       variant: "amber",
       amount:
         (taxData?.realized.bullionLtcgGain || 0) +
@@ -943,14 +939,6 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           (taxData?.realized.bondsLtcgTax || 0) +
           (taxData?.realized.bondsStcgTax || 0)
       )}`,
-    },
-    {
-      title: "Crypto VDA",
-      badge: cryptoEffectivePct,
-      variant: "rose",
-      amount: taxData?.realized.cryptoGain || 0,
-      meta: `Sec 115BBH (${activeRules.cryptoVda.allowLossSetoff ? "Loss Set-Off On" : "No Loss Set-Off"})`,
-      taxText: `Tax: ${formatINRWhole(taxData?.realized.cryptoTax || 0)}`,
     },
     {
       title: "Total Tax Due",
@@ -1152,31 +1140,19 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       </div>
       )}
 
-      {/* SUB-TAB NAVIGATION */}
+      {/* SUB-TAB NAVIGATION (Tax Harvesting is its own sidebar tab) */}
+      {activeSubTab !== "harvesting" && (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[var(--app-border)]">
         <SegmentedControl
           value={activeSubTab}
           onChange={handleSubTabChange}
           options={[
-            {
-              value: "harvesting",
-              label: (
-                <span className="flex items-center gap-1.5">
-                  <span>Tax Harvesting</span>
-                  {Boolean(taxData?.harvestingOpportunities?.length) && (
-                    <span className="px-1.5 py-0.2 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-400">
-                      {taxData!.harvestingOpportunities.length}
-                    </span>
-                  )}
-                </span>
-              ),
-              icon: <Scissors size={14} />,
-            },
             { value: "overview", label: "Tax Overview", icon: <ReceiptIndianRupee size={14} /> },
             { value: "rules", label: "Tax Rules", icon: <ShieldCheck size={14} /> },
           ]}
         />
       </div>
+      )}
 
       {/* VIEW 1: TAX-LOSS HARVESTING */}
       {activeSubTab === "harvesting" && (
@@ -1253,8 +1229,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                   ["all", "All Assets"],
                   ["equity", "Stocks"],
                   ["mutual_fund", "Mutual Funds"],
-                  ["bullion", "Bullion"],
-                  ["crypto", "Crypto VDA"],
+                  ["bullion", "Gold & Silver"],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
@@ -1273,9 +1248,9 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
 
               <div className="flex items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] p-0.5">
                 {([
-                  ["all", "All Terms"],
-                  ["STCG", "STCG (<12m)"],
-                  ["LTCG", "LTCG (≥12m)"],
+                  ["all", "All Holding Periods"],
+                  ["STCG", "Short-Term (<12m)"],
+                  ["LTCG", "Long-Term (≥12m)"],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
@@ -1372,12 +1347,10 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                         <div className="flex items-center gap-2 flex-wrap min-w-0">
                           <span className="font-extrabold text-sm sm:text-base truncate">{opp.symbol}</span>
                           <Badge
-                            variant={opp.gainType === "STCG" ? "sky" : opp.gainType === "VDA_LOSS_UNOFFSETTABLE" ? "rose" : "emerald"}
+                            variant={opp.gainType === "STCG" ? "sky" : "emerald"}
                             size="xs"
                           >
-                            {opp.gainType === "VDA_LOSS_UNOFFSETTABLE"
-                              ? "VDA (No Set-Off)"
-                              : `${opp.gainType} (${opp.holdingPeriodMonths}m)`}
+                            {`${opp.gainType === "STCG" ? "Short-Term" : "Long-Term"} (${opp.holdingPeriodMonths}m)`}
                           </Badge>
                           <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)]">
                             {ASSET_LABEL_MAP[opp.assetClass] || "Equity MF"}
@@ -1410,9 +1383,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                     <div className="flex items-center gap-1.5 text-[11px] text-[var(--app-muted)]">
                       <Scissors size={12} className="text-amber-400 flex-shrink-0" />
                       <span className="truncate">
-                        {opp.gainType === "VDA_LOSS_UNOFFSETTABLE"
-                          ? "Sec 115BBH: VDA losses cannot be offset against capital gains."
-                          : `Book before March 31 to offset taxable ${opp.gainType} gains.`}
+                        {`Book before March 31 to offset taxable ${opp.gainType === "STCG" ? "short-term" : "long-term"} gains.`}
                       </span>
                     </div>
                   </div>
@@ -1576,7 +1547,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                     <p className="text-[11px] text-amber-200/80 mt-0.5">
                       {regimeErrorObj instanceof Error
                         ? regimeErrorObj.message
-                        : "Python AFCE tax calculation service is temporarily unavailable. Your entered figures are preserved."}
+                        : "Tax calculation service is temporarily unavailable. Your entered figures are preserved."}
                     </p>
                   </div>
                 </div>
@@ -1586,8 +1557,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               </div>
             ) : !regimeResult || isDebouncingRegime ? (
               <div className="p-4 rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-xs text-[var(--app-muted)] flex items-center justify-between">
-                <span>Computing authoritative Python AFCE tax regime comparison for {activePreset.label}...</span>
-                <span className="font-mono text-[11px]">Python AFCE</span>
+                <span>Calculating tax comparison for {activePreset.label}...</span>
               </div>
             ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 text-xs">
@@ -1825,9 +1795,9 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 </div>
               </div>
               {[
-                ["Equity LTCG (Sec 112A)", equityLtcgRatePct, "emerald", `Holding ≥ ${activeRules.equity.ltcgThresholdDays}d. First ${formatINRWhole(ltcgExemptionLimit)}/yr exempt.`],
-                ["Equity STCG (Sec 111A)", equityStcgRatePct, "sky", `Holding < ${activeRules.equity.ltcgThresholdDays}d. Flat ${equityStcgRatePct} tax.`],
-                ["Bullion / Bonds / Crypto", `${bullionLtcgRatePct} / ${cryptoEffectivePct}`, "neutral", `Bullion ≥ ${activeRules.bullion.ltcgThresholdDays}d @ ${bullionLtcgRatePct}; Bonds ≥ ${activeRules.bondsListed.ltcgThresholdDays}d @ ${bondsLtcgRatePct}; VDA @ ${cryptoEffectivePct}.`],
+                ["Long-Term Stocks (12m+)", equityLtcgRatePct, "emerald", `Held ≥ ${activeRules.equity.ltcgThresholdDays}d. First ${formatINRWhole(ltcgExemptionLimit)}/yr tax-free.`],
+                ["Short-Term Stocks (<12m)", equityStcgRatePct, "sky", `Held < ${activeRules.equity.ltcgThresholdDays}d. Flat ${equityStcgRatePct} tax.`],
+                ["Gold, Silver & Bonds", `${bullionLtcgRatePct} / ${bondsLtcgRatePct}`, "neutral", `Gold & Silver ≥ ${activeRules.bullion.ltcgThresholdDays}d @ ${bullionLtcgRatePct}; Listed Bonds ≥ ${activeRules.bondsListed.ltcgThresholdDays}d @ ${bondsLtcgRatePct}.`],
               ].map(([title, badge, variant, desc]) => (
                 <div key={title} className="p-2.5 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] space-y-1">
                   <div className="flex justify-between items-center font-semibold">
@@ -1871,7 +1841,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 </div>
               </div>
               {[
-                ["STCL / LTCL Set-Off", "8-Yr Carry Forward", "sky", `STCL offsets STCG & LTCG; LTCL offsets LTCG only. Crypto losses ${activeRules.cryptoVda.allowLossSetoff ? "enabled." : "cannot be set off (Sec 115BBH)."}`],
+                ["Loss Carry Forward", "Up to 8 Years", "sky", "Short-term losses offset both short & long-term gains; long-term losses offset only long-term gains."],
                 ["Harvesting Cutoff", "March 31", "emerald", `FY settlement window: ${fyWindowText}.`],
                 ["Individual ITR Filing", "July 31", "sky", "File ITR-2 / ITR-3 before due date to carry forward capital losses."],
               ].map(([title, badge, variant, desc]) => (

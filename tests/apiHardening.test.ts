@@ -188,7 +188,7 @@ describe("API Hardening & Schema Guarantees", () => {
     };
   });
 
-  it("analytics GET returns 400 for malformed ?month= and keeps USD crypto separate from INR net worth", async () => {
+  it("analytics GET returns 400 for malformed ?month= and computes INR net worth", async () => {
     const { GET } = await import("@/app/api/v1/analytics/route");
 
     const badReq = new NextRequest("http://localhost:3000/api/v1/analytics?month=2026-13");
@@ -197,7 +197,6 @@ describe("API Hardening & Schema Guarantees", () => {
 
     state.tableData = {
       accounts: [{ id: "a1", name: "HDFC Savings", type: "Savings", classification: "asset", balance: 100000 }],
-      crypto_holdings: [{ asset: "BTC", total_value_usd: 1000 }],
     };
 
     const goodReq = new NextRequest("http://localhost:3000/api/v1/analytics?month=2026-11&refresh=true");
@@ -206,11 +205,6 @@ describe("API Hardening & Schema Guarantees", () => {
     const json = await goodRes.json();
     expect(json.data.portfolio.netWorth).toBe(100000);
     expect(json.data.portfolio.totalAssets).toBe(100000);
-    expect(json.data.usdPortfolio).toEqual({
-      cryptoUsd: 1000,
-      assetsCount: 1,
-      currency: "USD",
-    });
   });
 
   it("bullion holdings POST inserts valid bullion_transactions schema columns and DELETE returns 404 when missing", async () => {

@@ -75,7 +75,6 @@ export const GET = createApiRoute({
         recurringRes,
         attachmentsRes,
         investmentStatementsRes,
-        binanceRes,
       ] = await Promise.all([
         supabaseAdmin
           .from("canonical_transactions")
@@ -117,11 +116,6 @@ export const GET = createApiRoute({
           .eq("user_id", userId!)
           .order("created_at", { ascending: false })
           .limit(20),
-        supabaseAdmin
-          .from("binance_integrations")
-          .select("is_active, last_synced_at, sync_error")
-          .eq("user_id", userId!)
-          .maybeSingle(),
       ]);
 
       const queryFailures = [
@@ -132,7 +126,6 @@ export const GET = createApiRoute({
         ["recurring_rules", recurringRes.error],
         ["statement_attachment_jobs", attachmentsRes.error],
         ["investment_statements", investmentStatementsRes?.error],
-        ["binance_integrations", binanceRes?.error],
       ].filter(([, err]) => Boolean(err));
 
       for (const [table, err] of queryFailures) {
@@ -336,11 +329,6 @@ export const GET = createApiRoute({
             active: zerodhaRes.data?.is_active ?? false,
             lastSyncAt: zerodhaRes.data?.last_sync_at || null,
             lastSyncStatus: zerodhaRes.data?.last_sync_status || null,
-          },
-          binance: {
-            connected: Boolean(binanceRes?.data?.is_active),
-            lastSyncAt: binanceRes?.data?.last_synced_at || null,
-            syncError: binanceRes?.data?.sync_error || null,
           },
           recurring: {
             activeCount: activeRecurring.length,

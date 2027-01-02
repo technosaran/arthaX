@@ -7,7 +7,7 @@ import { roundMoney, percentMoney } from "@/utils/money";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 
 const JournalCreateSchema = z.object({
-  asset_class: z.enum(["STOCK", "MUTUAL_FUND", "BOND", "BULLION", "CRYPTO", "FNO", "REAL_ESTATE", "OTHER"]).default("STOCK"),
+  asset_class: z.enum(["STOCK", "MUTUAL_FUND", "BOND", "BULLION", "FNO", "REAL_ESTATE", "OTHER"]).default("STOCK"),
   symbol_or_scheme: z.string().trim().min(1).max(160),
   thesis: z.string().trim().min(3).max(2000),
   purchase_reason: z.string().trim().max(500).default(""),

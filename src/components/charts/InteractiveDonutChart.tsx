@@ -30,6 +30,18 @@ export interface InteractiveDonutChartProps {
   maxLegendWidth?: string;
   className?: string;
   unitLabel?: string; // Singular label for units (default: "Class")
+  hideValues?: boolean;
+}
+
+function pluralizeUnitLabel(unitLabel: string, count: number): string {
+  if (count === 1) return unitLabel;
+  return unitLabel === "Class"
+    ? "Classes"
+    : /(?:[^aeiou])y$/i.test(unitLabel)
+    ? `${unitLabel.slice(0, -1)}ies`
+    : /(?:s|x|z|ch|sh)$/i.test(unitLabel)
+    ? `${unitLabel}es`
+    : `${unitLabel}s`;
 }
 
 // Convert polar angle (degrees from 12 o'clock) to cartesian SVG coordinates
@@ -88,6 +100,7 @@ function InteractiveDonutChart({
   maxLegendWidth = "sm:max-w-xs",
   className = "",
   unitLabel = "Class",
+  hideValues = false,
 }: InteractiveDonutChartProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
@@ -245,8 +258,9 @@ function InteractiveDonutChart({
 
   // Formatted values and responsive typography
   const formattedCenterTotal = useMemo(() => {
+    if (hideValues) return "••••••";
     return formatter(totalValue).replace(".00", "");
-  }, [formatter, totalValue]);
+  }, [formatter, totalValue, hideValues]);
 
   const centerTotalFontSize = useMemo(() => {
     const len = formattedCenterTotal.length;
@@ -258,8 +272,9 @@ function InteractiveDonutChart({
 
   const activeSegmentFormatted = useMemo(() => {
     if (!activeSegment) return "";
+    if (hideValues) return "••••••";
     return formatter(activeSegment.value).replace(".00", "");
-  }, [formatter, activeSegment]);
+  }, [formatter, activeSegment, hideValues]);
 
   const activeSegmentFontSize = useMemo(() => {
     const len = activeSegmentFormatted.length;
@@ -394,7 +409,7 @@ function InteractiveDonutChart({
                   }}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${seg.label}: ${formatter(seg.value)} (${formatPercentage(seg.percentage)})`}
+                  aria-label={`${seg.label}: ${hideValues ? "hidden" : formatter(seg.value)} (${formatPercentage(seg.percentage)})`}
                   aria-pressed={isSelected}
                   cx={size / 2}
                   cy={size / 2}
@@ -425,7 +440,7 @@ function InteractiveDonutChart({
                 }}
                 tabIndex={0}
                 role="button"
-                aria-label={`${seg.label}: ${formatter(seg.value)} (${formatPercentage(seg.percentage)})`}
+                aria-label={`${seg.label}: ${hideValues ? "hidden" : formatter(seg.value)} (${formatPercentage(seg.percentage)})`}
                 aria-pressed={isSelected}
                 d={describeArc(size / 2, size / 2, radius, seg.startAngle, seg.endAngle)}
                 fill="none"
@@ -563,12 +578,7 @@ function InteractiveDonutChart({
               </span>
               <span className="text-[9px] font-mono opacity-60 flex items-center justify-center gap-1.5 mt-0.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                {validSegments.length}{" "}
-                {validSegments.length === 1
-                  ? unitLabel
-                  : unitLabel === "Class"
-                  ? "Classes"
-                  : `${unitLabel}s`}
+                {validSegments.length} {pluralizeUnitLabel(unitLabel, validSegments.length)}
               </span>
             </div>
           )}
@@ -615,12 +625,7 @@ function InteractiveDonutChart({
                   backgroundColor: "var(--app-card)",
                 }}
               >
-                {validSegments.length}{" "}
-                {validSegments.length === 1
-                  ? unitLabel
-                  : unitLabel === "Class"
-                  ? "Classes"
-                  : `${unitLabel}s`}
+                {validSegments.length} {pluralizeUnitLabel(unitLabel, validSegments.length)}
               </span>
             </div>
           </div>
@@ -689,7 +694,7 @@ function InteractiveDonutChart({
 
                   <div className="flex items-center gap-2 font-mono flex-shrink-0 text-right">
                     <span className="text-[11px] font-bold">
-                      {formatter(seg.value).replace(".00", "")}
+                      {hideValues ? "••••••" : formatter(seg.value).replace(".00", "")}
                     </span>
                     <span
                       className="text-[10px] font-bold px-1.5 py-0.5 rounded font-mono border"
@@ -731,7 +736,7 @@ function InteractiveDonutChart({
       </div>
       <div className="sr-only" aria-live="polite">
         {activeSegment
-          ? `${activeSegment.label}: ${formatter(activeSegment.value)} (${formatPercentage(activeSegment.percentage)})`
+          ? `${activeSegment.label}: ${hideValues ? "hidden" : formatter(activeSegment.value)} (${formatPercentage(activeSegment.percentage)})`
           : ""}
       </div>
     </div>

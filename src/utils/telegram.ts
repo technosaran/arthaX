@@ -896,8 +896,6 @@ export function formatPortfolioOverview({
   mfTotal,
   bullionTotal,
   bondsTotal = 0,
-  cryptoTotal = 0,
-  cryptoUsd = 0,
   liabilitiesTotal = 0,
   netWorth,
   userName,
@@ -907,8 +905,6 @@ export function formatPortfolioOverview({
   mfTotal: number;
   bullionTotal: number;
   bondsTotal?: number;
-  cryptoTotal?: number;
-  cryptoUsd?: number;
   liabilitiesTotal?: number;
   netWorth: number;
   userName?: string;
@@ -919,15 +915,10 @@ export function formatPortfolioOverview({
     `🏦 <b>Bank &amp; Cash Accounts:</b> ${formatCurrencyINR(accountsTotal)}\n` +
     `💹 <b>Indian Equities (Stocks):</b> ${formatCurrencyINR(stocksTotal)}\n` +
     `📊 <b>Mutual Funds &amp; SIPs:</b> ${formatCurrencyINR(mfTotal)}\n` +
-    `🪙 <b>Bullion (Gold &amp; Silver):</b> ${formatCurrencyINR(bullionTotal)}\n`;
+    `🪙 <b>Gold &amp; Silver:</b> ${formatCurrencyINR(bullionTotal)}\n`;
 
   if (bondsTotal > 0) {
-    text += `🛡️ <b>Bonds &amp; Sovereign Debt:</b> ${formatCurrencyINR(bondsTotal)}\n`;
-  }
-  if (cryptoUsd > 0) {
-    text += `⚡ <b>Crypto Assets (USD):</b> $${cryptoUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n`;
-  } else if (cryptoTotal > 0) {
-    text += `⚡ <b>Crypto Assets:</b> ${formatCurrencyINR(cryptoTotal)}\n`;
+    text += `🛡️ <b>Bonds &amp; Debt:</b> ${formatCurrencyINR(bondsTotal)}\n`;
   }
   if (liabilitiesTotal > 0) {
     text += `💳 <b>Total Liabilities:</b> -${formatCurrencyINR(liabilitiesTotal)}\n`;

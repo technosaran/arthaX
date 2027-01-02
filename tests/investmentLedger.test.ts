@@ -153,22 +153,6 @@ describe("GET /api/v1/investments/ledger", () => {
           error: null,
         });
       }
-      if (table === "crypto_trades") {
-        return makeChain({
-          data: [
-            {
-              id: "c1",
-              symbol: "BTCUSDT",
-              is_buyer: false,
-              qty: 0.1,
-              price: 60000,
-              commission: 6,
-              executed_at: "2026-10-25T10:00:00Z",
-            },
-          ],
-          error: null,
-        });
-      }
       return makeChain({ data: [], error: null });
     });
 
@@ -184,7 +168,7 @@ describe("GET /api/v1/investments/ledger", () => {
       currency: string;
     }>;
 
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(2);
     const jpl = entries.find((e) => e.id === "stk_s1")!;
     expect(jpl.amount).toBe(16288.8);
     expect(jpl.charges).toBe(16.75);
@@ -194,10 +178,5 @@ describe("GET /api/v1/investments/ledger", () => {
     expect(tcs.amount).toBe(8000);
     expect(tcs.charges).toBe(18.5);
     expect(tcs.netAmount).toBe(8018.5);
-
-    const btc = entries.find((e) => e.id === "cry_c1")!;
-    expect(btc.currency).toBe("USD");
-    expect(btc.amount).toBe(6000);
-    expect(btc.netAmount).toBe(5994);
   });
 });

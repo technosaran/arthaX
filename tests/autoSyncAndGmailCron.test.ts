@@ -171,7 +171,7 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
     ).toBe(false);
   });
 
-  it("silently auto-syncs stale Gmail/Zerodha/Binance, detects password-required PDFs, and prevents immediate re-runs", async () => {
+  it("silently auto-syncs stale Gmail/Zerodha, detects password-required PDFs, and prevents immediate re-runs", async () => {
     const now = 1_700_000_000_000;
     const staleIso = new Date(now - 45 * 60 * 1000).toISOString();
 
@@ -184,7 +184,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
             automation: {
               gmail: { connected: true, syncStatus: "ACTIVE", autoSyncEnabled: true, lastSyncAt: staleIso },
               zerodha: { configured: true, active: true, lastSyncAt: staleIso },
-              binance: { connected: true, lastSyncAt: staleIso },
               pendingAttachments: { passwordRequiredCount: 0 },
             },
           }),
@@ -200,7 +199,7 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
           }),
         } as Response;
       }
-      if (s.includes("/api/v1/integrations/zerodha/sync") || s.includes("/api/v1/crypto/binance/sync")) {
+      if (s.includes("/api/v1/integrations/zerodha/sync")) {
         return {
           ok: true,
           json: async () => ({ success: true }),
@@ -215,11 +214,11 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
       nowMs: now,
     });
 
-    expect(first.syncedProviders).toEqual(["gmail", "zerodha", "binance"]);
+    expect(first.syncedProviders).toEqual(["gmail", "zerodha"]);
     expect(first.passwordRequiredDetected).toBe(true);
     expect(first.anyDataChanged).toBe(true);
 
-    // Second call 1 minute later should skip all 3 sync POSTs because of client cooldown
+    // Second call 1 minute later should skip all sync POSTs because of client cooldown
     vi.mocked(global.fetch).mockClear();
     const second = await runSilentBackgroundAutoSync({
       userId: "usr-auto-1",
@@ -236,7 +235,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
     const recentIso = new Date(now - 30_000).toISOString();
     markClientAutoSyncNow("usr-master-1", "gmail", now - 10_000);
     markClientAutoSyncNow("usr-master-1", "zerodha", now - 10_000);
-    markClientAutoSyncNow("usr-master-1", "binance", now - 10_000);
 
     vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
       const s = String(url);
@@ -247,7 +245,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
             automation: {
               gmail: { connected: true, syncStatus: "ACTIVE", lastSyncAt: recentIso },
               zerodha: { configured: true, active: true, lastSyncAt: recentIso },
-              binance: { connected: true, lastSyncAt: recentIso },
               pendingAttachments: { passwordRequiredCount: 0 },
             },
           }),
@@ -272,12 +269,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
           }),
         } as Response;
       }
-      if (s.includes("/api/v1/crypto/binance/sync")) {
-        return {
-          ok: true,
-          json: async () => ({ success: true }),
-        } as Response;
-      }
       return { ok: true, json: async () => ({}) } as Response;
     });
 
@@ -288,7 +279,7 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
     });
 
     expect(outcome.statusFetchFailed).toBe(false);
-    expect(outcome.syncedProviders).toEqual(expect.arrayContaining(["gmail", "binance"]));
+    expect(outcome.syncedProviders).toEqual(["gmail"]);
     expect(outcome.syncedProviders).not.toContain("zerodha");
     expect(outcome.gmailStatementsCount).toBe(2);
     expect(outcome.casStatementsCount).toBe(1);
@@ -346,7 +337,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
             automation: {
               gmail: { connected: true, syncStatus: "ACTIVE", lastSyncAt: recentIso },
               zerodha: { configured: true, active: true, lastSyncAt: recentIso },
-              binance: { connected: true, lastSyncAt: recentIso },
               pendingAttachments: { passwordRequiredCount: 0 },
             },
           }),
@@ -365,9 +355,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
       if (s.includes("/api/v1/integrations/zerodha/sync")) {
         throw new TypeError("Failed to fetch (arthax.vercel.app)");
       }
-      if (s.includes("/api/v1/crypto/binance/sync")) {
-        return { ok: true, json: async () => ({ success: true }) } as Response;
-      }
       return { ok: true, json: async () => ({}) } as Response;
     });
 
@@ -378,7 +365,7 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
     });
 
     expect(gmailAttempts).toBe(2);
-    expect(outcome.syncedProviders).toEqual(expect.arrayContaining(["gmail", "binance"]));
+    expect(outcome.syncedProviders).toEqual(["gmail"]);
     expect(outcome.errors).toEqual([
       {
         provider: "zerodha",
@@ -401,7 +388,6 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
             automation: {
               gmail: { connected: true, syncStatus: "ACTIVE", autoSyncEnabled: false, lastSyncAt: staleIso },
               zerodha: { configured: false, active: false },
-              binance: { connected: false },
               pendingAttachments: { passwordRequiredCount: 0 },
             },
           }),

@@ -285,7 +285,7 @@ export function SettingsProfileTab({
                 </h2>
               </div>
               <p className="text-xs text-[var(--app-fg-muted)] mt-0.5">
-                AES-256 encrypted identity details for tax reconciliation and CAS statement decryption
+                Encrypted personal details used to unlock your investment and tax PDF statements
               </p>
             </div>
           </div>
@@ -293,7 +293,7 @@ export function SettingsProfileTab({
           <div className="flex flex-wrap items-center gap-2">
             <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--app-bg)] border border-[var(--app-border-subtle)] text-[11px] font-mono text-[var(--app-fg-muted)]">
               <Lock size={11} className="text-emerald-700 dark:text-emerald-400" />
-              <span>AES-256 GCM</span>
+              <span>Encrypted</span>
             </div>
             {hasAnySaved ? (
               <Badge variant="emerald" dot size="sm">
@@ -616,7 +616,7 @@ export function SettingsProfileTab({
           <div className="flex items-center gap-2 text-xs text-[var(--app-fg-muted)] max-w-md">
             <ShieldCheck size={15} className="text-emerald-700 dark:text-emerald-400 flex-shrink-0" />
             <span className="leading-tight text-[11px]">
-              Protected by AES-256-GCM server-side encryption at rest. Your keys are never exposed in logs or client responses.
+              Your details are encrypted at rest and never exposed in logs or client responses.
             </span>
           </div>
 

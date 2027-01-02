@@ -4,7 +4,6 @@ Financial Calculation Engine - Parser, UPI, Classifier & Gmail Sync Overhaul Tes
 
 from datetime import date
 from decimal import Decimal
-from unittest.mock import patch
 
 from calculation_engine.gmail_ingestion.gmail_service import GmailStatementIngestor
 from calculation_engine.intelligence.classifier import classifier

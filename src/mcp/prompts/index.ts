@@ -37,7 +37,7 @@ Follow these steps:
 
   server.prompt(
     "portfolio_risk_rebalance",
-    "Analyze multi-asset allocation (stocks, mutual funds, bullion, bonds, crypto) against target diversification.",
+    "Analyze multi-asset allocation (stocks, mutual funds, gold & silver, bonds) against target diversification.",
     {
       targetEquityPercent: z
         .number()

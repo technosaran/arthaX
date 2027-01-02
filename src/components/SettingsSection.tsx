@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   Bot,
+  LayoutGrid,
 } from "lucide-react";
 import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -56,9 +57,9 @@ import { SettingsIntegrationsHeader } from "@/components/settings/SettingsIntegr
 import { SettingsSecurityCentreTab } from "@/components/settings/SettingsSecurityCentreTab";
 import { StepUpReauthModal } from "@/components/settings/StepUpReauthModal";
 import { SettingsProfileTab } from "@/components/settings/SettingsProfileTab";
+import { SettingsModulesTab } from "@/components/settings/SettingsModulesTab";
 import { SettingsGmailCard } from "@/components/settings/SettingsGmailCard";
 import { SettingsZerodhaCard } from "@/components/settings/SettingsZerodhaCard";
-import { SettingsBinanceCard } from "@/components/settings/SettingsBinanceCard";
 import {
   getDeferredInstallPrompt,
   isIosSafariBrowser,
@@ -93,7 +94,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
     subscribeNoop,
     (): SettingsTab | null => {
       const sectionParam = new URLSearchParams(window.location.search).get("section") as SettingsTab;
-      return ["profile", "statements", "integrations", "security", "danger"].includes(sectionParam) ? sectionParam : null;
+      return ["profile", "modules", "statements", "integrations", "security", "danger"].includes(sectionParam) ? sectionParam : null;
     },
     (): SettingsTab | null => null
   );
@@ -227,27 +228,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [autoLoggingInZerodha, setAutoLoggingInZerodha] = useState(false);
   const [connectingZerodhaOAuth, setConnectingZerodhaOAuth] = useState(false);
-
-  // Binance Spot Integration State
-  const [binanceStatus, setBinanceStatus] = useState<{
-    connected: boolean;
-    lastSyncedAt: string | null;
-    syncError: string | null;
-    assetsCount: number;
-    totalPortfolioUsd: number;
-  }>({
-    connected: false,
-    lastSyncedAt: null,
-    syncError: null,
-    assetsCount: 0,
-    totalPortfolioUsd: 0,
-  });
-  const [loadingBinance, setLoadingBinance] = useState(true);
-  const [binanceApiKey, setBinanceApiKey] = useState("");
-  const [binanceApiSecret, setBinanceApiSecret] = useState("");
-  const [savingBinance, setSavingBinance] = useState(false);
-  const [syncingBinance, setSyncingBinance] = useState(false);
-  const inFlightBinanceRef = useRef(false);
 
   // Gmail Bank Statement Integration State
   const [gmailStatus, setGmailStatus] = useState<{
@@ -577,13 +557,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
         lastSyncError: null,
         loginUrl: null,
       });
-      setBinanceStatus({
-        connected: false,
-        lastSyncedAt: null,
-        syncError: null,
-        assetsCount: 0,
-        totalPortfolioUsd: 0,
-      });
       setGmailStatus({
         connected: false,
         email: null,
@@ -599,8 +572,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       setZerodhaApiKey("");
       setZerodhaApiSecret("");
       setZerodhaRequestToken("");
-      setBinanceApiKey("");
-      setBinanceApiSecret("");
       setPanInput("");
       setDobInput("");
       setPhoneInput("");
@@ -737,42 +708,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
     }
   }, [userId, zerodhaCacheKey, getSettingsAuthHeaders]);
 
-  const fetchBinanceStatus = useCallback(async (showLoading = false) => {
-    if (!userId || inFlightBinanceRef.current) return;
-    const fetchUserId = userId;
-    inFlightBinanceRef.current = true;
-    if (showLoading) setLoadingBinance(true);
-    try {
-      const headers = await getSettingsAuthHeaders();
-      const res = await fetch("/api/v1/crypto/holdings", { headers });
-      const json = await readJsonSafe<{
-        success?: boolean;
-        data?: {
-          isBinanceConnected?: boolean;
-          lastSyncedAt?: string | null;
-          syncError?: string | null;
-          assetsCount?: number;
-          totalPortfolioUsd?: number;
-        };
-      }>(res);
-      if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
-      if (res.ok && json?.success && json.data) {
-        setBinanceStatus({
-          connected: Boolean(json.data.isBinanceConnected),
-          lastSyncedAt: json.data.lastSyncedAt || null,
-          syncError: json.data.syncError || null,
-          assetsCount: json.data.assetsCount || 0,
-          totalPortfolioUsd: json.data.totalPortfolioUsd || 0,
-        });
-      }
-    } catch (err) {
-      console.warn("Failed to fetch Binance status:", err);
-    } finally {
-      inFlightBinanceRef.current = false;
-      if (isMountedRef.current) setLoadingBinance(false);
-    }
-  }, [userId, getSettingsAuthHeaders]);
-
   const fetchGmailStatus = useCallback(async (showLoading = false) => {
     if (!userId || inFlightGmailRef.current) return;
     const fetchUserId = userId;
@@ -898,7 +833,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       const initTimer = setTimeout(() => {
         void fetchTelegramStatus(false);
         void fetchZerodhaStatus(false);
-        void fetchBinanceStatus(false);
         void fetchGmailStatus(false);
         void fetchStoredBankPasswords();
         void fetchAutomationStatus();
@@ -914,7 +848,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
         lastFocusSyncAtRef.current = now;
         fetchTelegramStatus(false);
         fetchZerodhaStatus(false);
-        fetchBinanceStatus(false);
         fetchGmailStatus(false);
         fetchStoredBankPasswords();
         fetchAutomationStatus();
@@ -933,7 +866,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
         clearInterval(interval);
       };
     }
-  }, [isActive, activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadNotificationPrefs]);
+  }, [isActive, activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadNotificationPrefs]);
 
   // Handle Zerodha URL Redirects / Callbacks and section deep links
   useEffect(() => {
@@ -960,7 +893,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
         window.history.replaceState({}, "", url.toString());
       }
 
-      if (section && ["profile", "statements", "integrations", "danger"].includes(section)) {
+      if (section && ["profile", "modules", "statements", "integrations", "security", "danger"].includes(section)) {
         setActiveTab(section as SettingsTab);
         url.searchParams.delete("section");
         window.history.replaceState({}, "", url.toString());
@@ -1190,106 +1123,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       description: "Remove your stored Zerodha API keys and active Kite session? Synced holdings already in your workspace will remain until cleared.",
       confirmLabel: "Disconnect Zerodha",
       onConfirm: executeDisconnectZerodha,
-    });
-  };
-
-  const handleSaveBinance = async () => {
-    if (!binanceApiKey.trim() || !binanceApiSecret.trim()) {
-      showToast("Missing Fields", "Please enter both Binance API Key and Secret.", "error");
-      return;
-    }
-    setSavingBinance(true);
-    try {
-      const res = await fetch("/api/v1/crypto/binance/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiKey: binanceApiKey.trim(),
-          apiSecret: binanceApiSecret.trim(),
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        showToast("Binance Connection Error", json.error?.message || "Invalid API Key or Secret.", "error");
-        return;
-      }
-      showToast("Binance Connected!", "Credentials verified and saved. Syncing spot balances...", "success");
-      setBinanceApiKey("");
-      setBinanceApiSecret("");
-      await handleSyncBinance();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : null;
-      showToast("Connection Error", msg || "Error connecting to Binance", "error");
-    } finally {
-      setSavingBinance(false);
-    }
-  };
-
-  const handleSyncBinance = async () => {
-    setSyncingBinance(true);
-    try {
-      const res = await fetch("/api/v1/crypto/binance/sync", { method: "POST" });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        showToast("Binance Sync Failed", json.error?.message || "Failed to sync Binance spot wallet.", "error");
-        return;
-      }
-      showToast(
-        "Binance Synced Successfully",
-        `Updated ${json.data.assetsCount} spot assets ($${Number(json.data.totalPortfolioUsd || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`,
-        "success"
-      );
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
-      }
-      await fetchBinanceStatus();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : null;
-      showToast("Sync Error", msg || "Error syncing Binance", "error");
-    } finally {
-      setSyncingBinance(false);
-    }
-  };
-
-  const executeDisconnectBinance = async () => {
-    try {
-      const res = await fetch("/api/v1/crypto/binance/disconnect", { method: "DELETE" });
-      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
-      if (!res.ok || !json?.success) {
-        throw new Error(extractApiErrorMessage(json, "Failed to disconnect Binance."));
-      }
-      showToast("Binance Disconnected", "Credentials removed.", "info");
-      setBinanceStatus({
-        connected: false,
-        lastSyncedAt: null,
-        syncError: null,
-        assetsCount: 0,
-        totalPortfolioUsd: 0,
-      });
-      if (userId) {
-        await invalidateAllFinancialCache(userId);
-      }
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : null;
-      showToast("Disconnect Error", msg || "Failed to disconnect Binance.", "error");
-    }
-  };
-
-  const handleDisconnectBinance = () => {
-    setConfirmModalState({
-      title: "Disconnect Binance Spot",
-      description: "Are you sure you want to disconnect Binance? Your stored API credentials will be removed.",
-      confirmLabel: "Disconnect Binance",
-      onConfirm: executeDisconnectBinance,
     });
   };
 
@@ -2100,8 +1933,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
   const DATASET_ROWS = [
     {
       id: "ledger",
-      name: "Consolidated General Ledger",
-      desc: "Complete double-entry statement of all credits and debits",
+      name: "Complete Passbook",
+      desc: "Full statement of all income, expenses, and transfers",
       count: counts.ledger,
       icon: Receipt,
       iconColor: "text-sky-400 bg-sky-500/10 border-sky-500/20",
@@ -2203,6 +2036,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
               ),
             },
             {
+              value: "modules",
+              label: (
+                <span className="flex items-center gap-2">
+                  <LayoutGrid size={14} />
+                  <span>Sidebar & Tabs</span>
+                </span>
+              ),
+            },
+            {
               value: "statements",
               label: (
                 <span className="flex items-center gap-2">
@@ -2296,7 +2138,27 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
           />
         )}
 
-        {/* TAB 2: STATEMENTS & DATA REPORTS */}
+        {/* TAB 2: SIDEBAR & NAVIGATION MODULES */}
+        {activeTab === "modules" && (
+          <SettingsModulesTab
+            userId={userId}
+            onPersistHiddenTabs={async (hiddenTabs) => {
+              try {
+                const headers = await getSettingsAuthHeaders(true);
+                const res = await fetch("/api/v1/user/settings", {
+                  method: "PATCH",
+                  headers,
+                  body: JSON.stringify({ sidebar_hidden_tabs: hiddenTabs }),
+                });
+                return res.ok;
+              } catch {
+                return false;
+              }
+            }}
+          />
+        )}
+
+        {/* TAB 3: STATEMENTS & DATA REPORTS */}
         {activeTab === "statements" && (
           <SettingsStatementsTab
             loadingCounts={loadingCounts}
@@ -2316,8 +2178,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
               gmailConnected={gmailStatus.connected}
               zerodhaConnected={zerodhaStatus.connected}
               zerodhaConfigured={zerodhaStatus.configured}
-              binanceConnected={binanceStatus.connected}
-              binanceAssetsCount={binanceStatus.assetsCount}
               telegramLinked={telegramData.is_linked}
               recentJobs={automationStatus?.recentJobs}
               notifPrefs={notifPrefs}
@@ -2380,20 +2240,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
               clientOrigin={clientOrigin}
               savingZerodha={savingZerodha}
               handleSaveZerodha={handleSaveZerodha}
-            />
-
-            <SettingsBinanceCard
-              loadingBinance={loadingBinance}
-              binanceStatus={binanceStatus}
-              syncingBinance={syncingBinance}
-              handleSyncBinance={handleSyncBinance}
-              handleDisconnectBinance={handleDisconnectBinance}
-              binanceApiKey={binanceApiKey}
-              setBinanceApiKey={setBinanceApiKey}
-              binanceApiSecret={binanceApiSecret}
-              setBinanceApiSecret={setBinanceApiSecret}
-              savingBinance={savingBinance}
-              handleSaveBinance={handleSaveBinance}
             />
 
           </div>

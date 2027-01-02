@@ -8,24 +8,9 @@ import { getFreshAccessToken } from "@/utils/supabase/client";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { runSilentBackgroundAutoSync } from "@/utils/autoSyncClient";
 import { SectionErrorBoundary } from "@/components/SectionErrorBoundary";
-import { HubSectionShell } from "@/components/HubSectionShell";
 import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
 import { siteConfig } from "@/config/seo";
-import {
-  BookOpen,
-  TrendingDown,
-  TrendingUp,
-  BarChart3,
-  PieChart,
-  Camera,
-  CandlestickChart,
-  Zap,
-  ArrowLeftRight,
-  ShieldCheck,
-  Gem,
-  Building2,
-  ShieldAlert,
-} from "lucide-react";
+import { writeHiddenSidebarTabs } from "@/utils/sidebarPreferences";
 
 const PublicLandingView = dynamic(() => import("@/components/PublicLandingView"));
 const Sidebar = dynamic(() => import("@/components/Sidebar"));
@@ -47,32 +32,28 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
     description: "Manage bank accounts, wallets, savings balances, and credit cards in one place.",
   },
   stocks: {
-    title: "Indian Equities & Stocks",
-    description: "Live stock holdings, Zerodha Kite sync, P&L tracking, and capital allocation.",
+    title: "Stocks",
+    description: "Live stock holdings, Zerodha Kite sync, and profit & loss tracking.",
   },
   "mutual-funds": {
     title: "Mutual Funds",
-    description: "Track AMFI mutual fund holdings, XIRR, SIP allocations, and CAS imports.",
+    description: "Track mutual fund holdings, returns, SIP plans, and statement imports.",
   },
   bonds: {
     title: "Bonds & Fixed Deposits",
-    description: "Monitor fixed income securities, maturity schedules, coupon yields, and FDs.",
+    description: "Monitor bonds, fixed deposits, maturity dates, and interest payouts.",
   },
   "gold-silver": {
-    title: "Gold & Silver Bullion",
-    description: "Track sovereign gold bonds, digital bullion, and physical precious metal holdings.",
+    title: "Gold & Silver",
+    description: "Track gold bonds, digital gold, and physical gold & silver holdings.",
   },
   fno: {
-    title: "F&O Derivatives",
-    description: "Review futures and options positions, margin usage, and realized derivative P&L.",
+    title: "Futures & Options",
+    description: "Review futures and options positions, margin used, and profit & loss.",
   },
   forex: {
-    title: "Forex & Currency Desk",
-    description: "Track live FX rates, spot and currency derivative positions, pip P&L, and multi-currency exposure.",
-  },
-  crypto: {
-    title: "Crypto Portfolio",
-    description: "Monitor digital asset holdings, market prices, and spot balances.",
+    title: "Currency & Forex",
+    description: "Track exchange rates, currency positions, and multi-currency exposure.",
   },
   income: {
     title: "Income Ledger",
@@ -90,37 +71,21 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
     title: "Money Insights",
     description: "Multi-period income, expense, investment, recurring vs one-off, and lifetime cashflow analytics.",
   },
-  allocation: {
-    title: "Allocation & Rebalancing",
-    description: "Target asset allocation, drift rebalancing, geographic exposure, and monthly SIP planning.",
-  },
   "wealth-vault": {
     title: "Real Estate, Retirement & Insurance",
-    description: "Track real estate properties, EPF/PPF/NPS retirement accounts, and insurance policies.",
-  },
-  snapshots: {
-    title: "Net Worth Snapshots",
-    description: "Historical net worth checkpoints, line-item diffs, and automated snapshot schedules.",
+    description: "Track properties, EPF/PPF/NPS retirement accounts, and insurance policies.",
   },
   ledger: {
     title: "Ledger",
-    description: "Inspect double-entry transaction records across every linked account.",
+    description: "View all income, expense, and transfer records across your linked accounts.",
   },
   goals: {
     title: "Financial Goals",
-    description: "Plan target corpora, SIP milestones, and timelines for life financial goals.",
+    description: "Plan target savings, monthly SIP goals, and timelines for life milestones.",
   },
   loans: {
     title: "Loans & Liabilities",
-    description: "Track loan principals, EMI schedules, amortization, and debt payoff strategies.",
-  },
-  essentials: {
-    title: "Financial Essentials & Protection",
-    description: "Check emergency fund runway, health cover adequacy, and term life protection.",
-  },
-  calculators: {
-    title: "Financial Calculators",
-    description: "Interactive SIP, Lumpsum, XIRR, CAGR, EMI, Inflation, Retirement, SWP, and FD calculators.",
+    description: "Track loan balances, EMI schedules, payoff timelines, and interest savings.",
   },
   family: {
     title: "Family Vault",
@@ -201,9 +166,6 @@ const FnoSection = dynamic(() => import("@/components/FnoSection"), {
 const ForexSection = dynamic(() => import("@/components/ForexSection"), {
   loading: TabLoadingFallback,
 });
-const CryptoSection = dynamic(() => import("@/components/CryptoSection"), {
-  loading: TabLoadingFallback,
-});
 const IncomeSection = dynamic(() => import("@/components/IncomeSection"), {
   loading: TabLoadingFallback,
 });
@@ -231,22 +193,10 @@ const TaxSection = dynamic(() => import("@/components/TaxSection"), {
 const SettingsSection = dynamic(() => import("@/components/SettingsSection"), {
   loading: TabLoadingFallback,
 });
-const AllocationSection = dynamic(() => import("@/components/AllocationSection"), {
-  loading: TabLoadingFallback,
-});
-const SnapshotsSection = dynamic(() => import("@/components/SnapshotsSection"), {
-  loading: TabLoadingFallback,
-});
 const WealthVaultSection = dynamic(() => import("@/components/WealthVaultSection"), {
   loading: TabLoadingFallback,
 });
 const MoneyInsightsSection = dynamic(() => import("@/components/MoneyInsightsSection"), {
-  loading: TabLoadingFallback,
-});
-const CalculatorsSection = dynamic(() => import("@/components/CalculatorsSection"), {
-  loading: TabLoadingFallback,
-});
-const EssentialsSection = dynamic(() => import("@/components/EssentialsSection"), {
   loading: TabLoadingFallback,
 });
 
@@ -259,18 +209,13 @@ const VALID_TABS = new Set([
   "gold-silver",
   "fno",
   "forex",
-  "crypto",
   "income",
   "expenses",
   "budgets",
   "money-insights",
-  "allocation",
   "wealth-vault",
-  "snapshots",
   "goals",
   "loans",
-  "essentials",
-  "calculators",
   "family",
   "ledger",
   "tax",
@@ -278,12 +223,6 @@ const VALID_TABS = new Set([
   "settings",
   "profile",
 ]);
-
-const CASHFLOW_HUB_TABS = new Set(["ledger", "expenses", "income", "money-insights"]);
-const PORTFOLIO_HUB_TABS = new Set(["allocation", "snapshots"]);
-const STOCKS_HUB_TABS = new Set(["stocks", "fno", "forex"]);
-const BONDS_HUB_TABS = new Set(["bonds", "gold-silver"]);
-const VAULT_HUB_TABS = new Set(["wealth-vault", "essentials"]);
 
 function normalizeTab(raw: string | null): string {
   return raw && VALID_TABS.has(raw) ? raw : "dashboard";
@@ -338,11 +277,6 @@ export default function HomeClient({
   const [visitedTabsState, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
   const visitedTabs = useMemo(() => {
     const next: Record<string, boolean> = { ...visitedTabsState, dashboard: true, [activeTab]: true };
-    if (CASHFLOW_HUB_TABS.has(activeTab)) next.cashflowHub = true;
-    if (PORTFOLIO_HUB_TABS.has(activeTab)) next.portfolioHub = true;
-    if (STOCKS_HUB_TABS.has(activeTab)) next.stocksHub = true;
-    if (BONDS_HUB_TABS.has(activeTab)) next.bondsHub = true;
-    if (VAULT_HUB_TABS.has(activeTab)) next.vaultHub = true;
     if (activeTab === "tax" || activeTab === "tax-harvesting") {
       next.tax = true;
       next["tax-harvesting"] = true;
@@ -359,11 +293,6 @@ export default function HomeClient({
     setTabNavigationSeq((seq) => seq + 1);
     setVisitedTabs((prev) => {
       const next = { ...prev, [tab]: true };
-      if (CASHFLOW_HUB_TABS.has(tab)) next.cashflowHub = true;
-      if (PORTFOLIO_HUB_TABS.has(tab)) next.portfolioHub = true;
-      if (STOCKS_HUB_TABS.has(tab)) next.stocksHub = true;
-      if (BONDS_HUB_TABS.has(tab)) next.bondsHub = true;
-      if (VAULT_HUB_TABS.has(tab)) next.vaultHub = true;
       if (tab === "profile") {
         next.settings = true;
       }
@@ -431,6 +360,29 @@ export default function HomeClient({
     void import("@/components/TopNav");
     void import("@/components/DashboardSection");
   }, [initialHasAuthCookie]);
+
+  // Hydrate server-persisted sidebar tab visibility preferences for authenticated user
+  const syncedSidebarPrefsUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user?.id || syncedSidebarPrefsUserRef.current === user.id) return;
+    syncedSidebarPrefsUserRef.current = user.id;
+    let cancelled = false;
+    fetch("/api/v1/user/settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.success) return;
+        const hiddenTabs = json?.data?.settings?.retirement_assumptions?.sidebar_hidden_tabs;
+        if (Array.isArray(hiddenTabs)) {
+          writeHiddenSidebarTabs(hiddenTabs, user.id);
+        }
+      })
+      .catch(() => {
+        // Non-blocking preference sync
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   // Silent background auto-sync on app open and tab return (deferred so first-paint dashboard queries get full bandwidth)
   useEffect(() => {
@@ -600,103 +552,10 @@ export default function HomeClient({
               </SectionErrorBoundary>
             </div>
           )}
-          {visitedTabs.cashflowHub && (
-            <div className={`h-full w-full ${CASHFLOW_HUB_TABS.has(activeTab) ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Transactions">
-                <HubSectionShell
-                  ariaLabel="Transactions and Cash Flow Views"
-                  activeSubTab={activeTab}
-                  onSelectSubTab={handleTabChange}
-                  tabs={[
-                    {
-                      id: "ledger",
-                      label: "All Ledger",
-                      icon: <BookOpen size={13} />,
-                      render: () => <LedgerSection />,
-                    },
-                    {
-                      id: "expenses",
-                      label: "Expenses",
-                      icon: <TrendingDown size={13} />,
-                      render: () => <ExpensesSection />,
-                    },
-                    {
-                      id: "income",
-                      label: "Income",
-                      icon: <TrendingUp size={13} />,
-                      render: () => <IncomeSection />,
-                    },
-                    {
-                      id: "money-insights",
-                      label: "Insights",
-                      icon: <BarChart3 size={13} />,
-                      render: () => <MoneyInsightsSection onNavigate={handleTabChange} />,
-                    },
-                  ]}
-                />
-              </SectionErrorBoundary>
-            </div>
-          )}
-          {visitedTabs.budgets && (
-            <div className={`h-full w-full ${activeTab === "budgets" ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Budgets">
-                <BudgetsSection />
-              </SectionErrorBoundary>
-            </div>
-          )}
-          {visitedTabs.portfolioHub && (
-            <div className={`h-full w-full ${PORTFOLIO_HUB_TABS.has(activeTab) ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Portfolio">
-                <HubSectionShell
-                  ariaLabel="Portfolio Views"
-                  activeSubTab={activeTab}
-                  onSelectSubTab={handleTabChange}
-                  tabs={[
-                    {
-                      id: "allocation",
-                      label: "Allocation & SIP",
-                      icon: <PieChart size={13} />,
-                      render: () => <AllocationSection onNavigate={handleTabChange} />,
-                    },
-                    {
-                      id: "snapshots",
-                      label: "Snapshots",
-                      icon: <Camera size={13} />,
-                      render: () => <SnapshotsSection />,
-                    },
-                  ]}
-                />
-              </SectionErrorBoundary>
-            </div>
-          )}
-          {visitedTabs.stocksHub && (
-            <div className={`h-full w-full ${STOCKS_HUB_TABS.has(activeTab) ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Stocks & Trading">
-                <HubSectionShell
-                  ariaLabel="Stocks and Trading Desks"
-                  activeSubTab={activeTab}
-                  onSelectSubTab={handleTabChange}
-                  tabs={[
-                    {
-                      id: "stocks",
-                      label: "Stocks",
-                      icon: <CandlestickChart size={13} />,
-                      render: () => <StocksSection />,
-                    },
-                    {
-                      id: "fno",
-                      label: "Futures & Options",
-                      icon: <Zap size={13} />,
-                      render: () => <FnoSection />,
-                    },
-                    {
-                      id: "forex",
-                      label: "Forex",
-                      icon: <ArrowLeftRight size={13} />,
-                      render: () => <ForexSection />,
-                    },
-                  ]}
-                />
+          {visitedTabs.stocks && (
+            <div className={`h-full w-full ${activeTab === "stocks" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Stocks">
+                <StocksSection />
               </SectionErrorBoundary>
             </div>
           )}
@@ -707,60 +566,66 @@ export default function HomeClient({
               </SectionErrorBoundary>
             </div>
           )}
-          {visitedTabs.bondsHub && (
-            <div className={`h-full w-full ${BONDS_HUB_TABS.has(activeTab) ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Bonds & Bullion">
-                <HubSectionShell
-                  ariaLabel="Fixed Income and Bullion Views"
-                  activeSubTab={activeTab}
-                  onSelectSubTab={handleTabChange}
-                  tabs={[
-                    {
-                      id: "bonds",
-                      label: "Bonds & FDs",
-                      icon: <ShieldCheck size={13} />,
-                      render: () => <BondsSection />,
-                    },
-                    {
-                      id: "gold-silver",
-                      label: "Gold & Silver",
-                      icon: <Gem size={13} />,
-                      render: () => <GoldSilverSection />,
-                    },
-                  ]}
-                />
+          {visitedTabs.bonds && (
+            <div className={`h-full w-full ${activeTab === "bonds" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Bonds">
+                <BondsSection />
               </SectionErrorBoundary>
             </div>
           )}
-          {visitedTabs.vaultHub && (
-            <div className={`h-full w-full ${VAULT_HUB_TABS.has(activeTab) ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Vault & Protection">
-                <HubSectionShell
-                  ariaLabel="Wealth Vault and Protection Views"
-                  activeSubTab={activeTab}
-                  onSelectSubTab={handleTabChange}
-                  tabs={[
-                    {
-                      id: "wealth-vault",
-                      label: "Real Estate, EPF & Insurance",
-                      icon: <Building2 size={13} />,
-                      render: () => <WealthVaultSection />,
-                    },
-                    {
-                      id: "essentials",
-                      label: "Protection & Runway",
-                      icon: <ShieldAlert size={13} />,
-                      render: () => <EssentialsSection onNavigate={handleTabChange} />,
-                    },
-                  ]}
-                />
+          {visitedTabs["gold-silver"] && (
+            <div className={`h-full w-full ${activeTab === "gold-silver" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Gold & Silver">
+                <GoldSilverSection />
               </SectionErrorBoundary>
             </div>
           )}
-          {visitedTabs.crypto && (
-            <div className={`h-full w-full ${activeTab === "crypto" ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Crypto">
-                <CryptoSection onNavigate={handleTabChange} />
+          {visitedTabs.fno && (
+            <div className={`h-full w-full ${activeTab === "fno" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="F&O">
+                <FnoSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.forex && (
+            <div className={`h-full w-full ${activeTab === "forex" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Forex">
+                <ForexSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.income && (
+            <div className={`h-full w-full ${activeTab === "income" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Income">
+                <IncomeSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.expenses && (
+            <div className={`h-full w-full ${activeTab === "expenses" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Expenses">
+                <ExpensesSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.budgets && (
+            <div className={`h-full w-full ${activeTab === "budgets" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Budgets">
+                <BudgetsSection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs["money-insights"] && (
+            <div className={`h-full w-full ${activeTab === "money-insights" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Money Insights">
+                <MoneyInsightsSection onNavigate={handleTabChange} />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs["wealth-vault"] && (
+            <div className={`h-full w-full ${activeTab === "wealth-vault" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Real Estate & EPF">
+                <WealthVaultSection />
               </SectionErrorBoundary>
             </div>
           )}
@@ -778,17 +643,17 @@ export default function HomeClient({
               </SectionErrorBoundary>
             </div>
           )}
-          {visitedTabs.calculators && (
-            <div className={`h-full w-full ${activeTab === "calculators" ? "block tab-content-enter" : "hidden"}`}>
-              <SectionErrorBoundary sectionName="Calculators">
-                <CalculatorsSection />
-              </SectionErrorBoundary>
-            </div>
-          )}
           {visitedTabs.family && (
             <div className={`h-full w-full ${activeTab === "family" ? "block tab-content-enter" : "hidden"}`}>
               <SectionErrorBoundary sectionName="Family">
                 <FamilySection />
+              </SectionErrorBoundary>
+            </div>
+          )}
+          {visitedTabs.ledger && (
+            <div className={`h-full w-full ${activeTab === "ledger" ? "block tab-content-enter" : "hidden"}`}>
+              <SectionErrorBoundary sectionName="Ledger">
+                <LedgerSection />
               </SectionErrorBoundary>
             </div>
           )}

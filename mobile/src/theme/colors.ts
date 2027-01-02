@@ -31,7 +31,6 @@ export const darkColors = {
   stocks: '#10b981',
   mutualFunds: '#8b5cf6',
   gold: '#eab308',
-  crypto: '#ec4899',
   bonds: '#06b6d4',
   
   // Navigation
@@ -69,7 +68,6 @@ export const lightColors = {
   stocks: '#059669',
   mutualFunds: '#7c3aed',
   gold: '#ca8a04',
-  crypto: '#db2777',
   bonds: '#0891b2',
   
   tabBar: '#ffffff',

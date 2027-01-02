@@ -62,6 +62,7 @@ vi.mock("@/lib/backend/marketValuation", () => ({
 import { GET as getDashboard } from "@/app/api/v1/dashboard/route";
 import { GET as getAnalytics } from "@/app/api/v1/analytics/route";
 import { POST as postFamily, DELETE as deleteFamily } from "@/app/api/v1/family/route";
+import { GET as getTransactions } from "@/app/api/v1/transactions/route";
 import { syncFamilyMemberCurrentSpending } from "@/lib/backend/familySpending";
 
 function createPagedTableChain(rows: Array<Record<string, unknown>>, onUpdate?: (payload: unknown) => void) {
@@ -326,5 +327,62 @@ describe("Large-Dataset Dashboard Pagination & Family Transfer Consistency", () 
     // Mock member row already has current_spending = 5000.5 matching remaining active-month expenses (5000.5),
     // so deleting a prior-month expense leaves active-month spending untouched at 5000.5 with zero erroneous decrement
     expect(persistedUpdates).toHaveLength(0);
+  });
+
+  it("excludes family transactions from GET /api/v1/transactions?type=expense while preserving them when include_family=true", async () => {
+    const expensesDataset: Array<Record<string, unknown>> = [
+      {
+        id: "exp-travel-1",
+        title: "Govt bus travel to Chennai",
+        amount: 180,
+        category: "Travel & Vacations",
+        expense_date: "2027-01-02",
+        tags: [],
+        notes: null,
+      },
+      {
+        id: "exp-family-1",
+        title: "Money sent to Mom",
+        amount: 20000,
+        category: "Family & Child Care",
+        expense_date: "2027-01-02",
+        tags: ["family", "family_support", `family_member:${MEMBER_ID}`],
+        notes: "Sent to Mom",
+      },
+    ];
+
+    mocks.from.mockImplementation((table: string) => {
+      if (table === "expenses") {
+        const chain = createPagedTableChain(expensesDataset);
+        chain.range = vi.fn((from: number, to: number) =>
+          Promise.resolve({
+            data: expensesDataset.slice(from, to + 1),
+            count: expensesDataset.length,
+            error: null,
+          })
+        );
+        return chain;
+      }
+      return createPagedTableChain([]);
+    });
+
+    const expOnlyRes = await getTransactions(
+      new NextRequest("http://localhost:3000/api/v1/transactions?type=expense&month=2027-01&limit=100")
+    );
+    expect(expOnlyRes.status).toBe(200);
+    const expOnlyJson = await expOnlyRes.json();
+    expect(expOnlyJson.data).toHaveLength(1);
+    expect(expOnlyJson.data[0].id).toBe("exp-travel-1");
+    expect(expOnlyJson.meta.total).toBe(1);
+
+    const ledgerRes = await getTransactions(
+      new NextRequest(
+        "http://localhost:3000/api/v1/transactions?type=expense&month=2027-01&limit=100&include_family=true"
+      )
+    );
+    expect(ledgerRes.status).toBe(200);
+    const ledgerJson = await ledgerRes.json();
+    expect(ledgerJson.data).toHaveLength(2);
+    expect(ledgerJson.meta.total).toBe(2);
   });
 });

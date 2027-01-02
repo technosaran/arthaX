@@ -6,6 +6,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
 import { getMonthBounds } from "../../lib/backend/queryParams";
+import { isFamilyTransfer } from "../../utils/expenseFilter";
 import { MONTH_YEAR_REGEX, UUID_REGEX, ISO_DATE_REGEX } from "./helpers";
 
 export interface TransactionFilters {
@@ -77,11 +78,14 @@ export async function handleQueryTransactions(
     if (effectiveStartDate) q = q.gte("expense_date", effectiveStartDate);
     if (effectiveEndDate) q = q.lte("expense_date", effectiveEndDate);
 
-    const fetchLimit = cleanSearch ? Math.min(100, limit * 3) : limit;
+    const fetchLimit = cleanSearch || targetType === "expense" ? Math.min(100, limit * 3) : limit;
     const { data: expenses, error } = await q.order("expense_date", { ascending: false }).limit(fetchLimit);
     if (error) throw new Error(`Failed to query expenses: ${error.message}`);
 
     for (const exp of expenses || []) {
+      if (targetType === "expense" && isFamilyTransfer(exp)) {
+        continue;
+      }
       if (cleanSearch) {
         const hay = `${exp.title || ""} ${exp.notes || ""} ${exp.category || ""}`.toLowerCase();
         if (!hay.includes(cleanSearch)) continue;

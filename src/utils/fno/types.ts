@@ -3,22 +3,6 @@
 export type FnoSttScheduleVersion = "PRE_OCT_2024" | "FINANCE_ACT_2_2024" | "FINANCE_ACT_2026";
 export type FnoChargeSource = "BROKER_CONTRACT_NOTE" | "ESTIMATED_STATUTORY_FALLBACK";
 
-export interface FnoSttSchedule {
-  version: FnoSttScheduleVersion;
-  effectiveDate: string;
-  tradeDate: string;
-  futSellSttRate: number;
-  optSellSttRate: number;
-  optExerciseSttRate: number;
-  futExchangeRate?: number;
-  optExchangeRate?: number;
-}
-
-export interface ZerodhaChargesOptions {
-  tradeDate?: string | null;
-  isExercise?: boolean;
-}
-
 export interface ZerodhaChargesBreakdown {
   brokerage: number;
   stt: number;
@@ -33,29 +17,9 @@ export interface ZerodhaChargesBreakdown {
   chargeSource?: FnoChargeSource;
 }
 
-export type OptionType = "CE" | "PE";
 export type InstrumentType = "CE" | "PE" | "FUT";
 export type TradeSide = "BUY" | "SELL";
 export type Moneyness = "ITM" | "ATM" | "OTM";
-
-export interface OptionGreeksResult {
-  theoreticalPrice: number;
-  delta: number;
-  gamma: number;
-  thetaPerDay: number;
-  vegaPer1Pct: number;
-  rho: number;
-  intrinsicValue: number;
-  timeValue: number;
-  moneyness: Moneyness;
-}
-
-export interface ImpliedVolatilityResult {
-  iv: number | null;
-  converged: boolean;
-  iterations: number;
-  reason: string;
-}
 
 export interface BrokerGreeksInput {
   delta?: number | null;
@@ -99,39 +63,6 @@ export interface OptionChainQuote {
   source?: string | null;
 }
 
-export interface StrategyLegInput {
-  symbol?: string;
-  instrument_type: InstrumentType;
-  side: TradeSide;
-  strike?: number;
-  strike_price?: number;
-  quantity?: number;
-  lots?: number;
-  entry_price: number;
-  lot_size?: number;
-  expiry_days?: number;
-  expiry_date?: string | null;
-  iv?: number | null;
-  market_price?: number | null;
-  ltp?: number | null;
-  broker_greeks?: BrokerGreeksInput | null;
-}
-
-export interface StrategyAnalysisOptions {
-  riskFreeRate?: number;
-  dividendYield?: number;
-  defaultIv?: number;
-  defaultExpiryDays?: number;
-  optionChain?: OptionChainQuote[];
-  valuationDate?: string;
-}
-
-export interface StrategyPayoffPoint {
-  spot: number;
-  payoff: number;
-  netPayoff: number;
-}
-
 export interface MissingMarketDataLeg {
   index: number;
   symbol?: string;
@@ -163,86 +94,6 @@ export interface BrokerGreeksSummary {
   netThetaPerDay: number | null;
   netVegaPer1Pct: number | null;
   netRho: number | null;
-}
-
-export interface StressMatrixScenario {
-  spotShockPct: number;
-  ivShockPct: number;
-  shockedSpot: number;
-  pnl: number | null;
-  netPnl: number | null;
-  available: boolean;
-}
-
-export interface StressMatrixRow {
-  spotShockPct: number;
-  shockedSpot: number;
-  scenarios: StressMatrixScenario[];
-}
-
-export interface StrategyAnalysisResult {
-  strategyName: string;
-  spot: number;
-  netEntryCashflow: number;
-  cashflowType: "NET_CREDIT" | "NET_DEBIT" | "NEUTRAL";
-  totalCharges: number;
-  legCharges: ZerodhaChargesBreakdown[];
-  breakevens: number[];
-  maxProfit: number | "UNLIMITED";
-  maxLoss: number | "UNLIMITED";
-  netMaxProfit?: number | "UNLIMITED";
-  netMaxLoss?: number | "UNLIMITED";
-  riskRewardRatio: number | null;
-  payoffCurve: StrategyPayoffPoint[];
-  portfolioGreeks: PortfolioGreeksSummary;
-  brokerGreeks: BrokerGreeksSummary;
-  stressMatrix: {
-    available: boolean;
-    status: "COMPUTED" | "INCOMPLETE_MARKET_DATA";
-    missingReasons: string[];
-    spotShocksPct: number[];
-    ivShocksPct: number[];
-    rows: StressMatrixRow[];
-  };
-}
-
-export interface IcaiTradeInput {
-  instrument_type: InstrumentType;
-  side?: TradeSide;
-  quantity?: number;
-  entry_price?: number;
-  exit_price?: number;
-  pnl?: number;
-  charges?: number;
-  total_charges?: number;
-  sell_turnover?: number;
-}
-
-export interface IcaiTradeBreakdown {
-  index: number;
-  instrumentType: InstrumentType;
-  side: TradeSide;
-  grossPnl: number;
-  charges: number;
-  netPnl: number;
-  sellTurnover: number;
-  icaiTurnover: number;
-}
-
-export interface IcaiTurnoverAuditResult {
-  totalTurnover: number;
-  futuresTurnover: number;
-  optionsTurnover: number;
-  grossPnl: number;
-  totalCharges: number;
-  netPnl: number;
-  sec44abThreshold: number;
-  taxAuditRequired: boolean;
-  advisoryWarning: boolean;
-  auditStatus: "WITHIN_LIMIT" | "APPROACHING_THRESHOLD" | "AUDIT_REQUIRED";
-  auditMessage: string;
-  tradeCount: number;
-  tradeBreakdowns: IcaiTradeBreakdown[];
 }
 
 export type FnoCostBasisMethod = "FIFO" | "WEIGHTED_AVERAGE";

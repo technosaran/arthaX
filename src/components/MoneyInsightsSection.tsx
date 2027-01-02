@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   BarChart3,
   Filter,
@@ -24,7 +24,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
-import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
 import {
@@ -45,10 +45,15 @@ export interface MoneyInsightsDemoProps {
 export default function MoneyInsightsSection({
   demoProps,
   onNavigate,
+  hideTotals = false,
 }: {
   demoProps?: MoneyInsightsDemoProps;
   onNavigate?: (tab: string) => void;
+  hideTotals?: boolean;
 } = {}) {
+  const mask = (formatted: string) => (hideTotals ? "••••••" : formatted);
+  const maskTextAmounts = (text: string) =>
+    hideTotals ? text.replace(/₹[\d,]+(?:\.\d+)?/g, "••••••") : text;
   const [period, setPeriod] = useState<InsightsPeriodKey>("month");
   const [customFrom, setCustomFrom] = useState(() => computePrevMonth(getCurrentMonthYear(), "2000-01"));
   const [customTo, setCustomTo] = useState(() => getCurrentMonthYear());
@@ -70,6 +75,16 @@ export default function MoneyInsightsSection({
     const m2 = computePrevMonth(m1, "2000-01");
     const m3 = computePrevMonth(m2, "2000-01");
     return [m0, m1, m2, m3];
+  }, []);
+
+  const monthSelectOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [];
+    let cur = getCurrentMonthYear();
+    for (let i = 0; i < 36; i++) {
+      opts.push({ value: cur, label: formatMonthDisplay(cur) });
+      cur = computePrevMonth(cur, "2000-01");
+    }
+    return opts;
   }, []);
 
   const fetchInsights = useCallback(async () => {
@@ -258,23 +273,23 @@ export default function MoneyInsightsSection({
             {/* Insight Callout Carousel */}
             {activeCallout && (
               <div
-                className="rounded-2xl p-4 border border-[var(--app-border)] flex flex-wrap items-center justify-between gap-3"
+                className="rounded-2xl p-4 border border-[var(--app-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 style={{ backgroundColor: "var(--app-card)" }}
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   <div className="p-2 rounded-xl bg-[var(--app-accent-subtle)] text-[var(--app-accent)] shrink-0">
                     <Sparkles size={16} />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="text-xs font-bold text-[var(--app-fg)]">
-                      {activeCallout.title}
+                      {maskTextAmounts(activeCallout.title)}
                     </div>
-                    <div className="text-xs text-[var(--app-muted)] mt-0.5">
-                      {activeCallout.detail}
+                    <div className="text-xs text-[var(--app-muted)] mt-0.5 leading-relaxed">
+                      {maskTextAmounts(activeCallout.detail)}
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center justify-end gap-2 shrink-0">
                   {data.callouts.length > 1 && (
                     <Button
                       size="xs"
@@ -307,7 +322,7 @@ export default function MoneyInsightsSection({
                   <TrendingUp size={13} className="text-emerald-500" /> Income
                 </div>
                 <div className="text-xl sm:text-2xl font-extrabold font-mono text-emerald-500 mt-1">
-                  {formatINRClean(data.totals.income)}
+                  {mask(formatINRClean(data.totals.income))}
                 </div>
               </div>
               <div
@@ -318,7 +333,7 @@ export default function MoneyInsightsSection({
                   <TrendingDown size={13} className="text-rose-500" /> Expenses
                 </div>
                 <div className="text-xl sm:text-2xl font-extrabold font-mono text-rose-500 mt-1">
-                  {formatINRClean(data.totals.expenses)}
+                  {mask(formatINRClean(data.totals.expenses))}
                 </div>
               </div>
               <div
@@ -329,7 +344,7 @@ export default function MoneyInsightsSection({
                   Invested
                 </div>
                 <div className="text-xl sm:text-2xl font-extrabold font-mono text-sky-500 mt-1">
-                  {formatINRClean(data.totals.invested)}
+                  {mask(formatINRClean(data.totals.invested))}
                 </div>
                 <div className="text-[11px] font-mono text-[var(--app-muted)]">
                   {data.totals.investmentRatePct.toFixed(0)}% of income
@@ -348,7 +363,7 @@ export default function MoneyInsightsSection({
                   }`}
                 >
                   {data.totals.saved >= 0 ? "+" : ""}
-                  {formatINRClean(data.totals.saved)}
+                  {mask(formatINRClean(data.totals.saved))}
                 </div>
                 <div className="text-[11px] font-mono text-[var(--app-muted)]">
                   {data.totals.savingsRatePct.toFixed(0)}% savings rate
@@ -357,7 +372,7 @@ export default function MoneyInsightsSection({
             </div>
 
             {/* Category Donuts: Expenses & Income */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
               {/* Expenses by Category */}
               <div
                 className="rounded-2xl p-5 sm:p-6 border border-[var(--app-border)] space-y-4"
@@ -371,7 +386,7 @@ export default function MoneyInsightsSection({
                       onClick={() => onNavigate("expenses")}
                       className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
                     >
-                      View Ledger →
+                      View Expenses →
                     </button>
                   )}
                 </div>
@@ -382,34 +397,10 @@ export default function MoneyInsightsSection({
                   segments={expenseDonutSegments}
                   formatter={formatINRClean}
                   unitLabel="Category"
+                  hideValues={hideTotals}
                   emptyMessage="No expenses in this period"
                   emptySubMessage="Select another date range or log expenses."
                 />
-                <div className="space-y-2.5 pt-2">
-                  {data.expenseCategories.slice(0, 6).map((cat, idx) => (
-                    <div key={cat.category} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-[var(--app-fg)]">{cat.category}</span>
-                        <span className="font-mono text-[var(--app-muted)]">
-                          {cat.pct.toFixed(0)}% ·{" "}
-                          <strong className="text-[var(--app-fg)]">
-                            {formatINRClean(cat.amount)}
-                          </strong>
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${Math.min(100, cat.pct)}%`,
-                            backgroundColor:
-                              DISTINCT_CHART_PALETTE[idx % DISTINCT_CHART_PALETTE.length],
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
               </div>
 
               {/* Income by Category */}
@@ -436,34 +427,10 @@ export default function MoneyInsightsSection({
                   segments={incomeDonutSegments}
                   formatter={formatINRClean}
                   unitLabel="Source"
+                  hideValues={hideTotals}
                   emptyMessage="No income in this period"
                   emptySubMessage="Select another date range or record inflows."
                 />
-                <div className="space-y-2.5 pt-2">
-                  {data.incomeCategories.slice(0, 6).map((cat, idx) => (
-                    <div key={cat.category} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-[var(--app-fg)]">{cat.category}</span>
-                        <span className="font-mono text-[var(--app-muted)]">
-                          {cat.pct.toFixed(0)}% ·{" "}
-                          <strong className="text-[var(--app-fg)]">
-                            {formatINRClean(cat.amount)}
-                          </strong>
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${Math.min(100, cat.pct)}%`,
-                            backgroundColor:
-                              DISTINCT_CHART_PALETTE[(idx + 2) % DISTINCT_CHART_PALETTE.length],
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
               </div>
             </div>
 
@@ -490,6 +457,7 @@ export default function MoneyInsightsSection({
                     gradientId="insights-multi-month"
                     title="Monthly Trend · Expenses vs Income & Investment"
                     subtitle={`Across ${data.period.monthCount} months`}
+                    hideValues={hideTotals}
                     formatter={formatINRClean}
                   />
                   <div className="overflow-x-auto">
@@ -508,16 +476,16 @@ export default function MoneyInsightsSection({
                           <tr key={m.month}>
                             <td className="py-2 font-semibold">{m.label}</td>
                             <td className="py-2 text-right text-emerald-500">
-                              {formatINRClean(m.income)}
+                              {mask(formatINRClean(m.income))}
                             </td>
                             <td className="py-2 text-right text-rose-500">
-                              {formatINRClean(m.expenses)}
+                              {mask(formatINRClean(m.expenses))}
                             </td>
                             <td className="py-2 text-right text-sky-500">
-                              {formatINRClean(m.invested)}
+                              {mask(formatINRClean(m.invested))}
                             </td>
                             <td className="py-2 text-right font-bold">
-                              {formatINRClean(m.saved)}
+                              {mask(formatINRClean(m.saved))}
                             </td>
                           </tr>
                         ))}
@@ -544,7 +512,7 @@ export default function MoneyInsightsSection({
                       >
                         <span className="font-medium">{cat.category}</span>
                         <span className="font-mono font-bold">
-                          {formatINRClean(cat.monthlyAvg)}/mo
+                          {mask(formatINRClean(cat.monthlyAvg))}/mo
                         </span>
                       </div>
                     ))}
@@ -554,7 +522,7 @@ export default function MoneyInsightsSection({
             )}
 
             {/* Recurring vs One-off + Biggest Single Expenses */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
               <div
                 className="rounded-2xl p-5 sm:p-6 border border-[var(--app-border)] space-y-4"
                 style={{ backgroundColor: "var(--app-card)" }}
@@ -575,22 +543,22 @@ export default function MoneyInsightsSection({
                     className="h-full bg-amber-500"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
                     <div className="text-[var(--app-muted)] font-semibold">Recurring</div>
-                    <div className="text-base font-extrabold font-mono text-sky-500 mt-0.5">
-                      {formatINRClean(data.recurringVsOneOff.recurringAmount)} (
+                    <div className="text-base font-extrabold font-mono text-sky-500 mt-0.5 whitespace-nowrap">
+                      {mask(formatINRClean(data.recurringVsOneOff.recurringAmount))} (
                       {data.recurringVsOneOff.recurringPct.toFixed(0)}%)
                     </div>
-                    <div className="text-[11px] text-[var(--app-muted)] truncate mt-0.5">
+                    <div className="text-[11px] text-[var(--app-muted)] line-clamp-1 mt-0.5" title={data.recurringVsOneOff.recurringTopTitles.join(", ") || undefined}>
                       {data.recurringVsOneOff.recurringTopTitles.join(", ") ||
                         `${data.recurringVsOneOff.recurringCount} items`}
                     </div>
                   </div>
                   <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
                     <div className="text-[var(--app-muted)] font-semibold">One-off</div>
-                    <div className="text-base font-extrabold font-mono text-amber-500 mt-0.5">
-                      {formatINRClean(data.recurringVsOneOff.oneOffAmount)} (
+                    <div className="text-base font-extrabold font-mono text-amber-500 mt-0.5 whitespace-nowrap">
+                      {mask(formatINRClean(data.recurringVsOneOff.oneOffAmount))} (
                       {data.recurringVsOneOff.oneOffPct.toFixed(0)}%)
                     </div>
                     <div className="text-[11px] text-[var(--app-muted)] mt-0.5">
@@ -633,7 +601,7 @@ export default function MoneyInsightsSection({
                           </div>
                         </div>
                         <span className="font-mono font-bold text-rose-500 shrink-0">
-                          {formatINRClean(exp.amount)}
+                          {mask(formatINRClean(exp.amount))}
                         </span>
                       </div>
                     ))}
@@ -650,14 +618,14 @@ export default function MoneyInsightsSection({
               <button
                 type="button"
                 onClick={() => setLifetimeOpen((o) => !o)}
-                className="w-full p-5 flex items-center justify-between cursor-pointer hover:bg-[var(--app-card-hover)]"
+                className="w-full p-5 flex flex-wrap items-center justify-between gap-2 cursor-pointer hover:bg-[var(--app-card-hover)]"
               >
                 <div className="flex items-center gap-2 text-sm font-bold text-[var(--app-fg)]">
                   {lifetimeOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                   <span>Lifetime Totals</span>
                 </div>
                 <div className="text-xs font-mono text-[var(--app-muted)]">
-                  Saved {formatINRClean(data.lifetimeTotals.saved)} (
+                  Saved {mask(formatINRClean(data.lifetimeTotals.saved))} (
                   {data.lifetimeTotals.savingsRatePct.toFixed(0)}% savings rate)
                 </div>
               </button>
@@ -668,25 +636,25 @@ export default function MoneyInsightsSection({
                     <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
                       <div className="text-[var(--app-muted)]">Lifetime Income</div>
                       <div className="text-base font-extrabold font-mono text-emerald-500 mt-0.5">
-                        {formatINRClean(data.lifetimeTotals.income)}
+                        {mask(formatINRClean(data.lifetimeTotals.income))}
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
                       <div className="text-[var(--app-muted)]">Lifetime Expenses</div>
                       <div className="text-base font-extrabold font-mono text-rose-500 mt-0.5">
-                        {formatINRClean(data.lifetimeTotals.expenses)}
+                        {mask(formatINRClean(data.lifetimeTotals.expenses))}
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
                       <div className="text-[var(--app-muted)]">Lifetime Invested</div>
                       <div className="text-base font-extrabold font-mono text-sky-500 mt-0.5">
-                        {formatINRClean(data.lifetimeTotals.invested)}
+                        {mask(formatINRClean(data.lifetimeTotals.invested))}
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
                       <div className="text-[var(--app-muted)]">Lifetime Saved</div>
                       <div className="text-base font-extrabold font-mono mt-0.5">
-                        {formatINRClean(data.lifetimeTotals.saved)}
+                        {mask(formatINRClean(data.lifetimeTotals.saved))}
                       </div>
                     </div>
                   </div>
@@ -723,17 +691,17 @@ export default function MoneyInsightsSection({
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
               label="From"
-              type="month"
               value={customFrom}
+              options={monthSelectOptions}
               onChange={(e) => setCustomFrom(e.target.value)}
             />
-            <Input
+            <Select
               label="To"
-              type="month"
               value={customTo}
+              options={monthSelectOptions}
               onChange={(e) => setCustomTo(e.target.value)}
             />
           </div>
@@ -744,6 +712,10 @@ export default function MoneyInsightsSection({
             <Button
               variant="primary"
               onClick={() => {
+                if (customFrom > customTo) {
+                  setCustomFrom(customTo);
+                  setCustomTo(customFrom);
+                }
                 setPeriod("custom");
                 setCustomModalOpen(false);
               }}
@@ -762,21 +734,23 @@ export default function MoneyInsightsSection({
         description="Select categories to include across expenses, income, and investments."
       >
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setSelectedCategories([])}
-              className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
-            >
-              Select all (clear filter)
-            </button>
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-[var(--app-muted)]">
               {selectedCategories.length === 0
-                ? "All categories active"
+                ? "Showing all categories (check any below to filter)"
                 : `${selectedCategories.length} selected`}
             </span>
+            {selectedCategories.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategories([])}
+                className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
+              >
+                Reset filter
+              </button>
+            )}
           </div>
-          <div className="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto">
+          <div className="grid grid-cols-2 gap-2 max-h-80 overflow-y-auto pr-1">
             {(data?.availableCategories || []).map((cat) => {
               const checked = selectedCategories.includes(cat);
               return (

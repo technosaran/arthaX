@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, AlertTriangle, CheckCircle2, Clock, ChevronDown, Activity, SlidersHorizontal } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -44,8 +44,6 @@ interface SettingsIntegrationsHeaderProps {
   gmailConnected: boolean;
   zerodhaConnected: boolean;
   zerodhaConfigured: boolean;
-  binanceConnected: boolean;
-  binanceAssetsCount: number;
   telegramLinked: boolean;
   recentJobs?: AutomationRecentJob[];
   notifPrefs: NotificationPreferencesState;
@@ -64,8 +62,6 @@ export function SettingsIntegrationsHeader({
   gmailConnected,
   zerodhaConnected,
   zerodhaConfigured,
-  binanceConnected,
-  binanceAssetsCount,
   telegramLinked,
   recentJobs,
   notifPrefs,
@@ -73,7 +69,7 @@ export function SettingsIntegrationsHeader({
   onChangeNotifPrefs,
   onSaveNotifPrefs,
 }: SettingsIntegrationsHeaderProps) {
-  const anyConnected = gmailConnected || zerodhaConnected || binanceConnected || telegramLinked;
+  const anyConnected = gmailConnected || zerodhaConnected || telegramLinked;
   const [outboxJobs, setOutboxJobs] = useState<OutboxJobItem[]>([]);
   const [outboxSummary, setOutboxSummary] = useState<{
     queued: number;
@@ -181,9 +177,6 @@ export function SettingsIntegrationsHeader({
           </Badge>
           <Badge variant={zerodhaConnected ? "emerald" : zerodhaConfigured ? "amber" : "neutral"} size="xs">
             Kite: {zerodhaConnected ? "On" : zerodhaConfigured ? "Saved" : "Off"}
-          </Badge>
-          <Badge variant={binanceConnected ? "emerald" : "neutral"} size="xs">
-            Binance: {binanceConnected ? `${binanceAssetsCount}` : "Off"}
           </Badge>
           <Badge variant={telegramLinked ? "emerald" : "neutral"} size="xs">
             Telegram: {telegramLinked ? "On" : "Off"}

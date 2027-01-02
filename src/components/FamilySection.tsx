@@ -1159,53 +1159,6 @@ export default function FamilySection() {
       </div>
       )}
 
-      {/* Helpful Context Banner when selected month has ₹0 but historical transfers exist */}
-      {!loading && !isAllTime && displayedFamilyExpenses.length === 0 && latestActivitySummary && (
-        <div
-          className="mb-6 p-3.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-        >
-          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-            <Calendar size={15} className="text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
-            <span className="text-[var(--app-fg)] leading-relaxed">
-              No transfers logged in <strong>{monthDisplayTitle}</strong> yet — your latest family support was{" "}
-              <strong className="font-mono text-emerald-400">{formatINR(latestActivitySummary.total)}</strong> in{" "}
-              <strong>{latestActivitySummary.displayMonth}</strong> ({latestActivitySummary.allTimeCount} total{" "}
-              {latestActivitySummary.allTimeCount === 1 ? "transfer" : "transfers"} across all time:{" "}
-              <strong className="font-mono">{formatINR(latestActivitySummary.allTimeTotal)}</strong>).
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-auto">
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                setIsAllTime(false);
-                setSelectedMonthYear(latestActivitySummary.month);
-              }}
-            >
-              Jump to {latestActivitySummary.displayMonth}
-            </Button>
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={() => setIsAllTime(true)}
-            >
-              View All Time
-            </Button>
-            {members.length > 0 && (
-              <Button
-                variant="primary"
-                size="xs"
-                icon={<Send size={11} />}
-                onClick={() => openTransferModal()}
-              >
-                Send Money
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Row 2: Charts (Line Chart + Donut Chart) */}
       {members.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-8">
@@ -1915,7 +1868,7 @@ export default function FamilySection() {
               <StatCard
                 title="Transfers Recorded"
                 value={`${historyStats.count} Transactions`}
-                subtitle="Reconciled ledger vouchers"
+                subtitle="Verified transfer records"
                 icon={<FileText size={14} />}
                 iconColor="sky"
               />

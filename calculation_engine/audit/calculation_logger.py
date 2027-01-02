@@ -213,17 +213,6 @@ def _read_redis_dlq(key_name: str = _REDIS_DLQ_KEY) -> List[Dict[str, Any]]:
     return out
 
 
-def _clear_redis_dlq(count: int) -> None:
-    if count <= 0:
-        return
-    creds = _get_redis_dlq_creds()
-    if not creds:
-        return
-    ok, _res = _exec_redis_cmd(creds, ["LTRIM", _REDIS_DLQ_KEY, count, -1])
-    if not ok:
-        _AUDIT_LOG.warning("Failed trimming drained Redis DLQ records")
-
-
 _LUA_RENEW_LEASE = (
     "if redis.call('get', KEYS[1]) == ARGV[1] then "
     "return redis.call('expire', KEYS[1], tonumber(ARGV[2])) "

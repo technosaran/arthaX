@@ -5,7 +5,6 @@ and EWMA/Income-Aware Cash Runway Forecasting.
 
 from datetime import date
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
 
 from calculation_engine.intelligence.classifier import classifier
 from calculation_engine.intelligence.ml_classifier import ml_classifier

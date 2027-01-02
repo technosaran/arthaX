@@ -35,7 +35,6 @@ export interface AnalyticsSummary {
     netWorth: number;
     accountsCount: number;
     currency: "INR";
-    currencyPolicy?: "STRICT_INR_USD_SEPARATED" | "INR_CRYPTO_CONSOLIDATED";
     breakdown?: {
       liquidCash: number;
       stocks: number;
@@ -87,12 +86,6 @@ export interface AnalyticsSummary {
     };
     staleWarnings: string[];
   };
-  usdPortfolio: {
-    cryptoUsd: number;
-    assetsCount: number;
-    currency: "USD";
-  };
-  netWorthConsolidatedInr?: number | null;
   usdInrRate?: number | null;
   fxAvailable?: boolean;
   valuationMetadata?: {
@@ -248,7 +241,6 @@ async function handleAnalytics({
         mfRes,
         bondsRes,
         bullionRes,
-        cryptoRes,
         snapshotsRes,
         realEstateResult,
         retirementResult,
@@ -313,10 +305,6 @@ async function handleAnalytics({
         supabaseAdmin
           .from("bullion_holdings")
           .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, updated_at")
-          .eq("user_id", userId!),
-        supabaseAdmin
-          .from("crypto_holdings")
-          .select("asset, total_value_usd, updated_at")
           .eq("user_id", userId!),
         (async () => {
           try {
@@ -428,7 +416,6 @@ async function handleAnalytics({
       if (mfRes?.error) throw mfRes.error;
       if (bondsRes?.error) throw bondsRes.error;
       if (bullionRes?.error) throw bullionRes.error;
-      if (cryptoRes?.error) throw cryptoRes.error;
 
       const allSixMoExpenses = histExpensesPagedRes.data || [];
       const expensesRes = {
@@ -582,12 +569,6 @@ async function handleAnalytics({
           })
         );
       }
-
-      // Strict Currency Separation: Crypto holdings remain strictly USD and are never converted/mixed into INR totals.
-      const cryptoUsdTotal = cryptoRes?.data
-        ? sumMoney(cryptoRes.data.map((c) => c.total_value_usd || 0))
-        : 0;
-      const cryptoAssetsCount = cryptoRes?.data?.length || 0;
 
       const realEstateRows = realEstateResult.rows;
       const retirementRows = retirementResult.rows;
@@ -876,9 +857,6 @@ async function handleAnalytics({
       if (bullionAnyFallback) {
         staleWarnings.push("Bullion valuation uses cached or cost-basis fallback.");
       }
-      if (cryptoAssetsCount > 0 && !fxRateRes.fxAvailable) {
-        staleWarnings.push("USD/INR FX feed unavailable; USD crypto holdings remain strictly separated.");
-      }
 
       if (loansResult.status === "ERROR") {
         degradedSources.push("loans");
@@ -930,9 +908,7 @@ async function handleAnalytics({
       }));
 
       const incompleteData = degradedSources.length > 0 || mfUnavailableCount > 0 || bondsUnavailableCount > 0;
-      const isHardStale =
-        !incompleteData &&
-        (staleAssetsCount > 0 || (cryptoAssetsCount > 0 && (!fxRateRes.fxAvailable || fxRateRes.isFallback)));
+      const isHardStale = !incompleteData && staleAssetsCount > 0;
       const sourceAvailability: Record<string, OptionalSourceStatus> = {
         accounts: "AVAILABLE",
         expenses: "AVAILABLE",
@@ -942,7 +918,6 @@ async function handleAnalytics({
         mutualFunds: "AVAILABLE",
         bonds: "AVAILABLE",
         bullion: "AVAILABLE",
-        crypto: "AVAILABLE",
         realEstate: realEstateResult.status,
         retirement: retirementResult.status,
         loans: loansResult.status,
@@ -1073,7 +1048,6 @@ async function handleAnalytics({
           netWorth,
           accountsCount: mappedAccounts.length,
           currency: "INR",
-          currencyPolicy: "STRICT_INR_USD_SEPARATED",
           breakdown: {
             liquidCash: liquidAssets,
             stocks: stocksValuation,
@@ -1132,15 +1106,6 @@ async function handleAnalytics({
           },
           staleWarnings,
         },
-        usdPortfolio: {
-          cryptoUsd: cryptoUsdTotal,
-          assetsCount: cryptoAssetsCount,
-          currency: "USD",
-        },
-        netWorthConsolidatedInr:
-          fxRateRes.fxAvailable && fxRateRes.rate !== null && fxRateRes.rate > 0
-            ? addMoney(netWorth, mulMoney(cryptoUsdTotal, fxRateRes.rate))
-            : null,
         usdInrRate: fxRateRes.rate,
         fxAvailable: fxRateRes.fxAvailable,
         valuationMetadata: {
@@ -1223,7 +1188,6 @@ async function handleAnalytics({
             real_estate: realEstateValuation,
             retirement: retirementCorpus,
             liabilities: totalLiabilities,
-            crypto_usd: cryptoUsdTotal,
             snapshot_date: todayStr,
           };
 

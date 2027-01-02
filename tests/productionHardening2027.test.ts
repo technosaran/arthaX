@@ -142,7 +142,6 @@ describe("Production Hardening 2027 Regression Suite", () => {
       "MUTUAL_FUNDS",
       "BONDS",
       "BULLION",
-      "CRYPTO",
       "TAX",
     ]);
 

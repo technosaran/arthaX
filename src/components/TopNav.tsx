@@ -14,7 +14,6 @@ import {
   Moon,
   RefreshCw,
   Lock,
-  Calculator,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { NAV_ITEMS, resolveSidebarNavId } from "@/components/Sidebar";
@@ -100,35 +99,12 @@ export default function TopNav({
   const avatarError = Boolean(googleAvatarUrl && failedAvatarUrl === googleAvatarUrl);
   const initials = computeInitials(displayName);
 
-  const SUB_TAB_LABELS: Record<string, string> = {
-    income: "Income",
-    expenses: "Expenses",
-    "money-insights": "Insights",
-    ledger: "Passbook & Ledger",
-    allocation: "Allocation & SIP",
-    snapshots: "Snapshots",
-    stocks: "Stocks",
-    fno: "Futures & Options",
-    forex: "Forex",
-    bonds: "Bonds & FDs",
-    "gold-silver": "Gold & Silver",
-    "wealth-vault": "Real Estate & EPF",
-    essentials: "Protection & Runway",
-    tax: "Tax Overview",
-    "tax-harvesting": "Tax Harvesting",
-    calculators: "Calculators",
-    profile: "Account Profile",
-  };
   const resolvedNavId = resolveSidebarNavId(activeTab);
   const activeNavMeta = NAV_ITEMS.find((item) => item.id === resolvedNavId);
   const activeLabel =
-    SUB_TAB_LABELS[activeTab] || activeNavMeta?.label || "Dashboard";
+    activeTab === "profile" ? "Account Profile" : activeNavMeta?.label || "Dashboard";
   const activeSection =
-    activeTab === "profile"
-      ? "Workspace"
-      : activeTab === "calculators"
-      ? "Planning & Tax"
-      : activeNavMeta?.section || "Overview";
+    activeTab === "profile" ? "Workspace" : activeNavMeta?.section || "Overview";
 
   const togglePrivacyMask = useCallback(() => {
     const isMasked = toggleGlobalPrivacy();
@@ -185,7 +161,7 @@ export default function TopNav({
             ? `Zerodha (${outcome.zerodhaItemsSynced} items)`
             : "Zerodha";
         }
-        return "Binance";
+        return "Sync";
       });
 
       const syncedSummary = providerLabels.join(", ");
@@ -294,22 +270,6 @@ export default function TopNav({
           </button>
         )}
 
-        {/* Quick Financial Calculators Button */}
-        <button
-          type="button"
-          onClick={() => setActiveTab("calculators")}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus ${
-            activeTab === "calculators"
-              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-              : "border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] opacity-90"
-          }`}
-          title="Financial Calculators (SIP, XIRR, EMI, Retirement)"
-          aria-label="Open financial calculators"
-          aria-pressed={activeTab === "calculators"}
-        >
-          <Calculator aria-hidden="true" size={14} />
-        </button>
-
         {/* Master Sync / Refresh All Button */}
         <button
           type="button"
@@ -318,8 +278,8 @@ export default function TopNav({
           className="w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus disabled:opacity-60 disabled:cursor-wait"
           title={
             isMasterSyncing
-              ? "Master Sync in progress..."
-              : "Master Sync: Sync Email, Zerodha, Binance & refresh all data"
+              ? "Sync in progress..."
+              : "Sync All: Sync Email, Zerodha & refresh all data"
           }
           aria-label="Master sync all accounts and data"
         >

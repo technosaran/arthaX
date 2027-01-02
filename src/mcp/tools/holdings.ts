@@ -1,7 +1,7 @@
 /**
  * Portfolio Holdings Tool for arthaX MCP Server
- * Exposes multi-asset investment holdings (Stocks, Mutual Funds, Bullion, Bonds, Crypto)
- * enriched with live cached market quotes and purity-adjusted bullion valuations.
+ * Exposes multi-asset investment holdings (Stocks, Mutual Funds, Gold & Silver, Bonds)
+ * enriched with live cached market quotes and purity-adjusted valuations.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -14,7 +14,7 @@ import {
 } from "../../lib/backend/marketValuation";
 import { mulMoney, roundMoney, subMoney } from "../../utils/money";
 
-export type AssetClassFilter = "all" | "stocks" | "mutual_funds" | "bullion" | "bonds" | "crypto";
+export type AssetClassFilter = "all" | "stocks" | "mutual_funds" | "bullion" | "bonds";
 
 export interface HoldingsToolResult {
   stocks?: Array<{
@@ -64,15 +64,6 @@ export interface HoldingsToolResult {
     currentPrice: number;
     currentValue: number;
     isPriceFallback: boolean;
-  }>;
-  crypto?: Array<{
-    id?: string;
-    symbol: string;
-    asset: string;
-    totalQuantity: number;
-    currentPriceUsd: number;
-    totalValueUsd: number;
-    currency: "USD";
   }>;
 }
 
@@ -245,29 +236,6 @@ export async function handleGetHoldings(
         currentPrice: Number(bo.current_price || bo.avg_buy_price || 0),
         currentValue: mulMoney(Number(bo.quantity || 0), Number(bo.current_price || bo.avg_buy_price || 0)),
         isPriceFallback: !(Number(bo.current_price) > 0),
-      }));
-  }
-
-  if (assetClass === "all" || assetClass === "crypto") {
-    const { data: crypto, error } = await db.from("crypto_holdings").select("*").eq("user_id", userId);
-    if (error) throw new Error(`Failed to fetch crypto: ${error.message}`);
-    result.crypto = ((crypto || []) as Array<{
-      id?: string;
-      asset?: string | null;
-      symbol?: string | null;
-      total_quantity?: number | string | null;
-      current_price_usd?: number | string | null;
-      total_value_usd?: number | string | null;
-    }>)
-      .filter((c) => Number(c.total_quantity || 0) > 0)
-      .map((c) => ({
-        id: c.id,
-        symbol: c.asset || c.symbol || "CRYPTO",
-        asset: c.asset || c.symbol || "CRYPTO",
-        totalQuantity: Number(c.total_quantity || 0),
-        currentPriceUsd: Number(c.current_price_usd || 0),
-        totalValueUsd: Number(c.total_value_usd || 0),
-        currency: "USD",
       }));
   }
 

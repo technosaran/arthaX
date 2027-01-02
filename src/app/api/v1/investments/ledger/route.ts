@@ -7,7 +7,7 @@ import { computeTradeAmounts } from "@/utils/investmentLedger";
 
 export interface UnifiedInvestmentLedgerEntry {
   id: string;
-  assetClass: "STOCK" | "MUTUAL_FUND" | "BOND" | "BULLION" | "CRYPTO" | "FNO";
+  assetClass: "STOCK" | "MUTUAL_FUND" | "BOND" | "BULLION" | "FNO";
   instrument: string;
   type: string;
   quantity: number;
@@ -54,10 +54,9 @@ export const GET = createApiRoute({
       safeSelect("mutual_fund_transactions"),
       safeSelect("bond_transactions"),
       safeSelect("bullion_transactions"),
-      safeSelect("crypto_trades"),
       safeSelect("fno_trades"),
     ]);
-    const [stocksRes, mfRes, bondRes, bullionRes, cryptoRes, fnoRes] = allOutcomes;
+    const [stocksRes, mfRes, bondRes, bullionRes, fnoRes] = allOutcomes;
 
     if (stocksRes.status === "ERROR" || allOutcomes.every((o) => o.status !== "AVAILABLE")) {
       return apiError("Failed to aggregate investment ledger.", "DATABASE_ERROR", 500, undefined, req);
@@ -178,32 +177,6 @@ export const GET = createApiRoute({
         currency: "INR",
         date: String(r.transaction_date || r.created_at || "").slice(0, 10),
         notes: typeof r.notes === "string" ? r.notes : null,
-      });
-    }
-
-    for (const r of cryptoRes.data) {
-      const q = Number(r.qty || 0);
-      const p = Number(r.price || 0);
-      const side = r.is_buyer === true || String(r.side || "").toUpperCase() === "BUY" ? "BUY" : "SELL";
-      const calc = computeTradeAmounts({
-        type: side,
-        quantity: q,
-        price: p,
-        charges: r.commission as number | string | null | undefined,
-      });
-      entries.push({
-        id: `cry_${r.id}`,
-        assetClass: "CRYPTO",
-        instrument: String(r.symbol || "CRYPTO"),
-        type: side,
-        quantity: q,
-        unitPrice: p,
-        amount: calc.grossAmount,
-        netAmount: calc.netAmount,
-        charges: calc.charges,
-        currency: "USD",
-        date: String(r.executed_at || r.created_at || "").slice(0, 10),
-        notes: null,
       });
     }
 

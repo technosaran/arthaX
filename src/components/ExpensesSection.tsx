@@ -57,7 +57,7 @@ import {
 } from "@/utils/monthUtils";
 import { fetchTransactionsPage, fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { useAnalyticsQuery } from "@/hooks/usePortfolioQueries";
-import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { isFamilyTransfer, isTransferOrExcludedExpense } from "@/utils/expenseFilter";
 import {
   detectRecurringReviewCandidates,
   extractRuleSuggestionFromExpense,
@@ -96,7 +96,9 @@ interface AccountItem {
   classification?: "asset" | "liability";
 }
 
-const EXPENSE_CATEGORIES: string[] = [...MASTER_EXPENSE_CATEGORIES];
+const EXPENSE_CATEGORIES: string[] = MASTER_EXPENSE_CATEGORIES.filter(
+  (c) => c !== "Family & Child Care"
+);
 
 const CATEGORY_COLORS: Record<string, string> = {
   ...BUDGET_CATEGORY_COLORS,
@@ -117,10 +119,12 @@ export default function ExpensesSection() {
   // Synchronous Tier 1 & 2 Local Cache load (0ms latency)
   const initialExpenses = useMemo(() => {
     const raw = getFromLocalCache<ExpenseItem[]>(redisExpensesKey) || [];
-    return raw.map((item) => ({
-      ...item,
-      category: normalizeCategoryName(item.category),
-    }));
+    return raw
+      .filter((item) => !isFamilyTransfer(item))
+      .map((item) => ({
+        ...item,
+        category: normalizeCategoryName(item.category),
+      }));
   }, [redisExpensesKey]);
 
   const initialAccounts = useMemo(() => {
@@ -408,17 +412,19 @@ export default function ExpensesSection() {
   }, [user, redisAccountsKey]);
 
   const mapRawExpenses = useCallback((rows: Record<string, unknown>[]): ExpenseItem[] => {
-    return rows.map((item) => ({
-      id: String(item.id),
-      title: String(item.title || ""),
-      amount: Number(item.amount) || 0,
-      category: normalizeCategoryName(String(item.category || "Other")),
-      account_id: item.account_id ? String(item.account_id) : null,
-      expense_date: String(item.expense_date || item.date || ""),
-      notes: item.notes ? String(item.notes) : null,
-      tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
-      created_at: item.created_at ? String(item.created_at) : undefined,
-    }));
+    return rows
+      .map((item) => ({
+        id: String(item.id),
+        title: String(item.title || ""),
+        amount: Number(item.amount) || 0,
+        category: normalizeCategoryName(String(item.category || "Other")),
+        account_id: item.account_id ? String(item.account_id) : null,
+        expense_date: String(item.expense_date || item.date || ""),
+        notes: item.notes ? String(item.notes) : null,
+        tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
+        created_at: item.created_at ? String(item.created_at) : undefined,
+      }))
+      .filter((item) => !isFamilyTransfer(item));
   }, []);
 
   // 2. Fetch Expenses (paginated window: 100 rows per page + server filters)
@@ -456,8 +462,10 @@ export default function ExpensesSection() {
 
       let servedFromCache = false;
       if (!shouldBypassCache) {
-        const cached = getFromLocalCache<ExpenseItem[]>(redisExpensesKey);
-        if (cached && Array.isArray(cached) && cached.length > 0) {
+        const cached = (getFromLocalCache<ExpenseItem[]>(redisExpensesKey) || []).filter(
+          (item) => !isFamilyTransfer(item)
+        );
+        if (cached.length > 0) {
           setExpenses(cached);
           setLoading(false);
           servedFromCache = true;
@@ -907,10 +915,17 @@ export default function ExpensesSection() {
         if (!res.ok || !json?.success) {
           showToast("Expense Record Failed", extractApiErrorMessage(json, "Failed to log expense."), "error");
         } else {
-          if (category === "Family & Child Care" || parsedTags.includes("family") || parsedTags.includes("family_support")) {
+          const createdPayload =
+            json && typeof json === "object" && "data" in json
+              ? (json as { data?: { spending_sync?: unknown } }).data
+              : undefined;
+          if (
+            Boolean(createdPayload?.spending_sync) ||
+            isFamilyTransfer({ title: title.trim(), category, notes: notes.trim(), tags: parsedTags })
+          ) {
             showToast(
               "Family Transfer Logged",
-              `Recorded ${title.trim()} (${formatINR(parsedAmount)}) and synced with Family & Ledger.`,
+              `Recorded ${title.trim()} (${formatINR(parsedAmount)}) in Family Vault & All Ledger (excluded from Expenses).`,
               "success"
             );
           } else {
@@ -1002,6 +1017,7 @@ export default function ExpensesSection() {
   // Count of items in active time window that still need categorization review
   const needsReviewCount = useMemo(() => {
     return expenses.filter((item) => {
+      if (isFamilyTransfer(item)) return false;
       if (!isAllTime && (!item.expense_date || !item.expense_date.startsWith(selectedMonthYear))) {
         return false;
       }
@@ -1011,7 +1027,7 @@ export default function ExpensesSection() {
 
   // Recurring uncategorized / P2P payees detected across months (e.g., rent to a person, regular local shop)
   const recurringCandidates = useMemo(() => {
-    return detectRecurringReviewCandidates(expenses).filter(
+    return detectRecurringReviewCandidates(expenses.filter((item) => !isFamilyTransfer(item))).filter(
       (c) => !dismissedCandidateKeys.has(c.key)
     );
   }, [expenses, dismissedCandidateKeys]);
@@ -1019,6 +1035,11 @@ export default function ExpensesSection() {
   // Filter displayed expenses by month and search/category filters
   const displayedExpenses = useMemo(() => {
     return expenses.filter((item) => {
+      // Family transactions are managed in Family Vault and never appear as expenses
+      if (isFamilyTransfer(item)) {
+        return false;
+      }
+
       // 1. Month filter
       if (!isAllTime) {
         if (!item.expense_date || !item.expense_date.startsWith(selectedMonthYear)) {
@@ -1133,9 +1154,8 @@ export default function ExpensesSection() {
 
     expenses.forEach((item) => {
       if (item.expense_date) {
+        if (isTransferOrExcludedExpense(item)) return;
         const net = getSignedNetExpenseAmount(item);
-        const sem = parseExpenseSemantics(item);
-        if (sem.excludeFromCashflow) return;
         const itemKey = item.expense_date.substring(0, 7);
         const target = months.find((m) => m.key === itemKey);
         if (target) {
@@ -1350,9 +1370,9 @@ export default function ExpensesSection() {
             subtitle={<>Avg: <span className="privacy-mask">{formatINR(averageExpense)}</span> • Peak: <span className="privacy-mask">{formatINR(maxExpense)}</span></>}
           />
 
-          {/* Card 4: Daily Burn Rate */}
+          {/* Card 4: Avg Daily Spend */}
           <StatCard
-            title="Daily Burn Rate"
+            title="Avg Daily Spend"
             value={
               <span className="text-amber-400 inline-flex items-baseline gap-0.5 flex-wrap">
                 <span>{formatINR(dailyBurnRate)}</span>
@@ -1363,8 +1383,8 @@ export default function ExpensesSection() {
             iconColor="amber"
             subtitle={
               isAllTime
-                ? "All-time average burn pace"
-                : `Paced across active days in ${monthDisplayTitle}`
+                ? "All-time daily average"
+                : `Average per day in ${monthDisplayTitle}`
             }
           />
         </div>
@@ -1415,7 +1435,7 @@ export default function ExpensesSection() {
               </div>
             ) : (
               <InteractiveDonutChart
-                totalLabel="Total Burn"
+                totalLabel="Total Spent"
                 totalValue={totalExpenses}
                 segments={donutSegments}
                 formatter={formatINR}
@@ -2067,7 +2087,7 @@ const ExpenseRowItem = memo(function ExpenseRowItem({
             <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
               {display.displaySubtitle}
             </p>
-            {(anomalyInfo || isFamilyTransfer(item) || sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow || display.visibleTags.length > 0) && (
+            {(anomalyInfo || sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow || display.visibleTags.length > 0) && (
               <div className="flex flex-wrap items-center gap-1 mt-1">
                 {sem.hasSplits && (
                   <span
@@ -2088,11 +2108,6 @@ const ExpenseRowItem = memo(function ExpenseRowItem({
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-400 border border-zinc-500/30 text-[9px] font-bold uppercase">
                     <EyeOff size={9} />
                     Excluded
-                  </span>
-                )}
-                {isFamilyTransfer(item) && (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
-                    Family
                   </span>
                 )}
                 {anomalyInfo && (
@@ -2264,11 +2279,6 @@ const ExpenseRowItem = memo(function ExpenseRowItem({
             >
               {item.category}
             </span>
-            {isFamilyTransfer(item) && (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
-                Family
-              </span>
-            )}
             <span className="text-[10px] font-mono text-[var(--app-muted)] flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
               <BankLogo name={account?.name || "Cash"} size={11} />
               <span>{account?.name || "Cash in Hand"}</span>

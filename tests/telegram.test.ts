@@ -447,7 +447,7 @@ describe("Telegram Integration Suite", () => {
       expect(overview).toContain("Bank &amp; Cash Accounts:</b> ₹1,25,000.00");
       expect(overview).toContain("Indian Equities (Stocks):</b> ₹3,40,000.00");
       expect(overview).toContain("Mutual Funds &amp; SIPs:</b> ₹2,10,000.00");
-      expect(overview).toContain("Bullion (Gold &amp; Silver):</b> ₹1,85,000.00");
+      expect(overview).toContain("Gold &amp; Silver:</b> ₹1,85,000.00");
       expect(overview).toContain("8,60,000.00");
     });
 

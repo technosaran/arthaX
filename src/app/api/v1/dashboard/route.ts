@@ -29,7 +29,6 @@ export const GET = createApiRoute({
       expensesRes,
       incomeRes,
       transfersRes,
-      cryptoRes,
       stocksRes,
       mfRes,
       bondsRes,
@@ -70,10 +69,6 @@ export const GET = createApiRoute({
         .eq("user_id", userId!)
         .order("transfer_date", { ascending: false })
         .limit(50),
-      supabaseAdmin
-        .from("crypto_holdings")
-        .select("asset, total_value_usd")
-        .eq("user_id", userId!),
       supabaseAdmin
         .from("stock_holdings")
         .select("symbol, exchange, quantity, avg_buy_price")
@@ -136,14 +131,12 @@ export const GET = createApiRoute({
         expenses: expensesData,
         income: incomeData,
         transfers: transfersRes.data || [],
-        crypto_holdings: cryptoRes.error ? null : cryptoRes.data || [],
         stock_holdings: stocksRes.error ? null : stocksRes.data || [],
         mutual_fund_holdings: mfRes.error ? null : mfRes.data || [],
         bond_holdings: bondsRes.error ? null : bondsRes.data || [],
         bullion_holdings: bullionRes.error ? null : bullionRes.data || [],
         family_goals: goalsRes.error ? null : goalsRes.data || [],
         sliceErrors: {
-          crypto: sliceError(cryptoRes.error),
           stocks: sliceError(stocksRes.error),
           mutualFunds: sliceError(mfRes.error),
           bonds: sliceError(bondsRes.error),

@@ -31,20 +31,34 @@ export interface CashflowIncomeLike {
 export function isFamilyTransfer(item: TransactionLike): boolean {
   if (!item) return false;
 
-  // 1. Check tags array
+  // 1. Check tags array (case-insensitive)
   if (item.tags && Array.isArray(item.tags)) {
-    if (item.tags.includes("family") || item.tags.includes("family_support")) {
+    const hasFamilyTag = item.tags.some((t) => {
+      const lower = String(t || "").trim().toLowerCase();
+      return (
+        lower === "family" ||
+        lower === "family_support" ||
+        lower.startsWith("family_member:")
+      );
+    });
+    if (hasFamilyTag) {
       return true;
     }
   }
 
-  // 2. Check title prefix or patterns
+  // 2. Check category
+  const cat = (item.category || "").toLowerCase().trim();
+  if (cat === "family & child care" || cat === "family support" || cat === "family") {
+    return true;
+  }
+
+  // 3. Check title prefix or patterns
   const title = (item.title || "").toLowerCase().trim();
   if (title.startsWith("money sent to") || title.includes("money sent to")) {
     return true;
   }
 
-  // 3. Check notes for family transfer indicators
+  // 4. Check notes for family transfer indicators
   const notes = (item.notes || "").toLowerCase().trim();
   if (notes.includes("family support transfer") || notes.includes("family allowance")) {
     return true;
@@ -64,6 +78,9 @@ export function isTransferOrExcludedExpense(e: CashflowExpenseLike): boolean {
     return true;
   }
   if (e.transfer_id) {
+    return true;
+  }
+  if (isFamilyTransfer(e)) {
     return true;
   }
   const tags = Array.isArray(e.tags) ? e.tags : [];

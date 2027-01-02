@@ -138,10 +138,10 @@ describe("Dashboard, Family & User Settings BFF API Routes", () => {
             recorders
           );
         }
-        if (table === "crypto_holdings") {
+        if (table === "bullion_holdings") {
           return createChain(
             table,
-            { data: null, error: { code: "42P01", message: 'relation "crypto_holdings" does not exist' } },
+            { data: null, error: { code: "42P01", message: 'relation "bullion_holdings" does not exist' } },
             recorders
           );
         }
@@ -153,8 +153,8 @@ describe("Dashboard, Family & User Settings BFF API Routes", () => {
       const json = await res.json();
       expect(json.success).toBe(true);
       expect(json.data.accounts).toHaveLength(1);
-      expect(json.data.crypto_holdings).toBeNull();
-      expect(json.data.sliceErrors.crypto).toBe(false);
+      expect(json.data.bullion_holdings).toBeNull();
+      expect(json.data.sliceErrors.bullion).toBe(false);
       for (const rec of recorders) {
         expect(rec.eqFilters).toContainEqual(["user_id", "user-123"]);
       }

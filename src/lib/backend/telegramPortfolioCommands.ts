@@ -19,13 +19,12 @@ export async function handleTelegramPortfolioQuery(params: {
   webAppUrl: string;
 }) {
   const { userId, chatId, userName, voicePrefix, webAppUrl } = params;
-  const [accountsRes, stocksRes, mfRes, bondsRes, bullionRes, cryptoRes] = await Promise.all([
+  const [accountsRes, stocksRes, mfRes, bondsRes, bullionRes] = await Promise.all([
     supabaseAdmin.from("accounts").select("balance, type, classification, is_active, archived_at").eq("user_id", userId),
     supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price, current_price").eq("user_id", userId),
     supabaseAdmin.from("mutual_fund_holdings").select("invested_amount, units, current_nav, avg_nav").eq("user_id", userId),
     supabaseAdmin.from("bond_holdings").select("quantity, avg_buy_price, invested_amount, current_price, face_value").eq("user_id", userId),
     supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal, current_rate_per_gram").eq("user_id", userId),
-    supabaseAdmin.from("crypto_holdings").select("total_value_usd, total_quantity, current_price_usd").eq("user_id", userId),
   ]);
 
   let liquidAssets = 0;
@@ -84,13 +83,6 @@ export async function handleTelegramPortfolioQuery(params: {
       return roundMoney(Number(b.total_buy_price) || 0);
     })
   );
-  const cryptoUsd = sumMoney(
-    (cryptoRes.data || []).map(
-      (c) => Number(c.total_value_usd) || mulMoney(Number(c.total_quantity) || 0, Number(c.current_price_usd) || 0)
-    )
-  );
-
-  // Strict currency separation policy (`STRICT_INR_USD_SEPARATED`): INR netWorth excludes USD crypto
   const totalAssets = addMoney(liquidAssets, sumMoney([stocksTotal, mfTotal, bondsTotal, bullionTotal]));
   const netWorth = subMoney(totalAssets, liabilitiesTotal);
 
@@ -102,7 +94,6 @@ export async function handleTelegramPortfolioQuery(params: {
       mfTotal,
       bullionTotal,
       bondsTotal,
-      cryptoUsd,
       liabilitiesTotal,
       netWorth,
       userName,
@@ -113,7 +104,6 @@ export async function handleTelegramPortfolioQuery(params: {
   return NextResponse.json({
     success: true,
     status: "portfolio_sent",
-    currencyPolicy: "STRICT_INR_USD_SEPARATED",
   });
 }
 

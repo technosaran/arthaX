@@ -3,7 +3,7 @@ import { z } from "zod";
 import crypto from "crypto";
 import { parseExpenseMessage, AccountSummary } from "@/utils/expenseParser";
 import { getUserCacheKey } from "@/utils/redis";
-import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { isFamilyTransfer, isTransferOrExcludedExpense } from "@/utils/expenseFilter";
 
 // Reusable Schemas
 const TransactionSchema = z.object({
@@ -197,14 +197,44 @@ describe("ArthaX Validation & Security Test Suite", () => {
       expect(isFamilyTransfer(item)).toBe(true);
     });
 
+    it("identifies transactions with family_member:* tag or Family & Child Care category as family transfers and excludes them from expenses", () => {
+      const byTag = {
+        title: "UPI Transfer",
+        amount: 1000,
+        category: "Person-to-Person",
+        tags: ["family_member:11111111-1111-4111-8111-111111111111"],
+      };
+      expect(isFamilyTransfer(byTag)).toBe(true);
+      expect(isTransferOrExcludedExpense(byTag)).toBe(true);
+
+      const byCategory = {
+        title: "Mom Monthly Support",
+        amount: 5000,
+        category: "Family & Child Care",
+        tags: [],
+      };
+      expect(isFamilyTransfer(byCategory)).toBe(true);
+      expect(isTransferOrExcludedExpense(byCategory)).toBe(true);
+    });
+
     it("does not classify genuine personal expenses as family transfers", () => {
       const item = {
         title: "Swiggy food order",
+        amount: 450,
         category: "Food & Dining",
         notes: "Dinner delivery",
         tags: ["food"],
       };
       expect(isFamilyTransfer(item)).toBe(false);
+      expect(isTransferOrExcludedExpense(item)).toBe(false);
+
+      const familyDinner = {
+        title: "Family Feast",
+        amount: 2700,
+        category: "Food & Dining",
+        tags: [],
+      };
+      expect(isFamilyTransfer(familyDinner)).toBe(false);
     });
   });
 });

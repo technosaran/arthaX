@@ -362,7 +362,6 @@ async function computeTaxAnalysis(
     bondTxRes,
     bullionTxRes,
     fnoTradesRes,
-    cryptoTradesRes,
     fyInc,
     fyFds,
     retRows,
@@ -480,23 +479,6 @@ async function computeTaxAnalysis(
         .order("trade_date", { ascending: true })
         .order("id", { ascending: true })
     ),
-    fetchAllPagedRows<{
-      id?: string;
-      symbol?: string | null;
-      is_buyer?: boolean | null;
-      side?: string | null;
-      qty?: number | string | null;
-      price?: number | string | null;
-      executed_at?: string | null;
-      created_at?: string | null;
-    }>(() =>
-      supabaseAdmin
-        .from("crypto_trades")
-        .select("id, symbol, is_buyer, side, qty, price, executed_at, created_at")
-        .eq("user_id", userId)
-        .order("executed_at", { ascending: true })
-        .order("id", { ascending: true })
-    ),
     safeOpt(() =>
       fetchAllPagedRows<Record<string, unknown>>(() =>
         supabaseAdmin
@@ -563,8 +545,7 @@ async function computeTaxAnalysis(
     mfTxRes.error ||
     bondTxRes.error ||
     bullionTxRes.error ||
-    fnoTradesRes.error ||
-    cryptoTradesRes.error;
+    fnoTradesRes.error;
   if (queryErr) {
     throw new Error(`Tax analysis database query failed: ${queryErr.message}`);
   }
@@ -588,8 +569,6 @@ async function computeTaxAnalysis(
   let bullionStcgGain = 0;
   let bondsLtcgGain = 0;
   let bondsStcgGain = 0;
-  let cryptoGain = 0;
-  let cryptoLosses = 0;
   let fnoIncome = 0;
   const reviewRequiredRealizedTrades: Array<{ symbol: string; assetClass: string; gain: number; reason: string }> = [];
   const unmatchedSellLots: Array<{
@@ -1039,25 +1018,6 @@ async function computeTaxAnalysis(
     }
   }
 
-  processFifoRealized({
-    rows: cryptoTradesRes.data,
-    fyStart,
-    fyEnd,
-    qtyPrecision: 8,
-    epsilon: 0.00000001,
-    getKey: (t) => (t.symbol || "").trim().toUpperCase(),
-    getSide: (t) => (t.is_buyer === true || (t.side || "").toUpperCase() === "BUY" ? "BUY" : "SELL"),
-    getQty: (t) => Number(t.qty || 0),
-    getPrice: (t) => Number(t.price || 0),
-    getRawDate: (t) => t.executed_at || t.created_at,
-    onRealized: (_sym, gain) => {
-      if (gain > 0) cryptoGain = addMoney(cryptoGain, gain);
-      else cryptoLosses = addMoney(cryptoLosses, Math.abs(gain));
-    },
-    onUnmatchedSell: (sym, qty, price, dt) => recordUnmatched("crypto", sym, qty, price, dt),
-    onMissingDate: (sym) => recordMissingDate("crypto", sym),
-  });
-
   // Section 70 & 71 intra-head & inter-head loss set-off (STCL -> STCG & LTCG; LTCL -> LTCG)
   let adjustedEquityLtcg = equityLtcgGain;
   let adjustedEquityStcg = equityStcgGain;
@@ -1152,10 +1112,6 @@ async function computeTaxAnalysis(
   const bondsLtcgTax = roundMoney(mulMoney(Math.max(0, adjustedBondsLtcg), rules.bondsListed.ltcgRate));
   const bondsStcgTax = roundMoney(mulMoney(Math.max(0, adjustedBondsStcg), slabRate));
   const fnoTax = roundMoney(mulMoney(Math.max(0, fnoIncome), slabRate));
-  const cryptoTaxable = rules.cryptoVda.allowLossSetoff
-    ? Math.max(0, subMoney(cryptoGain, cryptoLosses))
-    : cryptoGain;
-  const cryptoTax = roundMoney(mulMoney(cryptoTaxable, rules.cryptoVda.effectiveRate));
 
   const totalRealizedGains = roundMoney(
     sumMoney([
@@ -1167,7 +1123,6 @@ async function computeTaxAnalysis(
       bullionStcgGain,
       bondsLtcgGain,
       bondsStcgGain,
-      cryptoGain,
       fnoIncome,
     ])
   );
@@ -1181,7 +1136,6 @@ async function computeTaxAnalysis(
       bullionStcgTax,
       bondsLtcgTax,
       bondsStcgTax,
-      cryptoTax,
       fnoTax,
     ])
   );
@@ -1205,11 +1159,6 @@ async function computeTaxAnalysis(
   if (adjustedEquityStcg > 0) {
     advice.push(
       `You have ₹${adjustedEquityStcg.toLocaleString("en-IN")} in taxable STCG (taxed at ${stcgPct}% under Section 111A). You can harvest available short-term losses to directly neutralize this liability.`
-    );
-  }
-  if (cryptoLosses > 0) {
-    advice.push(
-      `Note: You have ₹${cryptoLosses.toLocaleString("en-IN")} in cryptocurrency losses. Section 115BBH strictly prohibits setting off crypto losses against capital gains from stocks, mutual funds, or other crypto.`
     );
   }
   if (totalHarvestableLoss > 0) {
@@ -1260,9 +1209,6 @@ async function computeTaxAnalysis(
       bondsLtcgTax,
       bondsStcgGain: roundMoney(bondsStcgGain),
       bondsStcgTax,
-      cryptoGain: roundMoney(cryptoGain),
-      cryptoLosses: roundMoney(cryptoLosses),
-      cryptoTax,
       fnoIncome: roundMoney(fnoIncome),
       fnoTax,
       totalRealizedGains,
@@ -1484,7 +1430,6 @@ async function computeTaxAnalysis(
         bondTransactions: (bondTxRes.data || []).length,
         bullionTransactions: (bullionTxRes.data || []).length,
         fnoTrades: (fnoTradesRes.data || []).length,
-        cryptoTrades: (cryptoTradesRes.data || []).length,
         incomeEntries: fyInc.length,
         fixedDeposits: fyFds.length,
       },

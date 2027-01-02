@@ -7,7 +7,7 @@ export interface DataCounts {
   total: number;
 }
 
-export type SettingsTab = "profile" | "statements" | "integrations" | "security" | "danger";
+export type SettingsTab = "profile" | "modules" | "statements" | "integrations" | "security" | "danger";
 
 export interface SettingsSectionProps {
   initialTab?: SettingsTab;

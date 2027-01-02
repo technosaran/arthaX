@@ -11,7 +11,6 @@ Unit & Integration Tests for December 2026 Python Security Hardening:
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os

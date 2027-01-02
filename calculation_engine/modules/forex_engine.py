@@ -5,7 +5,7 @@ Canonical Python AFCE implementation using exact Decimal precision (ROUND_HALF_U
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from ..core.base_calculator import BaseCalculator
 from ..core.exceptions import InvalidFinancialDataError

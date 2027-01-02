@@ -13,10 +13,10 @@ describe("Sidebar Navigation & Tax Section Structure", () => {
     // Verify tax group is defined in NavItemDef
     expect(sidebarContent).toContain('group: "finance" | "tax" | "system"');
 
-    // Verify consolidated Tax & Harvesting entry and tax-harvesting route mapping
-    expect(sidebarContent).toContain('{ id: "tax", label: "Tax & Harvesting"');
+    // Verify dedicated Tax Overview and Tax Savings entries in sidebar items
+    expect(sidebarContent).toContain('{ id: "tax", label: "Tax Overview"');
+    expect(sidebarContent).toContain('{ id: "tax-harvesting", label: "Tax Savings"');
     expect(sidebarContent).toContain('group: "tax"');
-    expect(sidebarContent).toContain('"tax-harvesting": "tax"');
     expect(sidebarContent).toContain("resolveSidebarNavId");
 
     // Verify the Planning & Tax section header is rendered in the nav

@@ -408,7 +408,7 @@ export function buildDemoCashflowData(now: Date = new Date()): {
 }
 
 export function mapTypeToAllocationCategory(
-  type: "Mutual Fund" | "Stock" | "Gold" | "Fixed Deposit" | "Real Estate" | "Crypto"
+  type: "Mutual Fund" | "Stock" | "Gold" | "Fixed Deposit" | "Real Estate"
 ): { category: AllocationCategory; subType: string; isEquityLike: boolean } {
   switch (type) {
     case "Mutual Fund":
@@ -421,7 +421,5 @@ export function mapTypeToAllocationCategory(
       return { category: "Debt", subType: "Fixed Deposit", isEquityLike: false };
     case "Real Estate":
       return { category: "Real Estate", subType: "Residential Property", isEquityLike: false };
-    case "Crypto":
-      return { category: "Crypto", subType: "Digital Assets", isEquityLike: false };
   }
 }

@@ -184,47 +184,6 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
     });
   });
 
-  describe("3. Crypto Icon Sandboxing, Path Traversal & IP Rate Limit", () => {
-    it("sets sandbox CSP on SVG responses, rejects '..' in symbol, and rate-limits by x-real-ip", async () => {
-      const rlMock = vi.fn().mockResolvedValue({ success: true, remaining: 119 });
-      vi.doMock("@/utils/rateLimit", () => ({
-        rateLimit: rlMock,
-      }));
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue(new Response("Not Found", { status: 404 }))
-      );
-
-      const { GET } = await import("@/app/api/v1/crypto/icon/route");
-
-      const traversalRes = await GET(
-        new NextRequest("https://arthax.vercel.app/api/v1/crypto/icon?symbol=..%2Fbtc", {
-          headers: { "x-real-ip": "198.51.100.10", "x-forwarded-for": "203.0.113.1" },
-        })
-      );
-      expect(traversalRes.status).toBe(200);
-      expect(traversalRes.headers.get("Content-Security-Policy")).toBe("default-src 'none'; sandbox");
-      expect(traversalRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
-      expect(await traversalRes.text()).toContain("CRY");
-      expect(rlMock).toHaveBeenCalledWith("crypto_icon:198.51.100.10", 120, 60);
-
-      const dotDotRes = await GET(
-        new NextRequest("https://arthax.vercel.app/api/v1/crypto/icon?symbol=BTC..ETH", {
-          headers: { "x-real-ip": "198.51.100.10" },
-        })
-      );
-      expect(await dotDotRes.text()).toContain("CRY");
-
-      rlMock.mockResolvedValueOnce({ success: false, remaining: 0 });
-      const limitedRes = await GET(
-        new NextRequest("https://arthax.vercel.app/api/v1/crypto/icon?symbol=BTC", {
-          headers: { "x-real-ip": "198.51.100.10" },
-        })
-      );
-      expect(limitedRes.status).toBe(429);
-    });
-  });
-
   describe("4. Statement Upload Validation & Filename Sanitization", () => {
     it("enforces extension, MIME, magic bytes, UTF-8 CSV checks, and sanitizes filenames", async () => {
       const { sanitizeUploadFilename, validateUploadedStatementFile } = await import(
@@ -620,13 +579,6 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       expect(offlineHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
       expect(offlineHtml).not.toMatch(/\bonclick=/i);
 
-      const cryptoIconSrc = fs.readFileSync(
-        path.resolve(process.cwd(), "src/app/api/v1/crypto/icon/route.ts"),
-        "utf8"
-      );
-      expect(cryptoIconSrc).toContain('redirect: "error"');
-      expect(cryptoIconSrc).not.toContain('redirect: "follow"');
-
       const loginSrc = fs.readFileSync(
         path.resolve(process.cwd(), "src/app/login/LoginClient.tsx"),
         "utf8"
@@ -742,7 +694,7 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
   });
 
   describe("9. Manual Mutation Routes CSRF Origin & Content-Type Enforcement", () => {
-    it("blocks cross-origin cookie mutations (403) and text/plain bodies (415) on manual Binance, Zerodha, Telegram, Bond, and Bullion routes", async () => {
+    it("blocks cross-origin cookie mutations (403) and text/plain bodies (415) on manual Zerodha, Telegram, Bond, and Bullion routes", async () => {
       const userId = "11111111-1111-4111-8111-111111111111";
       vi.doMock("@/utils/auth", () => ({
         getAuthenticatedUser: vi.fn().mockResolvedValue({ user: { id: userId }, userId, error: null }),
@@ -752,9 +704,6 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       }));
 
       const [
-        binanceConnect,
-        binanceDisconnect,
-        binanceSync,
         zerodhaRoute,
         zerodhaAutoLogin,
         zerodhaSync,
@@ -762,9 +711,6 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         bondsTx,
         bullionTx,
       ] = await Promise.all([
-        import("@/app/api/v1/crypto/binance/connect/route"),
-        import("@/app/api/v1/crypto/binance/disconnect/route"),
-        import("@/app/api/v1/crypto/binance/sync/route"),
         import("@/app/api/v1/integrations/zerodha/route"),
         import("@/app/api/v1/integrations/zerodha/auto-login/route"),
         import("@/app/api/v1/integrations/zerodha/sync/route"),
@@ -780,10 +726,6 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         method: string;
         hasJsonBody?: boolean;
       }> = [
-        { name: "binance/connect POST", fn: binanceConnect.POST, url: "https://arthax.vercel.app/api/v1/crypto/binance/connect", method: "POST", hasJsonBody: true },
-        { name: "binance/disconnect POST", fn: binanceDisconnect.POST, url: "https://arthax.vercel.app/api/v1/crypto/binance/disconnect", method: "POST" },
-        { name: "binance/disconnect DELETE", fn: binanceDisconnect.DELETE, url: "https://arthax.vercel.app/api/v1/crypto/binance/disconnect", method: "DELETE" },
-        { name: "binance/sync POST", fn: binanceSync.POST, url: "https://arthax.vercel.app/api/v1/crypto/binance/sync", method: "POST" },
         { name: "zerodha POST", fn: zerodhaRoute.POST, url: "https://arthax.vercel.app/api/v1/integrations/zerodha", method: "POST", hasJsonBody: true },
         { name: "zerodha DELETE", fn: zerodhaRoute.DELETE, url: "https://arthax.vercel.app/api/v1/integrations/zerodha", method: "DELETE" },
         { name: "zerodha/auto-login POST", fn: zerodhaAutoLogin.POST, url: "https://arthax.vercel.app/api/v1/integrations/zerodha/auto-login", method: "POST", hasJsonBody: true },

@@ -36,11 +36,11 @@ export default function PublicLandingView() {
           </div>
 
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.15]">
-            Multi-Asset Wealth &amp; Expense Ledger
+            All-in-One Wealth &amp; Expense Tracker
           </h1>
 
           <p className="text-sm sm:text-base md:text-lg text-[var(--app-fg-muted)] leading-relaxed">
-            <strong>arthaX</strong> tracks bank accounts, expenses, and investments across Indian Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold/Silver Bullion, and F&amp;O derivatives, protected with HTTPS/TLS in transit, AES-256-GCM credential encryption, and PostgreSQL Row-Level Security.
+            <strong>arthaX</strong> tracks bank accounts, expenses, and investments across Indian Stocks, Mutual Funds, Bonds, Gold &amp; Silver, and Futures &amp; Options, protected with encrypted connections and AES-256-GCM security.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
@@ -68,22 +68,22 @@ export default function PublicLandingView() {
           </div>
 
           {/* Trust Badges */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-8 border-t border-[var(--app-border-subtle)] text-xs font-mono text-[var(--app-fg-muted)]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2.5 pt-8 border-t border-[var(--app-border-subtle)] text-xs font-mono text-[var(--app-fg-muted)]">
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
-              <span>Free for Personal Use</span>
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="sm:whitespace-nowrap">Free for Personal Use</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
-              <span>AES-256 Credential Vault</span>
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="sm:whitespace-nowrap">AES-256 Vault</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
-              <span>No Ads or Data Selling</span>
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="sm:whitespace-nowrap">No Ads or Tracking</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
-              <span>Row-Level Security</span>
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="sm:whitespace-nowrap">Per-Account Isolation</span>
             </div>
           </div>
         </section>
@@ -95,7 +95,7 @@ export default function PublicLandingView() {
               Core Features
             </h2>
             <p className="text-xs sm:text-sm text-[var(--app-fg-muted)]">
-              Track bank accounts, expenses, and multi-asset portfolios in one unified ledger.
+              Track bank accounts, expenses, and all your investments in one place.
             </p>
           </div>
 
@@ -104,9 +104,9 @@ export default function PublicLandingView() {
               <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
                 <TrendingUp size={22} />
               </div>
-              <h3 className="text-base font-bold">Multi-Asset Tracking</h3>
+              <h3 className="text-base font-bold">All Investments in One View</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                Live valuation for Indian Equities (NSE/BSE), AMFI Mutual Funds, Fixed Income Sovereign Gold Bonds (SGB), Bullion, and F&amp;O positions.
+                Live prices for Indian Stocks (NSE/BSE), Mutual Funds, Sovereign Gold Bonds, Gold &amp; Silver, and F&amp;O positions.
               </p>
             </Card>
 
@@ -114,9 +114,9 @@ export default function PublicLandingView() {
               <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20">
                 <RefreshCw size={22} />
               </div>
-              <h3 className="text-base font-bold">Broker &amp; Exchange Auto-Sync</h3>
+              <h3 className="text-base font-bold">Automatic Broker Sync</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                Connect your Zerodha Kite account for automated holdings synchronization, executed trade journals, and real-time P&amp;L intelligence.
+                Connect your Zerodha Kite account to automatically sync holdings, trades, and profit &amp; loss.
               </p>
             </Card>
 
@@ -126,7 +126,7 @@ export default function PublicLandingView() {
               </div>
               <h3 className="text-base font-bold">Family Cashflow &amp; Budgets</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                Manage accounts across family members, tag transactions, monitor monthly budgets, track tax harvesting liabilities, and review unified balance sheets.
+                Manage accounts across family members, tag transactions, monitor monthly budgets, check tax savings, and review your net worth.
               </p>
             </Card>
 
@@ -134,9 +134,9 @@ export default function PublicLandingView() {
               <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                 <FileText size={22} />
               </div>
-              <h3 className="text-base font-bold">Email Sync & CAS Auto-Parser</h3>
+              <h3 className="text-base font-bold">Email Statement Auto-Import</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                Automatically capture bank alert emails and parse mutual fund CAS statements and broker contract notes directly from Gmail.
+                Automatically capture bank alert emails and import mutual fund statements and broker notes directly from Gmail.
               </p>
             </Card>
 
@@ -144,9 +144,9 @@ export default function PublicLandingView() {
               <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
                 <Lock size={22} />
               </div>
-              <h3 className="text-base font-bold">PostgreSQL Row-Level Security</h3>
+              <h3 className="text-base font-bold">Private &amp; Encrypted Storage</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                Database records are isolated per account with Supabase PostgreSQL RLS (auth.uid()). Sensitive credentials, tokens, and identity keys are encrypted at rest with AES-256-GCM.
+                Your records are strictly isolated per account. Sensitive tokens and identity details are encrypted at rest with AES-256-GCM.
               </p>
             </Card>
 

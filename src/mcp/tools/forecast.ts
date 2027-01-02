@@ -8,7 +8,8 @@ import type { Database } from "../../types/database.types";
 import { invokePythonAfce, unwrapPythonAfceData } from "../../lib/backend/pythonAfceClient";
 import { getCurrentMonthYear, computePrevMonth, getLocalDateString } from "../../utils/monthUtils";
 import { addMoney, roundMoney, subMoney } from "../../utils/money";
-import { getSignedNetExpenseAmount, parseExpenseSemantics } from "../../utils/transactionSemantics";
+import { getSignedNetExpenseAmount } from "../../utils/transactionSemantics";
+import { isTransferOrExcludedExpense } from "../../utils/expenseFilter";
 
 export async function handleGetCashFlowForecast(
   db: SupabaseClient<Database>,
@@ -62,30 +63,7 @@ export async function handleGetCashFlowForecast(
 
   const monthBuckets = new Map<string, { income: number; expense: number }>();
   for (const exp of expensesRes.data || []) {
-    const expRecord = exp as unknown as {
-      transaction_type?: string | null;
-      tags?: unknown;
-      transfer_id?: string | null;
-    };
-    const cat = String(exp.category || "").toLowerCase();
-    const title = String(exp.title || "").toLowerCase();
-    const notes = String(exp.notes || "").toLowerCase();
-    const txType = String(expRecord.transaction_type || "").toLowerCase();
-    const tags = Array.isArray(expRecord.tags)
-      ? expRecord.tags.map((t) => String(t).toLowerCase())
-      : [];
-    const isTransferOrFamily =
-      Boolean(expRecord.transfer_id) ||
-      txType === "transfer_out" ||
-      txType === "transfer_in" ||
-      txType === "transfer" ||
-      txType === "internal_transfer" ||
-      tags.some((t) => t === "family" || t === "family_support" || t === "transfer" || t === "internal_transfer") ||
-      (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) ||
-      cat === "transfer" ||
-      title.startsWith("transfer to") ||
-      title.startsWith("transfer from");
-    if (isTransferOrFamily || parseExpenseSemantics(exp).excludeFromCashflow) {
+    if (isTransferOrExcludedExpense(exp as Parameters<typeof isTransferOrExcludedExpense>[0])) {
       continue;
     }
     const mKey = String(exp.expense_date || "").slice(0, 7);

@@ -87,6 +87,8 @@ export interface PaginatedTransactionsOptions {
   category?: string | null;
   search?: string | null;
   accountId?: string | null;
+  excludeFamily?: boolean;
+  includeFamily?: boolean;
   signal?: AbortSignal;
 }
 
@@ -113,6 +115,8 @@ export async function fetchTransactionsPage<T = Record<string, unknown>>(
   if (options.category && options.category !== "all") qs.set("category", options.category);
   if (options.search?.trim()) qs.set("search", options.search.trim());
   if (options.accountId) qs.set("account_id", options.accountId);
+  if (options.excludeFamily) qs.set("exclude_family", "true");
+  if (options.includeFamily) qs.set("include_family", "true");
 
   const res = await fetchWithNetworkRetry(
     `/api/v1/transactions?${qs.toString()}`,
@@ -233,52 +237,6 @@ export async function fetchAllTransactionsByType<T = Record<string, unknown>>(
     collected.push(...json.data);
     const nextCursor = json.meta?.nextCursor || null;
     if (!nextCursor || nextCursor === cursor || json.data.length === 0) {
-      break;
-    }
-    cursor = nextCursor;
-    pageCount += 1;
-  }
-
-  return { ok: true, data: collected };
-}
-
-/**
- * Fetches all cursor-paginated transfer rows from the authenticated BFF `/api/v1/transfers`
- * endpoint without truncating histories beyond 200 entries.
- */
-export async function fetchAllTransfers<T = Record<string, unknown>>(
-  options?: { maxPages?: number; signal?: AbortSignal }
-): Promise<{ ok: true; data: T[] } | { ok: false; error: string }> {
-  const maxPages = options?.maxPages ?? 50;
-  const collected: T[] = [];
-  let cursor: string | null = null;
-  let pageCount = 0;
-
-  while (pageCount < maxPages) {
-    const qs = new URLSearchParams({ limit: "200" });
-    if (cursor) qs.set("cursor", cursor);
-
-    const res = await fetchWithNetworkRetry(
-    `/api/v1/transfers?${qs.toString()}`,
-    options?.signal ? { signal: options.signal } : undefined
-  );
-    const json = await readJsonSafe<{
-      success?: boolean;
-      data?: { transfers?: T[] };
-      meta?: { nextCursor?: string | null };
-    }>(res);
-
-    const rows = json?.data?.transfers;
-    if (!res.ok || !json?.success || !Array.isArray(rows)) {
-      return {
-        ok: false,
-        error: extractApiErrorMessage(json, "Failed to load transfer records."),
-      };
-    }
-
-    collected.push(...rows);
-    const nextCursor = json.meta?.nextCursor || null;
-    if (!nextCursor || nextCursor === cursor || rows.length === 0) {
       break;
     }
     cursor = nextCursor;

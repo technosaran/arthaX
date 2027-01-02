@@ -7,8 +7,9 @@ import type { Database } from "../../types/database.types";
 import { getLocalDateString } from "../../utils/monthUtils";
 import { isBeforeLaunchCutoff } from "../../utils/launchCutoff";
 import { invalidateUserCaches } from "../../lib/backend/cacheInvalidation";
+import { UUID_REGEX } from "../../lib/backend/queryParams";
 
-export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { UUID_REGEX };
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const MONTH_YEAR_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 

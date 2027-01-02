@@ -27,7 +27,7 @@ import { CurrencyText } from '../../components/CurrencyText';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
 import { BottomSheetModal } from '../../components/BottomSheetModal';
-import { COMPACT_HIT_SLOP, getScrollBottomPadding, MONO_FONT, NUMERIC_KEYBOARD } from '../../theme/platform';
+import { COMPACT_HIT_SLOP, getScrollBottomPadding, NUMERIC_KEYBOARD } from '../../theme/platform';
 
 export const HubScreen = () => {
   const insets = useSafeAreaInsets();
@@ -397,14 +397,14 @@ export const HubScreen = () => {
               1 / 3 / 5 / 10-Yr Forecast
             </Text>
             <Badge
-              label={forecastSource === 'SERVER_AFCE' ? 'AFCE Model' : forecastSource === 'DEMO' ? 'Demo' : 'AFCE Unavailable'}
+              label={forecastSource === 'SERVER_AFCE' ? 'Live Model' : forecastSource === 'DEMO' ? 'Demo' : 'Unavailable'}
               variant={forecastSource === 'UNAVAILABLE' ? 'warning' : 'primary'}
               size="sm"
             />
           </View>
           <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 12 }}>
             {forecastSource === 'UNAVAILABLE'
-              ? 'Python AFCE forecast service is temporarily unavailable. Connect to server to load authoritative projections.'
+              ? 'Forecast service is temporarily unavailable. Connect to the server to load projections.'
               : 'Assumption: 12% nominal return / 6% inflation on current surplus. Not guaranteed.'}
           </Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -620,8 +620,8 @@ export const HubScreen = () => {
               {[
                 { label: 'Savings Rate', prompt: 'Analyze my current monthly savings rate and top expenses' },
                 { label: '10Y SIP What-If', prompt: 'What happens if I invest ₹25,000 monthly for 10 years?' },
-                { label: 'Runway', prompt: 'How many months is my emergency liquidity runway?' },
-                { label: 'Tax Harvest', prompt: 'How much can I harvest under Section 112A?' },
+                { label: 'Emergency Buffer', prompt: 'How many months will my emergency fund last?' },
+                { label: 'Tax Savings', prompt: 'How much tax can I save under Section 112A?' },
               ].map((preset) => (
                 <TouchableOpacity
                   key={preset.label}

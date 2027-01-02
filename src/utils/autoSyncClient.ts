@@ -6,10 +6,9 @@ export const AUTO_SYNC_COOLDOWNS_MS = {
   gmail: 20 * 60 * 1000, // 20 minutes
   gmailPasswordPending: 60 * 60 * 1000, // 60 minutes when encrypted PDF already awaiting password
   zerodha: 30 * 60 * 1000, // 30 minutes
-  binance: 20 * 60 * 1000, // 20 minutes
 } as const;
 
-export type AutoSyncProvider = "gmail" | "zerodha" | "binance";
+export type AutoSyncProvider = "gmail" | "zerodha";
 
 export interface SyncProviderError {
   provider: AutoSyncProvider;
@@ -157,10 +156,6 @@ async function executeSyncCycle(params: {
     active?: boolean;
     lastSyncAt?: string | null;
   };
-  const binanceInfo = (auto.binance || {}) as {
-    connected?: boolean;
-    lastSyncAt?: string | null;
-  };
   const pendingAttachments = (auto.pendingAttachments || {}) as {
     passwordRequiredCount?: number;
   };
@@ -292,52 +287,12 @@ async function executeSyncCycle(params: {
     }
   };
 
-  const syncBinance = async (): Promise<void> => {
-    if (!binanceInfo.connected) return;
-    if (
-      !bypassCooldowns &&
-      !isProviderSyncDue({
-        userId,
-        provider: "binance",
-        serverLastSyncAt: binanceInfo.lastSyncAt,
-        cooldownMs: AUTO_SYNC_COOLDOWNS_MS.binance,
-        nowMs,
-      })
-    ) {
-      return;
-    }
-
-    markClientAutoSyncNow(userId, "binance", nowMs);
-    try {
-      const res = await fetchWithNetworkRetry("/api/v1/crypto/binance/sync", {
-        method: "POST",
-        headers: baseHeaders,
-      });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success) {
-        result.syncedProviders.push("binance");
-        result.anyDataChanged = true;
-      } else {
-        result.errors.push({
-          provider: "binance",
-          message: extractSyncErrorMessage(json, `Binance sync failed (HTTP ${res.status})`),
-        });
-      }
-    } catch (err) {
-      result.errors.push({
-        provider: "binance",
-        message: formatSyncCatchError(err, "Binance sync failed"),
-      });
-    }
-  };
-
   if (bypassCooldowns) {
     // Master sync runs all connected providers concurrently for minimal wait time
-    await Promise.allSettled([syncGmail(), syncZerodha(), syncBinance()]);
+    await Promise.allSettled([syncGmail(), syncZerodha()]);
   } else {
     await syncGmail();
     await syncZerodha();
-    await syncBinance();
   }
 
   return result;

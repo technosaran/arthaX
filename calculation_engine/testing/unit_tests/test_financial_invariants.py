@@ -7,7 +7,7 @@ reconciliation flows, refunds/reversals, tax rules, timestamped FX rates, and in
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from calculation_engine.modules.expense_engine import ExpenseEngine
 from calculation_engine.modules.networth_engine import NetWorthEngine

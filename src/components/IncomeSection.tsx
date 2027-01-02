@@ -86,7 +86,6 @@ const INCOME_CATEGORIES = [
   "Rental",
   "Capital Gains",
   "Bonus",
-  "Crypto & Web3",
   "Other",
 ];
 
@@ -99,7 +98,6 @@ const CATEGORY_COLORS: Record<string, string> = {
   Rental: "#EF4444", // Crimson Red
   "Capital Gains": "#EC4899", // Hot Pink
   Bonus: "#84CC16", // Chartreuse Lime
-  "Crypto & Web3": "#F97316", // Deep Orange
   Other: "#94A3B8", // Cool Slate
 };
 

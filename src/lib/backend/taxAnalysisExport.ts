@@ -6,13 +6,13 @@ import type { TaxRuleSet } from "@/utils/taxRules";
 export interface TaxHarvestingOpportunity {
   id: string;
   symbol: string;
-  assetClass: "equity" | "mutual_fund" | "debt_fund" | "bullion" | "crypto";
+  assetClass: "equity" | "mutual_fund" | "debt_fund" | "bullion";
   buyDate: string;
   investedAmount: number;
   currentValue: number;
   unrealizedLoss: number;
   holdingPeriodMonths: number;
-  gainType: "LTCG" | "STCG" | "VDA_LOSS_UNOFFSETTABLE" | "REVIEW_REQUIRED";
+  gainType: "LTCG" | "STCG" | "REVIEW_REQUIRED";
   potentialTaxSavings: number;
   effectiveTaxRate: number;
   recommendation: string;
@@ -58,9 +58,6 @@ export interface TaxAnalysisPayload {
     bondsLtcgTax: number;
     bondsStcgGain: number;
     bondsStcgTax: number;
-    cryptoGain: number;
-    cryptoLosses: number;
-    cryptoTax: number;
     fnoIncome: number;
     fnoTax: number;
     totalRealizedGains: number;
@@ -175,8 +172,6 @@ export function buildTaxAnalysisXlsxBuffer(result: TaxAnalysisPayload): {
         ["Bullion STCG Gain", r.bullionStcgGain],
         ["Bonds LTCG Gain", r.bondsLtcgGain],
         ["Bonds STCG Gain", r.bondsStcgGain],
-        ["Crypto VDA Gain", r.cryptoGain],
-        ["Crypto Tax (Sec 115BBH)", r.cryptoTax],
         ["F&O Business P&L", r.fnoIncome],
         ["F&O Tax", r.fnoTax],
         ["Total Realized Gains", r.totalRealizedGains],

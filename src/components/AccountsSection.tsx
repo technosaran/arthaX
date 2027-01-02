@@ -19,9 +19,6 @@ import {
   Landmark,
   Trash2,
   Plus,
-  Search,
-  TrendingUp,
-  X,
 } from "lucide-react";
 import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -249,9 +246,6 @@ export default function AccountsSection() {
   const [recordingTransfer, setRecordingTransfer] = useState(false);
   const [activeTab, setActiveTab] = useState<"accounts" | "transfers">("accounts");
   const [showAllTransfers, setShowAllTransfers] = useState(false);
-  const [transferSearch, setTransferSearch] = useState("");
-  const [transferAccountFilter, setTransferAccountFilter] = useState("ALL");
-  const [transferCorridorFilter, setTransferCorridorFilter] = useState<string>("ALL");
 
   // Removed redundant per-render Intl.NumberFormat closure (shared via @/utils/money)
 
@@ -1035,74 +1029,8 @@ export default function AccountsSection() {
   );
   const totalBalance = totalAssets;
 
-  const transferCorridors = useMemo(() => {
-    const map = new Map<
-      string,
-      { key: string; fromName: string; toName: string; count: number; total: number }
-    >();
-    for (const tr of activityHistory) {
-      const key = `${tr.fromAccountId}->${tr.toAccountId}`;
-      const existing = map.get(key);
-      if (existing) {
-        existing.count += 1;
-        existing.total = addMoney(existing.total, tr.amount);
-      } else {
-        map.set(key, {
-          key,
-          fromName: tr.fromAccountName,
-          toName: tr.toAccountName,
-          count: 1,
-          total: tr.amount,
-        });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => b.total - a.total || b.count - a.count);
-  }, [activityHistory]);
-
-  const filteredTransfers = useMemo(() => {
-    const q = transferSearch.trim().toLowerCase();
-    return activityHistory.filter((tr) => {
-      if (
-        transferAccountFilter !== "ALL" &&
-        tr.fromAccountId !== transferAccountFilter &&
-        tr.toAccountId !== transferAccountFilter
-      ) {
-        return false;
-      }
-      if (
-        transferCorridorFilter !== "ALL" &&
-        `${tr.fromAccountId}->${tr.toAccountId}` !== transferCorridorFilter
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        tr.fromAccountName.toLowerCase().includes(q) ||
-        tr.toAccountName.toLowerCase().includes(q) ||
-        tr.date.toLowerCase().includes(q) ||
-        (tr.notes || "").toLowerCase().includes(q)
-      );
-    });
-  }, [activityHistory, transferSearch, transferAccountFilter, transferCorridorFilter]);
-
-  const transferStats = useMemo(() => {
-    let totalVolume = 0;
-    let largest: AccountActivity | null = null;
-    for (const tr of filteredTransfers) {
-      totalVolume = addMoney(totalVolume, tr.amount);
-      if (!largest || tr.amount > largest.amount) {
-        largest = tr;
-      }
-    }
-    return {
-      totalVolume,
-      maxAmount: largest?.amount || 0,
-      largestRoute: largest ? `${largest.fromAccountName} → ${largest.toAccountName}` : "—",
-    };
-  }, [filteredTransfers]);
-
   const groupedTransfers = useMemo(() => {
-    const visible = showAllTransfers ? filteredTransfers : filteredTransfers.slice(0, 15);
+    const visible = showAllTransfers ? activityHistory : activityHistory.slice(0, 15);
     const groups: Array<{
       monthKey: string;
       label: string;
@@ -1127,7 +1055,7 @@ export default function AccountsSection() {
       group.items.push(tr);
     }
     return groups;
-  }, [filteredTransfers, showAllTransfers]);
+  }, [activityHistory, showAllTransfers]);
 
   // Formatted Net Worth (omitting trailing .00 for whole numbers to ensure clean elegance & prevent truncation)
   const formattedNetWorth = useMemo(() => formatINRClean(netWorth), [netWorth]);
@@ -1445,213 +1373,19 @@ export default function AccountsSection() {
               />
             ) : (
               <div className="space-y-4">
-                {/* Summary KPI Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div
-                    className="p-4 rounded-2xl border border-[var(--app-border)] flex items-center justify-between gap-3"
-                    style={{ backgroundColor: "var(--app-card)" }}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-[var(--app-muted)]">
-                        Total Volume Moved
-                      </div>
-                      <div className="text-lg sm:text-xl font-extrabold font-mono text-sky-400 tabular-nums mt-0.5 truncate">
-                        {formatINR(transferStats.totalVolume)}
-                      </div>
-                      <div className="text-[11px] text-[var(--app-muted)] font-mono mt-0.5">
-                        {filteredTransfers.length}{" "}
-                        {filteredTransfers.length === 1 ? "movement" : "movements"}
-                      </div>
-                    </div>
-                    <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
-                      <ArrowRightLeft size={16} />
-                    </div>
-                  </div>
-
-                  <div
-                    className="p-4 rounded-2xl border border-[var(--app-border)] flex items-center justify-between gap-3"
-                    style={{ backgroundColor: "var(--app-card)" }}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-[var(--app-muted)]">
-                        Largest Movement
-                      </div>
-                      <div className="text-lg sm:text-xl font-extrabold font-mono text-[var(--app-fg)] tabular-nums mt-0.5 truncate">
-                        {formatINR(transferStats.maxAmount)}
-                      </div>
-                      <div className="text-[11px] text-[var(--app-muted)] mt-0.5 truncate" title={transferStats.largestRoute}>
-                        {transferStats.largestRoute}
-                      </div>
-                    </div>
-                    <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
-                      <TrendingUp size={16} />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Corridor Filter Pills */}
-                {transferCorridors.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setTransferCorridorFilter("ALL")}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                        transferCorridorFilter === "ALL"
-                          ? "border-sky-500/40 bg-sky-500/15 text-sky-400"
-                          : "border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                      }`}
-                    >
-                      All Routes ({activityHistory.length})
-                    </button>
-                    {transferCorridors.map((cor) => {
-                      const active = transferCorridorFilter === cor.key;
-                      return (
-                        <button
-                          key={cor.key}
-                          type="button"
-                          onClick={() =>
-                            setTransferCorridorFilter((prev) => (prev === cor.key ? "ALL" : cor.key))
-                          }
-                          className={`px-3 py-1.5 rounded-xl border text-xs transition-colors cursor-pointer flex items-center gap-1.5 ${
-                            active
-                              ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                              : "border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] hover:border-[var(--app-border-hover)]"
-                          }`}
-                        >
-                          <span className="font-semibold truncate max-w-[140px]">{cor.fromName}</span>
-                          <ArrowRight size={11} className="text-sky-400 shrink-0" />
-                          <span className="font-semibold truncate max-w-[140px]">{cor.toName}</span>
-                          <span className="font-mono text-[11px] text-[var(--app-muted)] ml-1">
-                            · {cor.count} ({formatINRClean(cor.total)})
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
                 <div
                   className="rounded-2xl border border-[var(--app-border)] shadow-xs overflow-hidden transition-colors"
                   style={{ backgroundColor: "var(--app-card)" }}
                 >
-                  <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-border-subtle)]">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
-                        <ArrowRightLeft size={16} />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
-                            Internal Transfer Ledger
-                          </h3>
-                          <Badge variant="sky" size="xs">
-                            {filteredTransfers.length}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-[var(--app-muted)] mt-0.5">
-                          Net-zero account movements excluded from income &amp; expense totals
-                        </p>
-                      </div>
+                  <div>
+                    <div className={`hidden ${TRANSFER_LEDGER_GRID_CLASS} px-4 sm:px-5 py-2 border-b border-[var(--app-border-subtle)] bg-[var(--app-bg)]/45 text-[10px] font-mono font-semibold uppercase tracking-wider text-[var(--app-muted)] select-none`}>
+                      <span>Transfer Route</span>
+                      <span>Date</span>
+                      <span className="text-right">Amount</span>
+                      <span className="sr-only">Actions</span>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {accounts.length >= 2 && (
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          icon={<Plus size={12} />}
-                          onClick={handleOpenRecordTransfer}
-                        >
-                          Record Transfer
-                        </Button>
-                      )}
-                      {filteredTransfers.length > 15 && (
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => setShowAllTransfers((prev) => !prev)}
-                        >
-                          {showAllTransfers
-                            ? "Show recent (15)"
-                            : `Show all (${filteredTransfers.length})`}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Filter & Search Toolbar */}
-                  <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] flex flex-col sm:flex-row sm:items-center gap-2">
-                    <div className="relative flex-1 min-w-0">
-                      <Search
-                        size={13}
-                        className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)] pointer-events-none"
-                      />
-                      <input
-                        type="text"
-                        value={transferSearch}
-                        onChange={(e) => setTransferSearch(e.target.value)}
-                        placeholder="Search by account, date, or note..."
-                        aria-label="Search internal transfers"
-                        className="w-full h-8 pl-8 pr-7 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs text-[var(--app-fg)] placeholder:text-[var(--app-muted)] focus:outline-none focus:ring-2 focus:ring-sky-500/30"
-                      />
-                      {transferSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setTransferSearch("")}
-                          aria-label="Clear search"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-                        >
-                          <X size={12} />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <select
-                        value={transferAccountFilter}
-                        onChange={(e) => setTransferAccountFilter(e.target.value)}
-                        aria-label="Filter transfers by account"
-                        className="h-8 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs text-[var(--app-fg)] focus:outline-none focus:ring-2 focus:ring-sky-500/30 cursor-pointer"
-                      >
-                        <option value="ALL">All Accounts</option>
-                        {accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                      </select>
-                      {(transferSearch ||
-                        transferAccountFilter !== "ALL" ||
-                        transferCorridorFilter !== "ALL") && (
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => {
-                            setTransferSearch("");
-                            setTransferAccountFilter("ALL");
-                            setTransferCorridorFilter("ALL");
-                          }}
-                        >
-                          Reset
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  {filteredTransfers.length === 0 ? (
-                    <div className="py-10 px-4 text-center text-xs text-[var(--app-muted)]">
-                      No internal transfers match your current filters.
-                    </div>
-                  ) : (
-                    <div>
-                      <div className={`hidden ${TRANSFER_LEDGER_GRID_CLASS} px-4 sm:px-5 py-2 border-b border-[var(--app-border-subtle)] bg-[var(--app-bg)]/45 text-[10px] font-mono font-semibold uppercase tracking-wider text-[var(--app-muted)] select-none`}>
-                        <span>Transfer Route</span>
-                        <span>Date</span>
-                        <span className="text-right">Amount</span>
-                        <span className="sr-only">Actions</span>
-                      </div>
-
-                      {groupedTransfers.map((group, groupIdx) => (
+                    {groupedTransfers.map((group, groupIdx) => (
                         <div key={group.monthKey}>
                           <div
                             className={`px-4 sm:px-5 py-2 bg-[var(--app-card-subtle)]/70 ${
@@ -1763,8 +1497,20 @@ export default function AccountsSection() {
                           </div>
                         </div>
                       ))}
-                    </div>
-                  )}
+                    {activityHistory.length > 15 && (
+                      <div className="px-4 sm:px-5 py-2.5 border-t border-[var(--app-border-subtle)] flex justify-center bg-[var(--app-card-subtle)]/40">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setShowAllTransfers((prev) => !prev)}
+                        >
+                          {showAllTransfers
+                            ? "Show recent (15)"
+                            : `Show all (${activityHistory.length})`}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

@@ -7,7 +7,7 @@ import { syncFamilyMemberCurrentSpending, type FamilySpendingSyncResult } from "
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { buildTagsWithSemantics, ExpenseSplitItem } from "@/utils/transactionSemantics";
-import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
+import { fetchAllPagedRows, getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
@@ -24,9 +24,7 @@ function isExpensePotentiallyFamily(row: {
   notes?: string | null;
   tags?: string[] | null;
 }): boolean {
-  if (row.category === "Family & Child Care") return true;
-  if (isFamilyTransfer(row)) return true;
-  return Array.isArray(row.tags) && row.tags.some((t) => String(t).startsWith("family_member:"));
+  return isFamilyTransfer(row);
 }
 
 async function fetchExistingExpenseFamilyFlag(expenseId: string, userId: string): Promise<boolean> {
@@ -110,6 +108,9 @@ export const GET = createApiRoute({
     const cleanedSearch = rawSearch ? rawSearch.replace(/[,()%"']/g, " ").trim() : null;
     const search = cleanedSearch ? cleanedSearch.replace(/[\\%_]/g, "\\$&") : null;
     const limit = parseIntParam(query.get("limit"), 50, 1, 100);
+    const includeFamily = query.get("include_family") === "true";
+    const excludeFamily =
+      query.get("exclude_family") === "true" || (type === "expense" && !includeFamily);
     const rawCursor = query.get("cursor")?.trim() || null;
     let cursorDate: string | null = null;
     let cursorId: string | null = null;
@@ -137,39 +138,135 @@ export const GET = createApiRoute({
     let earliestIncomePromise: Promise<EarliestDateResult> = Promise.resolve({ data: null, error: null });
 
     if (type === "all" || type === "expense") {
-      let expQuery = supabaseAdmin
-        .from("expenses")
-        .select("*, account:accounts(name, type, last_four, classification)", cursorDate ? undefined : { count: "exact" })
-        .eq("user_id", userId!)
-        .order("expense_date", { ascending: false })
-        .order("id", { ascending: false });
+      const buildExpQuery = (selectCols: string, countOpt?: { count: "exact" }) => {
+        let q = supabaseAdmin
+          .from("expenses")
+          .select(selectCols, countOpt)
+          .eq("user_id", userId!)
+          .order("expense_date", { ascending: false })
+          .order("id", { ascending: false });
 
-      if (month) {
-        const { start, nextMonthStart } = getMonthBounds(month);
-        expQuery = expQuery.gte("expense_date", start).lt("expense_date", nextMonthStart);
-      }
-      if (cursorDate) {
-        expQuery = cursorId
-          ? expQuery.or(`expense_date.lt.${cursorDate},and(expense_date.eq.${cursorDate},id.lt.${cursorId})`)
-          : expQuery.lt("expense_date", cursorDate);
-      }
-      if (accountId) expQuery = expQuery.eq("account_id", accountId);
-      if (category) expQuery = expQuery.eq("category", category);
-      if (search) expQuery = expQuery.ilike("title", `%${search}%`);
+        if (month) {
+          const { start, nextMonthStart } = getMonthBounds(month);
+          q = q.gte("expense_date", start).lt("expense_date", nextMonthStart);
+        }
+        if (cursorDate) {
+          q = cursorId
+            ? q.or(`expense_date.lt.${cursorDate},and(expense_date.eq.${cursorDate},id.lt.${cursorId})`)
+            : q.lt("expense_date", cursorDate);
+        }
+        if (accountId) q = q.eq("account_id", accountId);
+        if (category) q = q.eq("category", category);
+        if (search) q = q.ilike("title", `%${search}%`);
+        return q;
+      };
 
-      const queryStart = cursorDate || type === "all" ? 0 : offset;
-      const queryEnd = cursorDate ? limit : offset + limit - 1;
-      expensesPromise = expQuery.range(queryStart, queryEnd) as unknown as Promise<SupabaseListResult>;
+      if (!excludeFamily) {
+        const expQuery = buildExpQuery(
+          "*, account:accounts(name, type, last_four, classification)",
+          cursorDate ? undefined : { count: "exact" }
+        );
+        const queryStart = cursorDate || type === "all" ? 0 : offset;
+        const queryEnd = cursorDate ? limit : offset + limit - 1;
+        expensesPromise = expQuery.range(queryStart, queryEnd) as unknown as Promise<SupabaseListResult>;
+      } else {
+        expensesPromise = (async (): Promise<SupabaseListResult> => {
+          const batchSize = Math.max(limit + 1, 100);
+          const targetNeeded = cursorDate || type === "all" ? limit + 1 : offset + limit + 1;
+          const filteredRows: Record<string, unknown>[] = [];
+          let scanOffset = 0;
+          let exhausted = false;
+          const maxScanPages = 25;
+
+          for (let scanPage = 0; scanPage < maxScanPages; scanPage++) {
+            const batchQuery = buildExpQuery("*, account:accounts(name, type, last_four, classification)") as unknown as {
+              range?: (from: number, to: number) => PromiseLike<SupabaseListResult>;
+            } & PromiseLike<SupabaseListResult>;
+            const res =
+              typeof batchQuery.range === "function"
+                ? await batchQuery.range(scanOffset, scanOffset + batchSize - 1)
+                : await batchQuery;
+            if (res.error) {
+              return { data: null, count: null, error: res.error };
+            }
+            const batch = Array.isArray(res.data) ? res.data : [];
+            for (const row of batch) {
+              if (!isExpensePotentiallyFamily(row)) {
+                filteredRows.push(row);
+              }
+            }
+            scanOffset += batch.length;
+            if (typeof batchQuery.range !== "function" || batch.length < batchSize) {
+              exhausted = true;
+              break;
+            }
+            if (filteredRows.length >= targetNeeded) {
+              break;
+            }
+          }
+
+          let nonFamilyTotal: number | null = null;
+          if (!cursorDate) {
+            if (exhausted) {
+              nonFamilyTotal = filteredRows.length;
+            } else {
+              const allLightRes = await fetchAllPagedRows<Record<string, unknown>>(() =>
+                buildExpQuery("id, category, title, notes, tags")
+              );
+              if (allLightRes.error) {
+                return { data: null, count: null, error: allLightRes.error };
+              }
+              nonFamilyTotal = (allLightRes.data || []).filter((r) => !isExpensePotentiallyFamily(r)).length;
+            }
+          }
+
+          const sliceStart = cursorDate || type === "all" ? 0 : offset;
+          const sliceEnd = cursorDate
+            ? limit + 1
+            : type === "all"
+            ? offset + limit
+            : sliceStart + limit;
+          return {
+            data: filteredRows.slice(sliceStart, sliceEnd),
+            count: nonFamilyTotal,
+            error: null,
+          };
+        })();
+      }
 
       if (!cursorDate) {
         let earliestExpQ = supabaseAdmin
           .from("expenses")
-          .select("expense_date")
+          .select("expense_date, category, title, notes, tags")
           .eq("user_id", userId!)
           .order("expense_date", { ascending: true })
           .limit(1);
         if (accountId) earliestExpQ = earliestExpQ.eq("account_id", accountId);
-        earliestExpensePromise = earliestExpQ.maybeSingle() as unknown as Promise<EarliestDateResult>;
+        if (!excludeFamily) {
+          earliestExpensePromise = earliestExpQ.maybeSingle() as unknown as Promise<EarliestDateResult>;
+        } else {
+          earliestExpensePromise = (async (): Promise<EarliestDateResult> => {
+            const firstRes = (await earliestExpQ.maybeSingle()) as unknown as EarliestDateResult;
+            if (firstRes.error || !firstRes.data || !isExpensePotentiallyFamily(firstRes.data)) {
+              return firstRes;
+            }
+            const pagedEarliest = await fetchAllPagedRows<Record<string, unknown>>(() => {
+              let q = supabaseAdmin
+                .from("expenses")
+                .select("id, expense_date, category, title, notes, tags")
+                .eq("user_id", userId!)
+                .order("expense_date", { ascending: true })
+                .order("id", { ascending: true });
+              if (accountId) q = q.eq("account_id", accountId);
+              return q;
+            });
+            if (pagedEarliest.error) {
+              return { data: null, error: pagedEarliest.error };
+            }
+            const firstNonFamily = (pagedEarliest.data || []).find((r) => !isExpensePotentiallyFamily(r)) || null;
+            return { data: firstNonFamily, error: null };
+          })();
+        }
       }
     }
 

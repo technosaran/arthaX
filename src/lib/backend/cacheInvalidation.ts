@@ -11,7 +11,6 @@ export type CacheTarget =
   | "MUTUAL_FUNDS"
   | "BONDS"
   | "BULLION"
-  | "CRYPTO"
   | "FOREX"
   | "ACCOUNTS"
   | "LOANS"
@@ -67,12 +66,6 @@ export async function invalidateUserCaches(
       case "BULLION":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BULLION));
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BULLION_RATES));
-        versionNamespaces.add("tax");
-        versionNamespaces.add("search");
-        break;
-      case "CRYPTO":
-        keysToPurge.push(`arthax:cache:${userId}:crypto`);
-        keysToPurge.push(`crypto:holdings:${userId}`);
         versionNamespaces.add("tax");
         versionNamespaces.add("search");
         break;

@@ -3,7 +3,6 @@ Regression Tests for Core Logic, Math, Parser & API Audit Fixes.
 """
 
 from datetime import date
-from decimal import Decimal
 import pymupdf
 from fastapi.testclient import TestClient
 

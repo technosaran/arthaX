@@ -146,11 +146,6 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
                 data: [{ metal: "GOLD", name: "24K Bar", weight_grams: 10, buy_price_per_gram: 7200, purity: "24K", storage_location: "LOCKER" }],
                 error: null,
               });
-            } else if (table === "crypto_holdings") {
-              resolve({
-                data: [{ asset: "BTC", name: "Bitcoin", total_quantity: 0.25, current_price_usd: 95000 }],
-                error: null,
-              });
             } else if (table === "fno_positions") {
               resolve({
                 data: [{ symbol: "NIFTY26DEC25000CE", quantity: 75, avg_price: 145, ltp: 180, status: "OPEN" }],
@@ -180,7 +175,6 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
       expect(csvText).toContain("GOLD (24K Bar)");
       expect(csvText).toContain("7200");
       expect(csvText).toContain("LOCKER");
-      expect(csvText).toContain('"BTC","0.25"');
       expect(csvText).toContain('"NIFTY26DEC25000CE","75","145","180","OPEN"');
     });
   });

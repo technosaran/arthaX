@@ -34,6 +34,7 @@ export interface InteractiveLineChartProps {
   type?: "expense" | "income" | "networth";
   selectedKey?: string | null;
   onPointSelect?: (point: LinePoint, index: number) => void;
+  hideValues?: boolean;
 }
 
 function InteractiveLineChart({
@@ -53,6 +54,7 @@ function InteractiveLineChart({
   type = "income",
   selectedKey = null,
   onPointSelect,
+  hideValues = false,
 }: InteractiveLineChartProps) {
   const autoGradId = useId();
   const resolvedGradientId = gradientId || `interactiveChartGradient-${autoGradId}`;
@@ -297,7 +299,7 @@ function InteractiveLineChart({
                 }}
               >
                 <span className="opacity-55 uppercase text-[9px] tracking-wider">Latest:</span>
-                <span style={{ color }}>{abbreviateINR(latestVal)}</span>
+                <span style={{ color }}>{hideValues ? "••••••" : abbreviateINR(latestVal)}</span>
               </div>
             )
           ) : (
@@ -310,7 +312,7 @@ function InteractiveLineChart({
                 }}
               >
                 <span className="opacity-55 uppercase text-[9px] tracking-wider">6M Total:</span>
-                <span style={{ color }}>{abbreviateINR(totalVal)}</span>
+                <span style={{ color }}>{hideValues ? "••••••" : abbreviateINR(totalVal)}</span>
               </div>
             )
           )}
@@ -327,7 +329,7 @@ function InteractiveLineChart({
             >
               <Award size={11} className="opacity-80" />
               <span className="opacity-60 text-[9px] uppercase tracking-wider">Peak:</span>
-              <span>{abbreviateINR(peakPoint.value)}</span>
+              <span>{hideValues ? "••••••" : abbreviateINR(peakPoint.value)}</span>
               <span className="text-[9px] opacity-60">({peakPoint.label})</span>
             </div>
           )}
@@ -344,8 +346,9 @@ function InteractiveLineChart({
               >
                 <span className="opacity-55 uppercase text-[9px]">Change:</span>
                 <span className={netWorthDelta >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                  {netWorthDelta >= 0 ? "+" : "-"}
-                  {abbreviateINR(Math.abs(netWorthDelta))}
+                  {hideValues
+                    ? "••••••"
+                    : `${netWorthDelta >= 0 ? "+" : "-"}${abbreviateINR(Math.abs(netWorthDelta))}`}
                 </span>
               </div>
             )
@@ -359,7 +362,7 @@ function InteractiveLineChart({
                 }}
               >
                 <span className="opacity-55 uppercase text-[9px] mr-1">Avg:</span>
-                <span>{abbreviateINR(averageVal)}/mo</span>
+                <span>{hideValues ? "••••••" : `${abbreviateINR(averageVal)}/mo`}</span>
               </div>
             )
           )}
@@ -440,7 +443,7 @@ function InteractiveLineChart({
                     textAnchor="end"
                     className="text-[9px] font-mono fill-current opacity-55 select-none font-semibold"
                   >
-                    {tick.label}
+                    {hideValues ? "•••" : tick.label}
                   </text>
                 </g>
               );
@@ -491,7 +494,7 @@ function InteractiveLineChart({
                       tabIndex={0}
                       role="button"
                       aria-pressed={isInteractive ? isSelected : undefined}
-                      aria-label={`${col.fullLabel || col.label}: ${formatter(col.value)}${isPeak ? " (Peak)" : ""}${isSelected ? " (Selected)" : ""}`}
+                      aria-label={`${col.fullLabel || col.label}: ${hideValues ? "hidden" : formatter(col.value)}${isPeak ? " (Peak)" : ""}${isSelected ? " (Selected)" : ""}`}
                       onClick={() => {
                         if (isInteractive && onPointSelect) {
                           onPointSelect(col, idx);
@@ -567,7 +570,7 @@ function InteractiveLineChart({
                             className="text-[8.5px] font-mono font-bold fill-current opacity-85 select-none pointer-events-none"
                             style={{ fill: isSelected || isPeak ? color : undefined }}
                           >
-                            {abbreviateINR(col.value)}
+                            {hideValues ? "•••" : abbreviateINR(col.value)}
                           </text>
                         </>
                       )}
@@ -630,7 +633,7 @@ function InteractiveLineChart({
         )}
 
         <div className="sr-only" aria-live="polite">
-          {activePoint ? `${activePoint.fullLabel || activePoint.label}: ${formatter(activePoint.value)}` : ""}
+          {activePoint ? `${activePoint.fullLabel || activePoint.label}: ${hideValues ? "hidden" : formatter(activePoint.value)}` : ""}
         </div>
 
         {/* Dynamic Glassmorphic Floating HUD Tooltip */}
@@ -685,7 +688,7 @@ function InteractiveLineChart({
                 className="text-base font-extrabold font-mono tracking-tight leading-tight mt-0.5"
                 style={{ color }}
               >
-                {formatter(activePoint.value)}
+                {hideValues ? "••••••" : formatter(activePoint.value)}
               </div>
 
               {/* Meta: % of Total & MoM Delta */}

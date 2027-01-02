@@ -1,7 +1,6 @@
 /**
  * Net Worth Tool for arthaX MCP Server
- * Aggregates multi-asset INR valuations using live market quotes/rates and keeps
- * USD crypto holdings strictly separated from INR net worth totals.
+ * Aggregates multi-asset INR valuations using live market quotes/rates.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -14,7 +13,6 @@ import {
   fetchLiveUsdInrRate,
   resolveStockUnitPrice,
 } from "../../lib/backend/marketValuation";
-import { mulMoney } from "../../utils/money";
 
 export async function handleGetNetWorth(
   db: SupabaseClient<Database>,
@@ -27,14 +25,12 @@ export async function handleGetNetWorth(
     mfRes,
     bondsRes,
     bullionRes,
-    cryptoRes,
   ] = await Promise.all([
     db.from("accounts").select("*").eq("user_id", userId),
     db.from("stock_holdings").select("*").eq("user_id", userId),
     db.from("mutual_fund_holdings").select("*").eq("user_id", userId),
     db.from("bond_holdings").select("*").eq("user_id", userId),
     db.from("bullion_holdings").select("*").eq("user_id", userId),
-    db.from("crypto_holdings").select("*").eq("user_id", userId),
   ]);
 
   if (accountsRes.error) throw new Error(`Failed to fetch accounts: ${accountsRes.error.message}`);
@@ -42,7 +38,6 @@ export async function handleGetNetWorth(
   if (mfRes.error) throw new Error(`Failed to fetch mutual funds: ${mfRes.error.message}`);
   if (bondsRes.error) throw new Error(`Failed to fetch bonds: ${bondsRes.error.message}`);
   if (bullionRes.error) throw new Error(`Failed to fetch bullion: ${bullionRes.error.message}`);
-  if (cryptoRes.error) throw new Error(`Failed to fetch crypto: ${cryptoRes.error.message}`);
 
   const activeAccounts = ((accountsRes.data || []) as Array<{
     id?: string;
@@ -175,26 +170,16 @@ export async function handleGetNetWorth(
         face_value: Number(b.face_value || 1000),
       })),
       bullion: enrichedBullion,
-      crypto: ((cryptoRes.data || []) as Array<{
-        total_value_usd?: number | string | null;
-        total_quantity?: number | string | null;
-        current_price_usd?: number | string | null;
-      }>).map((c) => ({
-        total_value_usd: Number(c.total_value_usd || 0),
-        total_quantity: Number(c.total_quantity || 0),
-        current_price_usd: Number(c.current_price_usd || 0),
-      })),
       usd_inr_rate: fxRateRes.rate,
       usd_inr_rate_source: fxRateRes.fxAvailable ? fxRateRes.source.toUpperCase() : "UNAVAILABLE",
       usd_inr_rate_timestamp: fxRateRes.timestamp,
       currency: "INR",
-      include_crypto_in_net_worth: false,
     },
     timeoutMs: 4500,
   });
 
   if (!nwCall.ok || !nwCall.data) {
-    throw new Error("Net worth calculation engine (Python AFCE) is temporarily unavailable.");
+    throw new Error("Net worth calculation service is temporarily unavailable.");
   }
 
   const calc = unwrapPythonAfceData<{
@@ -203,7 +188,6 @@ export async function handleGetNetWorth(
       mutual_funds: number | string;
       bonds: number | string;
       bullion: number | string;
-      crypto_usd: number | string;
     };
     total_liquid_accounts: number | string;
     total_liabilities: number | string;
@@ -215,7 +199,6 @@ export async function handleGetNetWorth(
     allocation_percentages: Record<string, number>;
   }>(nwCall.data);
 
-  // Strict INR vs USD currency separation policy (`STRICT_INR_USD_SEPARATED`) from Python AFCE
   const inrStocks = Number(calc.assets_breakdown.stocks);
   const inrMf = Number(calc.assets_breakdown.mutual_funds);
   const inrBonds = Number(calc.assets_breakdown.bonds);
@@ -224,40 +207,19 @@ export async function handleGetNetWorth(
   const inrLiabilities = Number(calc.total_liabilities);
   const inrInvestmentsOnly = Number(calc.total_investments_inr_only);
   const inrNetWorthOnly = Number(calc.net_worth_inr_only);
-  const netWorthConsolidatedInr = Number(calc.net_worth_consolidated_inr);
-  const cryptoUsdTotal = Number(calc.assets_breakdown.crypto_usd);
   const toCurr = (val: number) => (isUsd && rate ? Number((val / rate).toFixed(2)) : val);
 
-  const allocationPercentages = isUsd
-    ? {
-        ...calc.allocation_percentages,
-        crypto:
-          cryptoUsdTotal > 0 && rate && rate > 0
-            ? Number(((mulMoney(cryptoUsdTotal, rate) / (Number(calc.total_assets_inr_only) + mulMoney(cryptoUsdTotal, rate))) * 100).toFixed(2))
-            : 0,
-      }
-    : calc.allocation_percentages;
-
   return {
-    totalNetWorth: isUsd ? Number((toCurr(inrNetWorthOnly) + cryptoUsdTotal).toFixed(2)) : inrNetWorthOnly,
-    netWorthConsolidatedInr: fxRateRes.fxAvailable ? netWorthConsolidatedInr : null,
+    totalNetWorth: isUsd ? toCurr(inrNetWorthOnly) : inrNetWorthOnly,
     currencyPolicy: calc.currency_policy,
     liquidCash: toCurr(inrLiquid),
     totalLiabilities: toCurr(inrLiabilities),
-    totalInvestments: isUsd ? Number((toCurr(inrInvestmentsOnly) + cryptoUsdTotal).toFixed(2)) : inrInvestmentsOnly,
+    totalInvestments: isUsd ? toCurr(inrInvestmentsOnly) : inrInvestmentsOnly,
     stocksValuation: toCurr(inrStocks),
     mutualFundsValuation: toCurr(inrMf),
     bondsValuation: toCurr(inrBonds),
     bullionValuation: toCurr(inrBullion),
-    cryptoValuation: isUsd ? cryptoUsdTotal : 0,
-    cryptoUsd: cryptoUsdTotal,
-    cryptoValuationUsd: cryptoUsdTotal,
-    usdPortfolio: {
-      cryptoUsd: cryptoUsdTotal,
-      assetsCount: (cryptoRes.data || []).length,
-      currency: "USD",
-    },
-    allocationPercentages,
+    allocationPercentages: calc.allocation_percentages,
     currency: isUsd ? "USD" : "INR",
     exchangeRate: rate,
     fxAvailable: fxRateRes.fxAvailable,

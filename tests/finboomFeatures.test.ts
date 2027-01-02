@@ -17,17 +17,6 @@ import {
   INITIAL_DEMO_SIP_ITEMS,
   buildDemoCashflowData,
 } from "@/utils/demoData";
-import {
-  calculateCagr,
-  calculateEmi,
-  calculateFdMaturity,
-  calculateInflationFutureCost,
-  calculateLumpsum,
-  calculateRetirementNeeds,
-  calculateSip,
-  calculateSwpWithInflation,
-  calculateXirr,
-} from "@/utils/financialCalculators";
 import { hashPin } from "@/utils/appLock";
 
 vi.mock("@/utils/auth", () => ({
@@ -125,68 +114,21 @@ describe("Money Insights Engine", () => {
 });
 
 describe("New API Routes Fail Closed When Unauthenticated", () => {
-  it("returns 401 for unauthenticated requests to /api/v1/allocation, /api/v1/snapshots, and /api/v1/money/insights", async () => {
-    const [allocRoute, snapRoute, insightsRoute] = await Promise.all([
+  it("returns 401 for unauthenticated requests to /api/v1/allocation and /api/v1/money/insights", async () => {
+    const [allocRoute, insightsRoute] = await Promise.all([
       import("@/app/api/v1/allocation/route"),
-      import("@/app/api/v1/snapshots/route"),
       import("@/app/api/v1/money/insights/route"),
     ]);
 
     const res1 = await allocRoute.GET(new NextRequest("http://localhost:3000/api/v1/allocation"));
-    const res2 = await snapRoute.GET(new NextRequest("http://localhost:3000/api/v1/snapshots"));
     const res3 = await insightsRoute.GET(new NextRequest("http://localhost:3000/api/v1/money/insights"));
 
     expect(res1.status).toBe(401);
-    expect(res2.status).toBe(401);
     expect(res3.status).toBe(401);
   });
 });
 
-describe("Financial Calculators & App Lock Suite", () => {
-  it("computes SIP, Lumpsum, CAGR, EMI, Inflation, FD, SWP, Retirement, and XIRR accurately", () => {
-    const sip = calculateSip(10000, 12, 10);
-    expect(sip.invested).toBe(1200000);
-    expect(sip.totalValue).toBeGreaterThan(2200000);
-
-    const lump = calculateLumpsum(100000, 12, 10);
-    expect(lump.totalValue).toBeCloseTo(310584.82, 1);
-
-    const cagr = calculateCagr(100000, 200000, 5);
-    expect(cagr.cagrPct).toBeCloseTo(14.87, 1);
-
-    const emi = calculateEmi(1000000, 12, 12);
-    expect(emi.monthlyEmi).toBeCloseTo(88848.79, 1);
-
-    const inf = calculateInflationFutureCost(100000, 10, 2);
-    expect(inf.futureCost).toBe(121000);
-
-    const fd = calculateFdMaturity(100000, 8, 1, 4);
-    expect(fd.maturityAmount).toBeCloseTo(108243.22, 1);
-
-    const swp = calculateSwpWithInflation(1000000, 50000, 0, 0, 5);
-    expect(swp.depletedYear).toBe(2);
-    expect(swp.finalCorpus).toBe(0);
-
-    const ret = calculateRetirementNeeds({
-      currentAge: 30,
-      retirementAge: 55,
-      lifeExpectancy: 85,
-      currentMonthlyExpense: 50000,
-      inflationPct: 6,
-      preRetirementReturnPct: 12,
-      postRetirementReturnPct: 8,
-    });
-    expect(ret.yearsToRetire).toBe(25);
-    expect(ret.requiredCorpus).toBeGreaterThan(10000000);
-    expect(ret.requiredMonthlySip).toBeGreaterThan(0);
-
-    const xirr = calculateXirr([
-      { date: "2025-01-01", amount: -100000 },
-      { date: "2026-01-01", amount: 112000 },
-    ]);
-    expect(xirr).toBeCloseTo(12, 1);
-  });
-
+describe("App Lock Suite", () => {
   it("hashes 4-digit PIN deterministically per user", async () => {
     const h1 = await hashPin("1234", "user-a");
     const h2 = await hashPin("1234", "user-a");

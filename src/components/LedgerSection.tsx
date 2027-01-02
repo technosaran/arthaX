@@ -395,6 +395,7 @@ export default function LedgerSection() {
           type: "expense",
           limit: 100,
           month: monthParam,
+          includeFamily: true,
           signal: controller.signal,
         }),
         fetchTransfersPage<Record<string, unknown>>({
@@ -527,6 +528,7 @@ export default function LedgerSection() {
               limit: 100,
               cursor: nextCursors.expense,
               month: monthParam,
+              includeFamily: true,
             })
           : Promise.resolve(null),
         nextCursors.transfer
@@ -985,8 +987,8 @@ export default function LedgerSection() {
     >
       {/* SECTION HEADER */}
       <PageHeader
-        title="General Ledger"
-        description="Double-entry statements, passbooks, and chronologically reconciled running balances."
+        title="Passbook"
+        description="All income, expenses, transfers, and running account balances in date order."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {/* Month Stepper */}

@@ -15,10 +15,9 @@ export const AssetAllocationBar: React.FC<AssetAllocationBarProps> = ({ netWorth
   const stocks = Math.max(0, investments.find((i) => i.assetClass === 'STOCKS')?.currentValue || 0);
   const mf = Math.max(0, investments.find((i) => i.assetClass === 'MUTUAL_FUNDS')?.currentValue || 0);
   const gold = Math.max(0, investments.find((i) => i.assetClass === 'GOLD_SILVER')?.currentValue || 0);
-  const crypto = Math.max(0, investments.find((i) => i.assetClass === 'CRYPTO')?.currentValue || 0);
   const bonds = Math.max(0, investments.find((i) => i.assetClass === 'BONDS')?.currentValue || 0);
 
-  const rawTotal = liquid + stocks + mf + gold + crypto + bonds;
+  const rawTotal = liquid + stocks + mf + gold + bonds;
   if (rawTotal <= 0) {
     return (
       <View style={{ marginTop: 12 }}>
@@ -35,8 +34,7 @@ export const AssetAllocationBar: React.FC<AssetAllocationBarProps> = ({ netWorth
     { label: 'Stocks', pct: (stocks / total) * 100, color: colors.stocks },
     { label: 'Mutual Funds', pct: (mf / total) * 100, color: colors.mutualFunds },
     { label: 'Liquid Cash', pct: (liquid / total) * 100, color: colors.bank },
-    { label: 'Gold & Bullion', pct: (gold / total) * 100, color: colors.gold },
-    ...(crypto > 0 ? [{ label: 'Crypto', pct: (crypto / total) * 100, color: colors.crypto }] : []),
+    { label: 'Gold & Silver', pct: (gold / total) * 100, color: colors.gold },
     ...(bonds > 0 ? [{ label: 'Bonds', pct: (bonds / total) * 100, color: colors.bonds }] : []),
   ].filter((s) => s.pct > 0);
 

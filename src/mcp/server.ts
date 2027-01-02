@@ -14,7 +14,7 @@ import { registerMcpPrompts } from "./prompts";
 const ARTHAX_MCP_INSTRUCTIONS = [
   "arthaX is a full-spectrum personal wealth, accounting, and portfolio management platform.",
   "Use 'list_accounts' to inspect bank accounts, credit cards, and wallets, or pass 'accountName' directly to 'record_expense', 'record_income', and 'record_transfer'.",
-  "All dates use YYYY-MM-DD (Asia/Kolkata IST) and amounts are in INR unless otherwise noted (crypto holdings are tracked in USD).",
+  "All dates use YYYY-MM-DD (Asia/Kolkata IST) and amounts are in INR unless otherwise noted.",
   "You can manage the complete workspace via MCP: expenses/income/transfers (create, query, update, delete), accounts, budgets, financial goals, recurring bills/SIPs, family members & transfers, classification rules, loans, fixed deposits, real estate/insurance/retirement vault, vehicles, stocks, mutual funds, bullion, bonds, F&O, forex, double-entry ledger journals, reconciliation issues, tax analysis, and What-If simulations.",
 ].join(" ");
 

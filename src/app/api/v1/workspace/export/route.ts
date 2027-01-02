@@ -75,7 +75,6 @@ export const GET = createApiRoute({
         mfRes,
         bondsRes,
         bullionRes,
-        cryptoRes,
         fnoRes,
         realEstateRes,
         insuranceRes,
@@ -95,7 +94,6 @@ export const GET = createApiRoute({
         mfTxRes,
         bondTxRes,
         bullionTxRes,
-        cryptoTradesRes,
         fnoTradesRes,
         fnoExecutionsRes,
         invStatementsRes,
@@ -106,7 +104,6 @@ export const GET = createApiRoute({
         revisionsRes,
         gmailStatusRes,
         zerodhaStatusRes,
-        binanceStatusRes,
         loansRes,
         fixedDepositsRes,
         vehiclesRes,
@@ -128,7 +125,6 @@ export const GET = createApiRoute({
         supabaseAdmin.from("mutual_fund_holdings").select("*").eq("user_id", userId!).limit(5000),
         supabaseAdmin.from("bond_holdings").select("*").eq("user_id", userId!).limit(5000),
         supabaseAdmin.from("bullion_holdings").select("*").eq("user_id", userId!).limit(5000),
-        supabaseAdmin.from("crypto_holdings").select("*").eq("user_id", userId!).limit(5000),
         supabaseAdmin.from("fno_positions").select("*").eq("user_id", userId!).limit(5000),
         supabaseAdmin.from("real_estate_properties").select("*").eq("user_id", userId!).limit(1000),
         supabaseAdmin.from("insurance_policies").select("*").eq("user_id", userId!).limit(1000),
@@ -148,7 +144,6 @@ export const GET = createApiRoute({
         safeExportTable(() => supabaseAdmin.from("mutual_fund_transactions").select("*").eq("user_id", userId!).limit(10000)),
         safeExportTable(() => supabaseAdmin.from("bond_transactions").select("*").eq("user_id", userId!).limit(5000)),
         safeExportTable(() => supabaseAdmin.from("bullion_transactions").select("*").eq("user_id", userId!).limit(5000)),
-        safeExportTable(() => supabaseAdmin.from("crypto_trades").select("*").eq("user_id", userId!).limit(10000)),
         safeExportTable(() => supabaseAdmin.from("fno_trades").select("*").eq("user_id", userId!).limit(10000)),
         safeExportTable(() => supabaseAdmin.from("fno_executions").select("*").eq("user_id", userId!).limit(10000)),
         safeExportTable(() => supabaseAdmin.from("investment_statements").select("*").eq("user_id", userId!).limit(1000)),
@@ -159,7 +154,6 @@ export const GET = createApiRoute({
         safeExportTable(() => supabaseAdmin.from("transaction_revisions").select("*").eq("user_id", userId!).limit(10000)),
         safeExportTable(() => supabaseAdmin.from("gmail_integrations").select("id, email_address, sync_status, last_sync_at, created_at").eq("user_id", userId!).limit(20)),
         safeExportTable(() => supabaseAdmin.from("zerodha_integrations").select("id, is_active, last_sync_status, last_sync_at, created_at").eq("user_id", userId!).limit(20)),
-        safeExportTable(() => supabaseAdmin.from("binance_integrations").select("id, is_active, auto_sync, last_synced_at, created_at").eq("user_id", userId!).limit(20)),
         safeExportTable(() => supabaseAdmin.from("loans").select("*").eq("user_id", userId!).limit(500)),
         safeExportTable(() => supabaseAdmin.from("fixed_deposits").select("*").eq("user_id", userId!).limit(500)),
         safeExportTable(() => supabaseAdmin.from("vehicles").select("*").eq("user_id", userId!).limit(500)),
@@ -184,7 +178,6 @@ export const GET = createApiRoute({
         mfRes.error,
         bondsRes.error,
         bullionRes.error,
-        cryptoRes.error,
         fnoRes.error,
         realEstateRes.error,
         insuranceRes.error,
@@ -280,8 +273,6 @@ export const GET = createApiRoute({
           bond_transactions: bondTxRes.data,
           bullion: bullionRes.data || [],
           bullion_transactions: bullionTxRes.data,
-          crypto: cryptoRes.data || [],
-          crypto_trades: cryptoTradesRes.data,
           fno_positions: fnoRes.data || [],
           fno_trades: fnoTradesRes.data,
           fno_executions: fnoExecutionsRes.data,
@@ -309,7 +300,6 @@ export const GET = createApiRoute({
         integrations: {
           gmail: gmailStatusRes.data,
           zerodha: zerodhaStatusRes.data,
-          binance: binanceStatusRes.data,
         },
         investment_journal: journalRes.data || [],
         reconciliation_issues: reconciliationRes.data || [],
@@ -378,9 +368,6 @@ export const GET = createApiRoute({
                 ? +(Number(g.weight_grams) * rawQty).toFixed(4)
                 : g.weight_grams;
             csvContent += `${sanitizeCsvField("BULLION")},${sanitizeCsvField(bullionIdentifier)},${sanitizeCsvField(bullionWeight)},${sanitizeCsvField(g.buy_price_per_gram ?? g.purchase_price_per_gram ?? g.total_buy_price ?? g.total_cost)},${sanitizeCsvField(g.purity)},${sanitizeCsvField(g.storage_location ?? g.storage_type)}\n`;
-          }
-          for (const c of exportBundle.portfolio.crypto) {
-            csvContent += `${sanitizeCsvField("CRYPTO")},${sanitizeCsvField(c.asset)},${sanitizeCsvField(c.total_quantity ?? c.quantity ?? c.total_balance)},${sanitizeCsvField(c.avg_buy_price_usd)},${sanitizeCsvField(c.current_price_usd)},${sanitizeCsvField(c.source ?? c.name ?? "BINANCE")}\n`;
           }
           for (const f of exportBundle.portfolio.fno_positions) {
             csvContent += `${sanitizeCsvField("FNO")},${sanitizeCsvField(f.symbol)},${sanitizeCsvField(f.quantity)},${sanitizeCsvField(f.avg_price ?? f.entry_price)},${sanitizeCsvField(f.ltp ?? f.exit_price)},${sanitizeCsvField(f.status)}\n`;

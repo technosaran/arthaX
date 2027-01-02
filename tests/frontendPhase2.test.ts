@@ -132,67 +132,22 @@ describe("Frontend Phase 2: Security Centre, Step-Up Reauth & Jobs DLQ", () => {
   });
 });
 
-describe("Frontend Phase 2: Financial Intelligence, Provenance & Reconciliation", () => {
-  it("lazy-loads WealthIntelligencePanel and deduplicates analytics & runway via TanStack Query", () => {
+describe("Frontend Phase 2: Financial Intelligence & Paginated Ledger", () => {
+  it("deduplicates analytics & runway via TanStack Query in DashboardSection", () => {
     const dashboard = readRepoFile("src/components/DashboardSection.tsx");
-    expect(dashboard).toMatch(/dynamic\(\s*\(\)\s*=>\s*import\("@\/components\/WealthIntelligencePanel"\)/);
     expect(dashboard).toContain("analyticsQueryKey");
     expect(dashboard).toContain("runwayQueryKey");
     expect(dashboard).not.toContain('fetch(\n        `/api/v1/analytics');
     expect(dashboard).not.toContain('fetch("/api/v1/calculations/forecast/runway"');
-
-    const intel = readRepoFile("src/components/WealthIntelligencePanel.tsx");
-    expect(intel).toContain("useAnalyticsQuery");
-    expect(intel).not.toContain('fetch("/api/v1/analytics")');
-    expect(intel).toContain("WealthForecastTab");
-    expect(intel).toContain("PortfolioRiskTab");
-    expect(intel).toContain("ReconciliationCentreTab");
-    expect(intel).toContain("CalculationExplainabilityDrawer");
   });
 
-  it("includes 1/3/5/10y milestones, Monte Carlo fan chart, Risk Analytics, and Provenance drawer", () => {
-    const forecastTab = readRepoFile("src/components/intelligence/WealthForecastTab.tsx");
-    expect(forecastTab).toContain('"1y", "3y", "5y", "10y"');
-    expect(forecastTab).toContain("monte_carlo_bands");
-    expect(forecastTab).toContain("Assumptions vs Historical Data");
-    expect(forecastTab).toContain('role="img"');
-    expect(forecastTab).toContain("<title");
-
-    const riskTab = readRepoFile("src/components/intelligence/PortfolioRiskTab.tsx");
-    expect(riskTab).toContain("Annualized Volatility");
-    expect(riskTab).toContain("Sharpe Ratio");
-    expect(riskTab).toContain("Historical VaR (95%)");
-    expect(riskTab).toContain("Max Drawdown");
-    expect(riskTab).toContain("Sector Concentration");
-    expect(riskTab).toContain("Data-Limitation Disclosure");
-
-    const drawer = readRepoFile("src/components/intelligence/CalculationExplainabilityDrawer.tsx");
-    expect(drawer).toContain("calculation_id");
-    expect(drawer).toContain("formula_version");
-    expect(drawer).toContain("rounding_policy");
-    expect(drawer).toContain("source_timestamp");
-  });
-
-  it("enhances LedgerSection & ReconciliationCentreTab with double-entry journals and audit history", () => {
+  it("uses paginated loading and memoized rows in LedgerSection", () => {
     const ledger = readRepoFile("src/components/LedgerSection.tsx");
-    expect(ledger).toContain("/api/v1/ledger/journals");
-    expect(ledger).toContain("Double-Entry Journals");
-    expect(ledger).toContain("migrationPending");
-    expect(ledger).toContain("ReconciliationCentreTab");
     expect(ledger).toContain("fetchTransactionsPage");
     expect(ledger).toContain("fetchTransfersPage");
     expect(ledger).not.toContain("fetchAllTransactionsByType");
     expect(ledger).not.toContain("fetchAllTransfers");
     expect(ledger).toContain("memo(");
-
-    const recon = readRepoFile("src/components/intelligence/ReconciliationCentreTab.tsx");
-    expect(recon).toContain("confidence_score");
-    expect(recon).toContain("difference_amount");
-    expect(recon).toContain("source_document");
-    expect(recon).toContain("suggested_correction");
-    expect(recon).toContain("Approve");
-    expect(recon).toContain("Dismiss");
-    expect(recon).toContain("Resolution Audit History");
   });
 });
 

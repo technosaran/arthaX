@@ -11,10 +11,10 @@ import { createMcpServer } from "./server";
 import { getMcpConfig, McpConfig } from "./config";
 import { constantTimeCompare, maskApiKey } from "../utils/crypto";
 import { verifyPersonalMcpTokenAsync } from "../utils/mcpAuth";
+import { UUID_REGEX } from "../lib/backend/queryParams";
 
 // Active sessions map: sessionId -> { transport, userId }
 const activeSessions = new Map<string, { transport: SSEServerTransport; userId: string }>();
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_MCP_MESSAGE_BYTES = 256 * 1024;
 const MAX_MCP_SESSIONS = 100;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();

@@ -279,8 +279,6 @@ export interface AuthoritativeTaxAnalysisResponse {
     nonEquityLtcgTax?: number;
     debtGain?: number;
     debtTax?: number;
-    cryptoGain?: number;
-    cryptoTax?: number;
     totalRealizedGains?: number;
     totalEstimatedTax?: number;
   };

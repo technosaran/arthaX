@@ -227,12 +227,16 @@ describe("ArthaX 2027 Product Evolution & Security Fixes", () => {
     expect(Number(cf.cash_flow_analysis.total_expense)).toBe(20000);
   });
 
-  it("routes Forex tab into consolidated Stocks & Trading hub and omits removed Wealth Vault", async () => {
+  it("exposes Forex as a dedicated Sidebar tab (hidden by default in preferences) and omits removed Wealth Vault", async () => {
     const { NAV_ITEMS, resolveSidebarNavId } = await import("@/components/Sidebar");
-    expect(resolveSidebarNavId("forex")).toBe("stocks");
-    const stocksTab = NAV_ITEMS.find((item) => item.id === "stocks");
-    expect(stocksTab).toBeDefined();
-    expect(stocksTab?.label).toBe("Stocks & Trading");
+    const { DEFAULT_HIDDEN_SIDEBAR_TABS } = await import("@/utils/sidebarPreferences");
+    expect(resolveSidebarNavId("forex")).toBe("forex");
+    const forexTab = NAV_ITEMS.find((item) => item.id === "forex");
+    expect(forexTab).toBeDefined();
+    expect(forexTab?.label).toBe("Currency");
+    expect(DEFAULT_HIDDEN_SIDEBAR_TABS).toContain("forex");
+    expect(DEFAULT_HIDDEN_SIDEBAR_TABS).toContain("fno");
     expect(NAV_ITEMS.find((item) => item.id === "wealth")).toBeUndefined();
+    expect(NAV_ITEMS.find((item) => item.id === "allocation")).toBeUndefined();
   });
 });

@@ -16,7 +16,6 @@ import {
   Copy,
   PieChart,
   Eye,
-  ArrowUpDown,
 } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { createClient } from "@/utils/supabase/client";
@@ -99,7 +98,7 @@ export default function BudgetsSection() {
   // Filter & Search & Sort
   const [searchQuery, setSearchQuery] = useState("");
   const [filterMode, setFilterMode] = useState<BudgetFilterMode>("ALL");
-  const [sortMode, setSortMode] = useState<BudgetSortMode>("RISK");
+  const sortMode: BudgetSortMode = "RISK";
   const [activeTab, setActiveTab] = useState<"budgets" | "analytics">("budgets");
   const [analyticsTab, setAnalyticsTab] = useState<"BUDGET" | "SPENT">("BUDGET");
 
@@ -367,22 +366,13 @@ export default function BudgetsSection() {
     };
   }, [fetchBudgets, fetchExpenses]);
 
-  // Expenses filtered to active month (keep Family & Child Care when budgeted; exclude unbudgeted family transfers)
-  const hasFamilyBudget = useMemo(() => {
-    return budgets.some(
-      (b) => b.month_year === selectedMonthYear && normalizeCategoryName(b.category) === "Family & Child Care"
-    );
-  }, [budgets, selectedMonthYear]);
-
+  // Expenses filtered to active month (family transfers are never counted as expenses)
   const currentMonthExpenses = useMemo(() => {
     return expenses.filter((e) => {
       if (!e.expense_date || !e.expense_date.startsWith(selectedMonthYear)) return false;
-      if (isFamilyTransfer(e)) {
-        return hasFamilyBudget && normalizeCategoryName(e.category) === "Family & Child Care";
-      }
-      return true;
+      return !isFamilyTransfer(e);
     });
-  }, [expenses, selectedMonthYear, hasFamilyBudget]);
+  }, [expenses, selectedMonthYear]);
 
   // Budgets filtered to active month
   const currentMonthBudgets = useMemo(() => {
@@ -555,17 +545,11 @@ export default function BudgetsSection() {
       const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
       const { short: label, long: fullLabel } = formatChartMonthLabels(d);
       const monthBudgets = budgets.filter((b) => b.month_year === ym);
-      const monthHasFamilyBudget = monthBudgets.some(
-        (b) => normalizeCategoryName(b.category) === "Family & Child Care"
-      );
       const spent = sumMoney(
         expenses
           .filter((e) => {
             if (!e.expense_date || !e.expense_date.startsWith(ym)) return false;
-            if (isFamilyTransfer(e)) {
-              return monthHasFamilyBudget && normalizeCategoryName(e.category) === "Family & Child Care";
-            }
-            return true;
+            return !isFamilyTransfer(e);
           })
           .map((e) => getSignedNetExpenseAmount(e))
       );
@@ -1011,65 +995,6 @@ export default function BudgetsSection() {
       {/* ============================================================ */}
       {activeTab === "budgets" && (
         <div className="space-y-6 animate-in fade-in duration-200">
-          {/* MONTH BURN PACE PROGRESS BAR */}
-      <div
-        className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] p-4 sm:p-5 mb-6 shadow-xs"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono mb-2.5">
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--app-muted)]">
-              Overall Budget Burn Pace
-            </span>
-            <Badge
-              variant={
-                overallPercentUsed > 100
-                  ? "danger"
-                  : overallPercentUsed > 80
-                  ? "warning"
-                  : "success"
-              }
-            >
-              {overallPercentUsed.toFixed(1)}% consumed
-            </Badge>
-          </div>
-
-          <div className="text-[11px] text-[var(--app-muted)]">
-            Projected Spend:{" "}
-            <strong className="font-bold font-mono text-[var(--app-fg)]">
-              {formatINR(paceMetrics.projectedSpend)}
-            </strong>
-            {totalBudgeted > 0 && (
-              <span
-                className={
-                  paceMetrics.projectedDiff >= 0
-                    ? "text-emerald-400 ml-1.5 font-bold"
-                    : "text-rose-400 ml-1.5 font-bold"
-                }
-              >
-                ({paceMetrics.projectedDiff >= 0
-                  ? `~${formatINR(paceMetrics.projectedDiff)} safe buffer`
-                  : `~${formatINR(Math.abs(paceMetrics.projectedDiff))} overrun`})
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="w-full h-2 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
-          <div
-            className="h-full rounded-full transition-all duration-500"
-            style={{
-              width: `${Math.min(100, overallPercentUsed)}%`,
-              backgroundColor:
-                overallPercentUsed > 100
-                  ? "#f43f5e"
-                  : overallPercentUsed > 80
-                  ? "#F59E0B"
-                  : "#10b981",
-            }}
-          />
-        </div>
-      </div>
-
       {/* UNBUDGETED SPENDING CALLOUT BANNER */}
       {totalUnbudgeted > 0 && (
         <div className="mb-6 p-4 sm:p-5 rounded-2xl border border-amber-500/30 bg-amber-500/10 backdrop-blur-xs shadow-xs animate-in fade-in duration-300">
@@ -1117,63 +1042,6 @@ export default function BudgetsSection() {
           </div>
         </div>
       )}
-
-          {/* FILTER, SEARCH & SORT TOOLBAR */}
-      <div
-        className="p-3 sm:p-4 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] mb-6 flex flex-col md:flex-row items-center justify-between gap-3 shadow-xs"
-      >
-        <div className="flex items-center gap-2 w-full md:w-auto flex-1 max-w-md">
-        </div>
-
-        <div className="flex items-center gap-2 w-full md:w-auto justify-between md:justify-end overflow-x-auto">
-          {/* Filter Pills */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0">
-            {[
-              { id: "ALL", label: `All (${filterCounts.total})` },
-              { id: "ACTIVE", label: `Active (${filterCounts.active})` },
-              { id: "OVER", label: `Over (${filterCounts.over})`, alert: filterCounts.over > 0 },
-              { id: "WARNING", label: `Warning (${filterCounts.warning})` },
-              { id: "ON_TRACK", label: `On Track (${filterCounts.onTrack})` },
-              { id: "WITH_SPEND", label: `With Spend (${filterCounts.withSpend})` },
-              { id: "UNSET", label: `Unset (${filterCounts.unset})` },
-            ].map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() => setFilterMode(mode.id as BudgetFilterMode)}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
-                  filterMode === mode.id
-                    ? "border-[var(--app-accent)] bg-[var(--app-accent-subtle)] text-[var(--app-accent)] font-bold shadow-xs"
-                    : "border-transparent text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                <span>{mode.label}</span>
-                {mode.alert && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                )}
-              </button>
-            ))}
-          </div>
-
-          {/* Sort Dropdown */}
-          <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-[var(--app-border-subtle)]">
-            <ArrowUpDown size={13} className="text-[var(--app-muted)]" />
-            <select
-              aria-label="Sort category budgets"
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as BudgetSortMode)}
-              className="text-xs font-mono py-1.5 px-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
-            >
-              <option value="RISK">Sort: Risk / Priority</option>
-              <option value="PERCENT_DESC">Sort: % Used (High to Low)</option>
-              <option value="SPENT_DESC">Sort: Spent (High to Low)</option>
-              <option value="BUDGET_DESC">Sort: Cap (High to Low)</option>
-              <option value="REMAINING_ASC">Sort: Cushion (Low to High)</option>
-              <option value="NAME_ASC">Sort: Name (A to Z)</option>
-            </select>
-          </div>
-        </div>
-      </div>
 
       {/* 3. CATEGORY CARDS GRID */}
       {loading ? (
@@ -1544,10 +1412,10 @@ export default function BudgetsSection() {
                   </div>
                 </div>
 
-                {/* Top Burned Categories */}
+                {/* Top Spent Categories */}
                 <div>
                   <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--app-muted)] block mb-2 font-mono">
-                    Top Active Ceilings by Utilization
+                    Highest Budget Usage
                   </span>
                   <div className="space-y-2">
                     {allCategoryCards
@@ -1599,7 +1467,7 @@ export default function BudgetsSection() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono mb-3">
               <div className="flex items-center gap-2">
                 <span className="text-[11px] uppercase tracking-wider font-semibold text-[var(--app-muted)]">
-                  Overall Budget Burn Pace & Trajectory
+                  Overall Budget Spending Pace
                 </span>
                 <Badge
                   variant={

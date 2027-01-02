@@ -183,7 +183,7 @@ describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
     expect(typeof invokePythonAfce).toBe("function");
   });
 
-  it("enforces fail-closed step-up auth on DELETE /api/v1/user/account and 16 KiB limit on Binance connect", async () => {
+  it("enforces fail-closed step-up auth on DELETE /api/v1/user/account", async () => {
     const userId = "11111111-1111-4111-8111-111111111111";
     vi.doMock("@/utils/auth", () => ({
       getAuthenticatedUser: vi.fn().mockResolvedValue({
@@ -210,16 +210,6 @@ describe("2026-12-29 Comprehensive Audit Remediation Suite", () => {
     expect(accRes.status).toBe(403);
     const accJson = await accRes.json();
     expect(accJson.error?.code).toBe("STEP_UP_AUTH_REQUIRED");
-
-    const { POST: binanceConnect } = await import("@/app/api/v1/crypto/binance/connect/route");
-    const hugeRes = await binanceConnect(
-      new NextRequest("https://arthax.vercel.app/api/v1/crypto/binance/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: "https://arthax.vercel.app" },
-        body: JSON.stringify({ apiKey: "k".repeat(20000), apiSecret: "s".repeat(32) }),
-      })
-    );
-    expect(hugeRes.status).toBe(413);
   });
 
   it("blocks family member Telegram chats from undo, addstock, and account transfer actions and enforces MF provenance in tax-gain harvesting", async () => {

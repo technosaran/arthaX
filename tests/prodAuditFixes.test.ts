@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
-import { NextRequest } from "next/server";
 
 const rootDir = path.resolve(__dirname, "..");
 
@@ -67,21 +66,6 @@ describe("Production Audit Fixes Regression Suite", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/cache", expect.objectContaining({ method: "POST" }));
 
     clearLocalFinancialCache();
-  });
-
-  it("GET /api/v1/crypto/icon returns HTTP 200 SVG monogram fallback when upstream CDNs 404", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response("Not Found", { status: 404 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { GET } = await import("../src/app/api/v1/crypto/icon/route");
-    const req = new NextRequest("http://localhost:3000/api/v1/crypto/icon?symbol=TNSR");
-    const res = await GET(req);
-
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("image/svg+xml");
-    const svg = await res.text();
-    expect(svg).toContain("<svg");
-    expect(svg).toContain("TNS");
   });
 
   it("keeps Asset Allocation sorting deterministic across DashboardSection and AccountsSection", () => {

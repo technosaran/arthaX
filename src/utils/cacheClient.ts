@@ -228,7 +228,6 @@ export async function invalidateAllFinancialCache(
     getUserCacheKey(cleanId, CACHE_KEYS.TELEGRAM),
     getUserCacheKey(cleanId, `analytics:${curMonth}`),
     ...extraMonths.map((m) => getUserCacheKey(cleanId, `analytics:${m}`)),
-    `arthax:cache:${cleanId}:crypto`,
   ];
 
   await invalidateCacheKeys(keys);

@@ -5,25 +5,31 @@ import {
   LayoutDashboard,
   Landmark,
   CandlestickChart,
+  TrendingUp,
+  TrendingDown,
   Target,
   BookOpen,
   Users,
   Settings,
+  Zap,
   Coins,
+  Gem,
   ShieldCheck,
-  Bitcoin,
   ChevronLeft,
   LogOut,
   X,
   Trophy,
   ReceiptIndianRupee,
+  Scissors,
   Percent,
-  PieChart,
+  ArrowLeftRight,
+  BarChart3,
   Building2,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
+import { useHiddenSidebarTabs } from "@/utils/sidebarPreferences";
 
 interface SidebarProps {
   activeTab: string;
@@ -47,43 +53,33 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: "accounts", label: "Accounts", icon: Landmark, group: "finance", section: "Overview" },
 
   // Cash Flow
-  { id: "ledger", label: "Transactions", icon: BookOpen, group: "finance", section: "Cash Flow" },
+  { id: "income", label: "Income", icon: TrendingUp, group: "finance", section: "Cash Flow" },
+  { id: "expenses", label: "Expenses", icon: TrendingDown, group: "finance", section: "Cash Flow" },
   { id: "budgets", label: "Budgets", icon: Target, group: "finance", section: "Cash Flow" },
+  { id: "money-insights", label: "Money Insights", icon: BarChart3, group: "finance", section: "Cash Flow" },
+  { id: "ledger", label: "Ledger", icon: BookOpen, group: "finance", section: "Cash Flow" },
 
   // Investments
-  { id: "allocation", label: "Portfolio", icon: PieChart, group: "finance", section: "Investments" },
-  { id: "stocks", label: "Stocks & Trading", icon: CandlestickChart, group: "finance", section: "Investments" },
+  { id: "stocks", label: "Stocks", icon: CandlestickChart, group: "finance", section: "Investments" },
   { id: "mutual-funds", label: "Mutual Funds", icon: Coins, group: "finance", section: "Investments" },
-  { id: "bonds", label: "Bonds & Bullion", icon: ShieldCheck, group: "finance", section: "Investments" },
-  { id: "wealth-vault", label: "Vault & Protection", icon: Building2, group: "finance", section: "Investments" },
-  { id: "crypto", label: "Crypto", icon: Bitcoin, group: "finance", section: "Investments" },
+  { id: "bonds", label: "Bonds & FDs", icon: ShieldCheck, group: "finance", section: "Investments" },
+  { id: "gold-silver", label: "Gold & Silver", icon: Gem, group: "finance", section: "Investments" },
+  { id: "wealth-vault", label: "Real Estate & EPF", icon: Building2, group: "finance", section: "Investments" },
+  { id: "fno", label: "Futures & Options", icon: Zap, group: "finance", section: "Investments" },
+  { id: "forex", label: "Currency", icon: ArrowLeftRight, group: "finance", section: "Investments" },
 
   // Planning & Tax
   { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning & Tax" },
   { id: "loans", label: "Loans", icon: Percent, group: "finance", section: "Planning & Tax" },
   { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning & Tax" },
-  { id: "tax", label: "Tax & Harvesting", icon: ReceiptIndianRupee, group: "tax", section: "Planning & Tax" },
+  { id: "tax", label: "Tax Overview", icon: ReceiptIndianRupee, group: "tax", section: "Planning & Tax" },
+  { id: "tax-harvesting", label: "Tax Savings", icon: Scissors, group: "tax", section: "Planning & Tax" },
 
   // Workspace
   { id: "settings", label: "Settings", icon: Settings, group: "system", section: "Workspace" },
 ];
 
 const TAB_TO_SIDEBAR_ID: Record<string, string> = {
-  income: "ledger",
-  expenses: "ledger",
-  "money-insights": "ledger",
-  ledger: "ledger",
-  snapshots: "allocation",
-  allocation: "allocation",
-  fno: "stocks",
-  forex: "stocks",
-  stocks: "stocks",
-  "gold-silver": "bonds",
-  bonds: "bonds",
-  essentials: "wealth-vault",
-  "wealth-vault": "wealth-vault",
-  "tax-harvesting": "tax",
-  tax: "tax",
   profile: "settings",
   settings: "settings",
 };
@@ -99,8 +95,9 @@ export default function Sidebar({
   setCollapsed,
   sidebarReady = false,
 }: SidebarProps) {
-  const { signOut } = useAuth();
+  const { user, signOut } = useAuth();
   const { showToast } = useToast();
+  const { isTabVisible } = useHiddenSidebarTabs(user?.id);
 
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
 
@@ -124,15 +121,33 @@ export default function Sidebar({
 
   const resolvedActiveNavId = resolveSidebarNavId(activeTab);
 
-  const overviewItems = NAV_ITEMS.filter((item) => ["dashboard", "accounts"].includes(item.id));
-  const cashFlowItems = NAV_ITEMS.filter((item) => ["ledger", "budgets"].includes(item.id));
-  const investmentItems = NAV_ITEMS.filter((item) =>
-    ["allocation", "stocks", "mutual-funds", "bonds", "wealth-vault", "crypto"].includes(item.id)
+  const overviewItems = NAV_ITEMS.filter(
+    (item) => ["dashboard", "accounts"].includes(item.id) && isTabVisible(item.id)
   );
-  const planningItems = NAV_ITEMS.filter((item) =>
-    ["goals", "loans", "family", "tax"].includes(item.id)
+  const cashFlowItems = NAV_ITEMS.filter(
+    (item) =>
+      ["income", "expenses", "budgets", "money-insights", "ledger"].includes(item.id) &&
+      isTabVisible(item.id)
   );
-  const systemItems = NAV_ITEMS.filter((item) => item.group === "system");
+  const investmentItems = NAV_ITEMS.filter(
+    (item) =>
+      [
+        "stocks",
+        "mutual-funds",
+        "bonds",
+        "gold-silver",
+        "wealth-vault",
+        "fno",
+        "forex",
+      ].includes(item.id) && isTabVisible(item.id)
+  );
+  const planningItems = NAV_ITEMS.filter(
+    (item) =>
+      ["goals", "loans", "family", "tax", "tax-harvesting"].includes(
+        item.id
+      ) && isTabVisible(item.id)
+  );
+  const systemItems = NAV_ITEMS.filter((item) => item.group === "system" && isTabVisible(item.id));
 
   const renderNavButton = (item: NavItemDef) => {
     const Icon = item.icon;
@@ -264,72 +279,82 @@ export default function Sidebar({
           className="flex-1 px-2 py-2.5 space-y-3 overflow-y-auto"
         >
           {/* Section 1: OVERVIEW */}
-          <div>
-            {!collapsed && (
-              <div className="px-2.5 pb-1 pt-0.5 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Overview
+          {overviewItems.length > 0 && (
+            <div>
+              {!collapsed && (
+                <div className="px-2.5 pb-1 pt-0.5 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
+                  Overview
+                </div>
+              )}
+              <div className="space-y-0.5">
+                {overviewItems.map(renderNavButton)}
               </div>
-            )}
-            <div className="space-y-0.5">
-              {overviewItems.map(renderNavButton)}
             </div>
-          </div>
+          )}
 
           {/* Section 2: CASH FLOW */}
-          <div>
-            {!collapsed ? (
-              <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Cash Flow
+          {cashFlowItems.length > 0 && (
+            <div>
+              {!collapsed ? (
+                <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
+                  Cash Flow
+                </div>
+              ) : (
+                <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
+              )}
+              <div className="space-y-0.5">
+                {cashFlowItems.map(renderNavButton)}
               </div>
-            ) : (
-              <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
-            )}
-            <div className="space-y-0.5">
-              {cashFlowItems.map(renderNavButton)}
             </div>
-          </div>
+          )}
 
           {/* Section 3: INVESTMENTS */}
-          <div>
-            {!collapsed ? (
-              <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Investments
+          {investmentItems.length > 0 && (
+            <div>
+              {!collapsed ? (
+                <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
+                  Investments
+                </div>
+              ) : (
+                <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
+              )}
+              <div className="space-y-0.5">
+                {investmentItems.map(renderNavButton)}
               </div>
-            ) : (
-              <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
-            )}
-            <div className="space-y-0.5">
-              {investmentItems.map(renderNavButton)}
             </div>
-          </div>
+          )}
 
           {/* Section 4: PLANNING & TAX */}
-          <div>
-            {!collapsed ? (
-              <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Planning &amp; Tax
+          {planningItems.length > 0 && (
+            <div>
+              {!collapsed ? (
+                <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
+                  Planning &amp; Tax
+                </div>
+              ) : (
+                <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
+              )}
+              <div className="space-y-0.5">
+                {planningItems.map(renderNavButton)}
               </div>
-            ) : (
-              <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
-            )}
-            <div className="space-y-0.5">
-              {planningItems.map(renderNavButton)}
             </div>
-          </div>
+          )}
 
           {/* Section 5: WORKSPACE */}
-          <div>
-            {!collapsed ? (
-              <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
-                Workspace
+          {systemItems.length > 0 && (
+            <div>
+              {!collapsed ? (
+                <div className="px-2.5 pb-1 pt-1 text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-bold opacity-75">
+                  Workspace
+                </div>
+              ) : (
+                <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
+              )}
+              <div className="space-y-0.5">
+                {systemItems.map(renderNavButton)}
               </div>
-            ) : (
-              <div className="my-1.5 mx-2 border-t border-[var(--app-border-subtle)] opacity-40" />
-            )}
-            <div className="space-y-0.5">
-              {systemItems.map(renderNavButton)}
             </div>
-          </div>
+          )}
         </nav>
 
         {/* Footer / Session Control */}

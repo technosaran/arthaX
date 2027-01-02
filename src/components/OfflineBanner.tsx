@@ -34,7 +34,7 @@ export default function OfflineBanner() {
       <div className="flex items-center gap-2.5 min-w-0">
         <WifiOff size={15} className="text-amber-400 shrink-0" />
         <span className="truncate">
-          <strong>Offline / Degraded Mode:</strong> Live market quotes and DB sync are paused. Cached calculations remain visible.
+          <strong>You&apos;re offline:</strong> Live market prices and sync are paused. Your saved data is still visible.
         </span>
       </div>
       <div className="flex items-center gap-1.5 shrink-0">

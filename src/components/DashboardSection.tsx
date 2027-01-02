@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import {
   PieChart as PieChartIcon,
@@ -18,12 +18,9 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  Camera,
   Upload,
   Building2,
   BarChart3,
-  CheckCircle2,
-  X,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
@@ -56,7 +53,6 @@ import {
   addMoney,
   formatINR,
   formatINRClean,
-  formatUSD as formatUsdShared,
   mulMoney,
   roundMoney,
   subMoney,
@@ -194,14 +190,12 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       expenses?: ExpenseItem[];
       incomes?: IncomeItem[];
       transfers?: TransferItem[];
-      totalCryptoUsd?: number;
       livePortfolioAssets?: number | null;
       investmentsBreakdown?: {
         stocks: number;
         mutualFunds: number;
         bonds: number;
         bullion: number;
-        cryptoInr: number;
         total: number;
       };
     }>(redisPortfolioKey);
@@ -210,29 +204,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const [name, setName] = useState<string>(profile?.name || initialCache?.name || "");
   const [netWorth, setNetWorth] = useState<number>(initialCache?.netWorth || 0);
-  const subscribeNoop = useCallback(() => () => {}, []);
-  const initialCurrencyView = useSyncExternalStore(
-    subscribeNoop,
-    () => {
-      try {
-        const saved = window.localStorage.getItem("arthax_networth_currency");
-        return saved === "USD" || saved === "INR" ? saved : "INR";
-      } catch {
-        return "INR";
-      }
-    },
-    (): "INR" | "USD" => "INR"
-  );
-  const [manualCurrencyView, setCurrencyView] = useState<"INR" | "USD" | null>(null);
-  const currencyView = manualCurrencyView ?? initialCurrencyView;
-  const [totalCryptoUsd, setTotalCryptoUsd] = useState<number>(initialCache?.totalCryptoUsd || 0);
-  const [cryptoHoldings, setCryptoHoldings] = useState<{ asset: string; total_value_usd: number }[]>([]);
   const [investmentsBreakdown, setInvestmentsBreakdown] = useState<{
     stocks: number;
     mutualFunds: number;
     bonds: number;
     bullion: number;
-    cryptoInr: number;
     total: number;
   }>(
     initialCache?.investmentsBreakdown || {
@@ -240,7 +216,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       mutualFunds: 0,
       bonds: 0,
       bullion: 0,
-      cryptoInr: 0,
       total: 0,
     }
   );
@@ -269,14 +244,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const [renderNowMs] = useState<number>(() => Date.now());
   const [topHoldings, setTopHoldings] = useState<NormalizedHolding[]>([]);
   const [holdingsFilter, setHoldingsFilter] = useState<string>("All");
-  const [checklistHidden, setChecklistHidden] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    try {
-      return window.localStorage.getItem("arthax_hide_getting_started") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [showAllHoldings, setShowAllHoldings] = useState<boolean>(false);
   const [runwaySummary, setRunwaySummary] = useState<RunwaySummary | null>(null);
   const [anomalyCount, setAnomalyCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(!initialCache);
@@ -309,12 +277,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
   const fetchSeqRef = useRef<number>(0);
   const investmentsBreakdownRef = useRef(investmentsBreakdown);
-  const totalCryptoUsdRef = useRef(totalCryptoUsd);
 
   useEffect(() => {
     investmentsBreakdownRef.current = investmentsBreakdown;
-    totalCryptoUsdRef.current = totalCryptoUsd;
-  }, [investmentsBreakdown, totalCryptoUsd]);
+  }, [investmentsBreakdown]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -339,8 +305,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setRunwaySummary(null);
       setAnomalyCount(0);
       setLivePortfolioAssets(null);
-      setInvestmentsBreakdown({ stocks: 0, mutualFunds: 0, bonds: 0, bullion: 0, cryptoInr: 0, total: 0 });
-      setTotalCryptoUsd(0);
+      setInvestmentsBreakdown({ stocks: 0, mutualFunds: 0, bonds: 0, bullion: 0, total: 0 });
       setNetWorth(0);
     }
   }, [user]);
@@ -351,18 +316,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return formatDisplayName(displayName);
   }, [displayName]);
 
-  // INR & USD Currency Formatters (delegating INR to shared money helper and preserving en-US USD formatting)
+  // INR Currency Formatter (delegating to shared money helper)
   const formatCurrency = useCallback((val: number) => formatINR(val), []);
-  const formatUSD = useCallback(
-    (val: number) =>
-      formatUsdShared(val) ||
-      new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency: "USD",
-        maximumFractionDigits: 2,
-      }).format(val),
-    []
-  );
 
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     if (!user) return;
@@ -404,7 +359,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           expenses?: ExpenseItem[];
           income?: IncomeItem[];
           transfers?: TransferItem[];
-          crypto_holdings?: Array<{ asset: string; total_value_usd?: number | null }> | null;
           stock_holdings?: Array<{ quantity?: number | string | null; avg_buy_price?: number | string | null }> | null;
           mutual_fund_holdings?: Array<{
             invested_amount?: number | string | null;
@@ -431,7 +385,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       }>(dashRes);
 
       if (!dashRes.ok || !dashJson?.success || !dashJson.data) {
-        throw new Error(extractApiErrorMessage(dashJson, "Unable to sync latest ledger telemetry."));
+        throw new Error(extractApiErrorMessage(dashJson, "Unable to refresh dashboard data."));
       }
 
       const dash = dashJson.data;
@@ -453,22 +407,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         user.email?.split("@")[0] ||
         "User";
       setName((prev) => (prev === resolvedName ? prev : resolvedName));
-
-      // Resolve Crypto Holdings USD Valuation
-      let cryptoUsdTotal = totalCryptoUsdRef.current;
-      if (dash.crypto_holdings !== null && dash.crypto_holdings !== undefined) {
-        let cryptoList: { asset: string; total_value_usd: number }[] = [];
-        cryptoUsdTotal = 0;
-        if (dash.crypto_holdings.length > 0) {
-          cryptoList = dash.crypto_holdings.map((c) => ({
-            asset: c.asset,
-            total_value_usd: roundMoney(c.total_value_usd || 0),
-          }));
-          cryptoUsdTotal = sumMoney(cryptoList.map((curr) => curr.total_value_usd));
-        }
-        setCryptoHoldings(cryptoList);
-        setTotalCryptoUsd(cryptoUsdTotal);
-      }
 
       const prevBreakdown = investmentsBreakdownRef.current;
       // Investment Valuations (preserve prior slice on transient query errors)
@@ -506,15 +444,12 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         dash.bullion_holdings !== null && dash.bullion_holdings !== undefined
           ? sumMoney(dash.bullion_holdings.map((bul) => roundMoney(bul.total_buy_price || 0)))
           : prevBreakdown.bullion;
-      // Strict Currency Separation: INR investments are strictly INR (Stocks, MFs, Bonds, Bullion).
-      // Crypto holdings are denominated in USD and kept independent for the USD currency view.
       const totalInvestments = sumMoney([stocksTotal, mfTotal, bondsTotal, bullionTotal]);
       const nextBreakdown = {
         stocks: stocksTotal,
         mutualFunds: mfTotal,
         bonds: bondsTotal,
         bullion: bullionTotal,
-        cryptoInr: 0,
         total: totalInvestments,
       };
       setInvestmentsBreakdown(nextBreakdown);
@@ -576,7 +511,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           expenses: cleanMonthlyExpenses,
           incomes: cleanMonthlyIncomes,
           transfers: transfersData,
-          totalCryptoUsd: cryptoUsdTotal,
           livePortfolioAssets: null,
           investmentsBreakdown: nextBreakdown,
         },
@@ -738,7 +672,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               mutualFunds: Number(bd.mutualFunds || 0),
               bonds: Number(bd.bonds || 0),
               bullion: Number(bd.bullion || 0),
-              cryptoInr: 0,
               total: Number(bd.totalInvestments || 0),
             };
             setInvestmentsBreakdown(resolvedBreakdown);
@@ -772,7 +705,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               expenses: cleanMonthlyExpenses,
               incomes: cleanMonthlyIncomes,
               transfers: transfersData,
-              totalCryptoUsd: cryptoUsdTotal,
               livePortfolioAssets: resolvedLiveAssets,
               investmentsBreakdown: resolvedBreakdown,
             },
@@ -786,7 +718,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         } catch (err) {
           setAnalyticsPending(false);
           if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-          const msg = err instanceof Error ? err.message : "Failed to load dashboard telemetry.";
+          const msg = err instanceof Error ? err.message : "Failed to load dashboard data.";
           setLoadError(msg);
           showToast("Dashboard Sync Issue", msg, "error");
         }
@@ -875,11 +807,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "bond_holdings", filter: `user_id=eq.${user.id}` },
-        scheduleRealtimeRefresh
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "crypto_holdings", filter: `user_id=eq.${user.id}` },
         scheduleRealtimeRefresh
       )
       .on(
@@ -988,28 +915,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return netWorth;
   }, [totalAssets, totalLiabilities, accounts.length, investmentsBreakdown?.total, netWorth]);
 
-  // Currency-Specific Independent Values (No conversion applied)
-  const displayedNetWorth = useMemo(() => {
-    return currencyView === "USD" ? totalCryptoUsd : calculatedNetWorth;
-  }, [currencyView, totalCryptoUsd, calculatedNetWorth]);
-
-  const displayedAssets = useMemo(() => {
-    return currencyView === "USD" ? totalCryptoUsd : totalAssets;
-  }, [currencyView, totalCryptoUsd, totalAssets]);
-
-  const displayedLiabilities = useMemo(() => {
-    return currencyView === "USD" ? 0 : totalLiabilities;
-  }, [currencyView, totalLiabilities]);
-
-  // Formatted Net Worth (omitting trailing .00 for whole numbers to ensure crisp elegance & avoid truncation)
+  // Formatted Net Worth (omitting trailing .00 for whole numbers)
   const formattedNetWorth = useMemo(() => {
-    return currencyView === "USD"
-      ? (() => {
-          const f = formatUSD(displayedNetWorth);
-          return f.endsWith(".00") ? f.slice(0, -3) : f;
-        })()
-      : formatINRClean(displayedNetWorth);
-  }, [currencyView, formatUSD, displayedNetWorth]);
+    return formatINRClean(calculatedNetWorth);
+  }, [calculatedNetWorth]);
 
   // Dynamic Net Worth font sizing based on string length to guarantee zero overflow
   const netWorthFontSize = useMemo(() => {
@@ -1085,31 +994,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         }))
     );
   }, [typeMap]);
-
-  const cryptoDonutSegments: DonutSegment[] = useMemo(() => {
-    const sorted = [...cryptoHoldings].sort((a, b) => b.total_value_usd - a.total_value_usd);
-    const top5 = sorted.slice(0, 5);
-    const others = sorted.slice(5);
-
-    const segments: DonutSegment[] = top5.map((c, i) => ({
-      label: c.asset,
-      value: c.total_value_usd,
-      color: CHART_PALETTE[i % CHART_PALETTE.length],
-      subtitle: formatUSD(c.total_value_usd),
-    }));
-
-    if (others.length > 0) {
-      const othersTotal = sumMoney(others.map((curr) => curr.total_value_usd));
-      segments.push({
-        label: "Others",
-        value: othersTotal,
-        color: "#94A3B8",
-        subtitle: formatUSD(othersTotal),
-      });
-    }
-
-    return ensureDistinctSegmentColors(segments);
-  }, [cryptoHoldings, formatUSD]);
 
   // Top Expense Categories this Month (uses full-month server analytics when available, else paginated active month expenses)
   const topExpenseCategories = useMemo(() => {
@@ -1272,76 +1156,24 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 xl:gap-12 items-center relative">
             {/* Left Column: Total Net Worth Summary */}
             <div className="xl:col-span-6 space-y-5 min-w-0">
-              {/* Top Label & Segmented Currency View Toggle */}
+              {/* Top Label */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-medium text-[var(--app-muted)]">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-semibold text-[var(--app-fg)]">
-                    {currencyView === "USD" ? "Crypto Net Worth (USD)" : "INR Net Worth"}
+                    Total Net Worth
                   </span>
-                  {currencyView === "INR" ? (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      <span className="text-xs text-[var(--app-muted)]">
-                        {livePortfolioAssets !== null
-                          ? valuationPartialFallback
-                            ? "Live + cost fallback"
-                            : "Live valuation"
-                          : (investmentsBreakdown?.total || 0) > 0
-                          ? analyticsPending
-                            ? "Cost basis (updating live prices…)"
-                            : "Cost basis"
-                          : totalLiabilities > 0
-                          ? "Assets − Liabilities"
-                          : "Excludes USD crypto"}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                      <span className="text-xs text-[var(--app-muted)]">Binance Spot only (not converted from INR)</span>
-                    </>
-                  )}
-                </div>
-
-                {/* Independent Currency View Toggle: [ ₹ INR | $ USD Crypto ] (No conversion) */}
-                <div
-                  data-privacy="false"
-                  className="flex items-center p-0.5 rounded-lg bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-xs font-mono select-none"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={currencyView === "INR"}
-                    onClick={() => {
-                      setCurrencyView("INR");
-                      if (typeof window !== "undefined") {
-                        localStorage.setItem("arthax_networth_currency", "INR");
-                      }
-                    }}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
-                      currencyView === "INR"
-                        ? "bg-[var(--app-card-elevated)] text-emerald-700 dark:text-emerald-400 border border-[var(--app-border)] shadow-xs"
-                        : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                    }`}
-                  >
-                    ₹ INR
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={currencyView === "USD"}
-                    onClick={() => {
-                      setCurrencyView("USD");
-                      if (typeof window !== "undefined") {
-                        localStorage.setItem("arthax_networth_currency", "USD");
-                      }
-                    }}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
-                      currencyView === "USD"
-                        ? "bg-[var(--app-card-elevated)] text-amber-700 dark:text-amber-400 border border-[var(--app-border)] shadow-xs"
-                        : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                    }`}
-                  >
-                    $ USD Crypto
-                  </button>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  <span className="text-xs text-[var(--app-muted)]">
+                    {livePortfolioAssets !== null
+                      ? valuationPartialFallback
+                        ? "Live + purchase value"
+                        : "Live market value"
+                      : (investmentsBreakdown?.total || 0) > 0
+                      ? analyticsPending
+                        ? "Purchase value (updating live prices…)"
+                        : "Purchase value"
+                      : "Assets − Liabilities"}
+                  </span>
                 </div>
               </div>
 
@@ -1349,7 +1181,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               <div className="space-y-1 min-w-0">
                 <div
                   className={`${netWorthFontSize} font-extrabold tracking-tight font-mono text-[var(--app-fg)] tabular-nums truncate`}
-                  title={currencyView === "USD" ? formatUSD(displayedNetWorth) : formatCurrency(displayedNetWorth)}
+                  title={formatCurrency(calculatedNetWorth)}
                 >
                   {loading ? (
                     <Skeleton className="h-14 w-64 rounded-xl" />
@@ -1360,49 +1192,14 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 {!loading && lastUpdatedAt && (
                   <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5">
                     <Clock size={11} className="shrink-0" />
-                    <span>
-                      {analyticsPending && initialCache ? "Cached • " : ""}
-                      {formatLastUpdatedStamp(lastUpdatedAt)}
-                    </span>
+                    <span>{formatLastUpdatedStamp(lastUpdatedAt)}</span>
                   </div>
                 )}
               </div>
 
               {/* Asset & Liability Quick Badges */}
               <div className="grid grid-cols-2 gap-3 pt-1">
-                {currencyView === "USD" ? (
-                  <>
-                    <div
-                      className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] transition-colors min-w-0"
-                      style={{ backgroundColor: "var(--app-card-subtle)" }}
-                    >
-                      <div className="text-[11px] uppercase font-mono tracking-wider text-[var(--app-muted)] font-semibold truncate">
-                        Crypto Assets (USD)
-                      </div>
-                      <div
-                        className="text-sm sm:text-base font-bold font-mono text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums truncate"
-                        title={formatUSD(displayedAssets)}
-                      >
-                        {loading ? <Skeleton className="h-5 w-20 rounded-md" /> : formatUSD(displayedAssets)}
-                      </div>
-                    </div>
-
-                    <div
-                      className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] transition-colors min-w-0"
-                      style={{ backgroundColor: "var(--app-card-subtle)" }}
-                    >
-                      <div className="text-[11px] uppercase font-mono tracking-wider text-[var(--app-muted)] font-semibold truncate">
-                        Spot Liabilities
-                      </div>
-                      <div
-                        className="text-sm sm:text-base font-bold font-mono text-[var(--app-fg)] mt-0.5 tabular-nums truncate"
-                        title={formatUSD(displayedLiabilities)}
-                      >
-                        {loading ? <Skeleton className="h-5 w-20 rounded-md" /> : formatUSD(displayedLiabilities)}
-                      </div>
-                    </div>
-                  </>
-                ) : totalLiabilities > 0 ? (
+                {totalLiabilities > 0 ? (
                   <>
                     <div
                       className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] transition-colors min-w-0"
@@ -1474,25 +1271,16 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 {loading ? (
                   <Skeleton className="h-5 w-32 rounded-full" />
-                ) : currencyView === "INR" ? (
+                ) : (
                   <>
                     <Badge variant="success" dot={true}>
-                      {liquidPct}% Liquid Assets
+                      {liquidPct}% Cash &amp; Bank Balance
                     </Badge>
                     {totalLiabilities > 0 && totalAssets > 0 && (
                       <Badge variant="danger">
-                        {Math.round((totalLiabilities / totalAssets) * 100)}% Debt-to-Asset Ratio
+                        {Math.round((totalLiabilities / totalAssets) * 100)}% Debt Ratio
                       </Badge>
                     )}
-                  </>
-                ) : (
-                  <>
-                    <Badge variant="neutral" dot={true}>
-                      {cryptoHoldings.length} {cryptoHoldings.length === 1 ? "Asset" : "Assets"} in Spot
-                    </Badge>
-                    <Badge variant="neutral">
-                      Binance Auto-Sync
-                    </Badge>
                   </>
                 )}
               </div>
@@ -1506,64 +1294,30 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 </div>
               ) : (
                 <InteractiveDonutChart
-                  title={currencyView === "USD" ? "Binance Crypto Allocation" : "Portfolio Asset Allocation"}
-                  totalLabel={currencyView === "USD" ? "Crypto Assets (USD)" : "Total Assets"}
-                  totalValue={currencyView === "USD" ? displayedAssets : (totalAssets > 0 ? totalAssets : calculatedNetWorth)}
-                  segments={currencyView === "USD" ? cryptoDonutSegments : donutSegments}
-                  formatter={currencyView === "USD" ? formatUSD : formatCurrency}
-                  unitLabel={currencyView === "USD" ? "Coin" : "Class"}
+                  title="Asset Mix"
+                  totalLabel="Total Assets"
+                  totalValue={totalAssets > 0 ? totalAssets : calculatedNetWorth}
+                  segments={donutSegments}
+                  formatter={formatCurrency}
+                  unitLabel="Category"
                   align="end"
-                  emptyMessage={currencyView === "USD" ? "No cryptocurrency holdings found." : "No asset allocation data available."}
-                  emptySubMessage={currencyView === "USD" ? "Sync Binance in the Crypto tab to see your coin breakdown." : "Add bank accounts or cash in hand to see your portfolio breakdown."}
+                  emptyMessage="No asset breakdown available."
+                  emptySubMessage="Add bank accounts or cash in hand to see your portfolio breakdown."
                   icon={<PieChartIcon size={24} className="opacity-50 text-[var(--app-accent)]" />}
                 />
               )}
             </div>
           </div>
-
-          {/* Quick Asset Desk Strip */}
-          {!loading && (
-            <div className="mt-6 pt-5 border-t border-[var(--app-border-subtle)] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--app-muted)] font-semibold">
-                Quick Desks
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[
-                  { id: "allocation", label: "Allocation" },
-                  { id: "snapshots", label: "Snapshots" },
-                  { id: "wealth-vault", label: "Real Estate & EPF" },
-                  { id: "money-insights", label: "Money Insights" },
-                  { id: "stocks", label: "Stocks" },
-                  { id: "mutual-funds", label: "Mutual Funds" },
-                  { id: "bonds", label: "Bonds" },
-                  { id: "gold-silver", label: "Bullion" },
-                  { id: "forex", label: "Forex USD Desk" },
-                  { id: "crypto", label: "Crypto" },
-                  { id: "fno", label: "F&O" },
-                  { id: "tax", label: "Tax" },
-                ].map((desk) => (
-                  <button
-                    key={desk.id}
-                    type="button"
-                    onClick={() => onNavigate?.(desk.id)}
-                    className="px-2.5 py-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-[var(--app-accent-border)] hover:bg-[var(--app-card-hover)] text-[11px] font-semibold text-[var(--app-fg)] transition-all cursor-pointer fintech-focus"
-                  >
-                    {desk.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* QUICK ADD STRIP */}
         {!loading && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
-              { id: "expenses", label: "Add Expense", sub: "Log cashflow", icon: TrendingDown, tone: "text-rose-500" },
-              { id: "wealth-vault", label: "Add Asset / Vault", sub: "Property, EPF, PPF", icon: Building2, tone: "text-amber-500" },
-              { id: "snapshots", label: "Take Snapshot", sub: "Capture net worth", icon: Camera, tone: "text-emerald-500" },
-              { id: "settings", label: "Import CAS / Broker", sub: "PDF / CSV / XLSX", icon: Upload, tone: "text-sky-500" },
+              { id: "expenses", label: "Add Expense", sub: "Record spending", icon: TrendingDown, tone: "text-rose-500" },
+              { id: "wealth-vault", label: "Add Asset", sub: "Property, EPF, PPF", icon: Building2, tone: "text-amber-500" },
+              { id: "goals", label: "Set a Goal", sub: "Plan target savings", icon: Target, tone: "text-emerald-500" },
+              { id: "settings", label: "Import Statements", sub: "PDF / CSV / XLSX", icon: Upload, tone: "text-sky-500" },
             ].map((qa) => {
               const QaIcon = qa.icon;
               return (
@@ -1585,97 +1339,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             })}
           </div>
         )}
-
-        {/* GETTING STARTED ONBOARDING CHECKLIST (shown until all 4 steps complete or hidden) */}
-        {!loading && !checklistHidden && (() => {
-          const steps = [
-            {
-              id: "acc",
-              label: "Add your main bank account",
-              done: accounts.length > 0,
-              tab: "accounts",
-            },
-            {
-              id: "inc",
-              label: "Record this month's income",
-              done: incomes.length > 0,
-              tab: "income",
-            },
-            {
-              id: "exp",
-              label: "Log your monthly expenses",
-              done: expenses.length > 0,
-              tab: "expenses",
-            },
-            {
-              id: "inv",
-              label: "Add an investment or vault holding",
-              done: topHoldings.length > 0 || (investmentsBreakdown?.total || 0) > 0,
-              tab: "wealth-vault",
-            },
-          ];
-          const doneCount = steps.filter((s) => s.done).length;
-          if (doneCount === steps.length) return null;
-          return (
-            <div
-              className="rounded-2xl p-5 border border-[var(--app-border)] space-y-3"
-              style={{ backgroundColor: "var(--app-card)" }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold text-[var(--app-fg)]">
-                    Getting started ({doneCount}/{steps.length})
-                  </h2>
-                  <p className="text-xs text-[var(--app-muted)]">
-                    Complete these steps to unlock full cashflow, allocation, and runway insights.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setChecklistHidden(true);
-                    try {
-                      window.localStorage.setItem("arthax_hide_getting_started", "1");
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="text-xs font-semibold text-[var(--app-muted)] hover:text-[var(--app-fg)] flex items-center gap-1 cursor-pointer"
-                >
-                  <X size={13} /> Hide checklist
-                </button>
-              </div>
-              <div className="w-full h-1.5 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                  style={{ width: `${Math.round((doneCount / steps.length) * 100)}%` }}
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {steps.map((step) => (
-                  <button
-                    key={step.id}
-                    type="button"
-                    onClick={() => onNavigate?.(step.tab)}
-                    className={`p-3 rounded-xl border text-left text-xs flex items-center gap-2.5 transition-all cursor-pointer ${
-                      step.done
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                        : "border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)]"
-                    }`}
-                  >
-                    <CheckCircle2
-                      size={15}
-                      className={step.done ? "text-emerald-500 shrink-0" : "text-[var(--app-muted)] opacity-50 shrink-0"}
-                    />
-                    <span className={step.done ? "line-through opacity-80 font-medium" : "font-semibold"}>
-                      {step.label}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          );
-        })()}
 
         {/* MONTHLY FINANCIAL PULSE (3 Key High-Impact Metrics) */}
         {loading ? (
@@ -1709,7 +1372,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               trend={{
                 direction: "down",
                 value: `~${formatCurrency(dailyBurnRate)}/day`,
-                label: "daily burn rate",
+                label: "avg daily spend",
               }}
               onClick={() => onNavigate?.("expenses")}
             />
@@ -1746,7 +1409,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         {/* WEALTH TREND & PLANNING PULSE (Net Worth History, Runway, Budgets, Goals & Recurring) */}
         {!loading && (
           <div className="space-y-6 sm:space-y-8">
-            {netWorthHistory.length >= 2 && currencyView === "INR" && (
+            {netWorthHistory.length >= 2 && (
               <div
                 className="rounded-2xl p-5 sm:p-7 border border-[var(--app-border)] transition-all shadow-xs"
                 style={{ backgroundColor: "var(--app-card)" }}
@@ -1763,8 +1426,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   type="networth"
                   color="#10b981"
                   gradientId="dashboardNetWorthTrend"
-                  title="Net Worth Trajectory"
-                  subtitle={`Snapshot trend across last ${netWorthHistory.length} recorded days`}
+                  title="Net Worth Over Time"
+                  subtitle={`Trend across last ${netWorthHistory.length} recorded days`}
                   formatter={(v) => formatCurrency(v)}
                 />
               </div>
@@ -1786,8 +1449,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                     {truthMeta.staleWarnings && truthMeta.staleWarnings.length > 0
                       ? truthMeta.staleWarnings[0]
                       : truthMeta.degradedSources && truthMeta.degradedSources.length > 0
-                      ? `Degraded sources: ${truthMeta.degradedSources.join(", ")}`
-                      : "All financial truth sources reconciled"}
+                      ? `Some sources unavailable: ${truthMeta.degradedSources.join(", ")}`
+                      : "All accounts and holdings up to date"}
                   </span>
                 </div>
               </div>
@@ -1799,11 +1462,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 style={{ backgroundColor: "var(--app-card)" }}
               >
                 <div className="space-y-1">
-                  <div className="font-bold text-[var(--app-fg)]">Financial Timeline &amp; Net Worth Attribution</div>
+                  <div className="font-bold text-[var(--app-fg)]">Net Worth Changes</div>
                   <div className="text-[var(--app-muted)]">
                     {timelineAttr.periodComparison
                       ? timelineAttr.periodComparison.explanation
-                      : "Track multi-period asset vs liability drivers."}
+                      : "Track changes in your assets and liabilities over time."}
                   </div>
                 </div>
                 {timelineAttr.periodComparison && (
@@ -1835,7 +1498,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   <div>
                     <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
                       <ShieldCheck size={14} className="text-emerald-400" />
-                      <span>Liquidity Runway</span>
+                      <span>Emergency Buffer</span>
                     </div>
                     <div className="text-2xl font-extrabold font-mono text-[var(--app-fg)] mt-1 tabular-nums">
                       {runwaySummary && Number.isFinite(runwaySummary.runway_months)
@@ -1867,9 +1530,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)]">
                   <span>
                     {anomalyCount > 0 ? (
-                      <span className="text-amber-700 dark:text-amber-400 font-semibold">{anomalyCount} spend spike{anomalyCount > 1 ? "s" : ""} flagged</span>
+                      <span className="text-amber-700 dark:text-amber-400 font-semibold">{anomalyCount} unusual spend{anomalyCount > 1 ? "s" : ""} flagged</span>
                     ) : (
-                      <span>No unusual burn spikes</span>
+                      <span>Spending looks normal</span>
                     )}
                   </span>
                   <button
@@ -1891,7 +1554,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   <div>
                     <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
                       <Target size={14} className="text-sky-400" />
-                      <span>Budget Discipline</span>
+                      <span>Monthly Budgets</span>
                     </div>
                     <div className="text-2xl font-extrabold font-mono text-[var(--app-fg)] mt-1 tabular-nums">
                       {budgetStatus.length > 0
@@ -2001,59 +1664,66 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             </div>
 
             {/* TOP HOLDINGS WITH CATEGORY FILTER PILLS */}
-            {topHoldings.length > 0 && (
-              <div
-                className="rounded-2xl p-5 sm:p-6 border border-[var(--app-border)] space-y-4"
-                style={{ backgroundColor: "var(--app-card)" }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
-                      Top Holdings
-                    </h2>
-                    <p className="text-xs text-[var(--app-muted)] mt-0.5">
-                      Filter across Real Estate, Equity, Debt, and Commodities
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate?.("allocation")}
-                    className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
-                  >
-                    Allocation &amp; Rebalancing →
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {["All", "Real Estate", "Equity", "Debt", "Commodities"].map((cat) => {
-                    const count =
-                      cat === "All"
-                        ? topHoldings.length
-                        : topHoldings.filter((h) => h.category === cat).length;
-                    if (cat !== "All" && count === 0) return null;
-                    const active = holdingsFilter === cat;
-                    return (
+            {topHoldings.length > 0 && (() => {
+              const filtered = topHoldings.filter(
+                (h) => holdingsFilter === "All" || h.category === holdingsFilter
+              );
+              const visible = showAllHoldings ? filtered : filtered.slice(0, 5);
+              return (
+                <div
+                  className="rounded-2xl p-5 sm:p-6 border border-[var(--app-border)] space-y-4"
+                  style={{ backgroundColor: "var(--app-card)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
+                        Top Holdings
+                      </h2>
+                      <p className="text-xs text-[var(--app-muted)] mt-0.5">
+                        Filter across Real Estate, Equity, Debt, and Commodities
+                      </p>
+                    </div>
+                    {filtered.length > 5 && (
                       <button
-                        key={cat}
                         type="button"
-                        onClick={() => setHoldingsFilter(cat)}
-                        className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
-                          active
-                            ? "bg-[var(--app-accent)] text-[var(--app-accent-fg)] border-transparent"
-                            : "bg-[var(--app-card-subtle)] text-[var(--app-fg)] border-[var(--app-border-subtle)] hover:bg-[var(--app-card-hover)]"
-                        }`}
+                        onClick={() => setShowAllHoldings((v) => !v)}
+                        className="text-xs font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
                       >
-                        {cat} ({count})
+                        {showAllHoldings ? "Show top 5" : `View all (${filtered.length})`}
                       </button>
-                    );
-                  })}
-                </div>
+                    )}
+                  </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                  {topHoldings
-                    .filter((h) => holdingsFilter === "All" || h.category === holdingsFilter)
-                    .slice(0, 5)
-                    .map((h) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {["All", "Real Estate", "Equity", "Debt", "Commodities"].map((cat) => {
+                      const count =
+                        cat === "All"
+                          ? topHoldings.length
+                          : topHoldings.filter((h) => h.category === cat).length;
+                      if (cat !== "All" && count === 0) return null;
+                      const active = holdingsFilter === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            setHoldingsFilter(cat);
+                            setShowAllHoldings(false);
+                          }}
+                          className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                            active
+                              ? "bg-[var(--app-accent)] text-[var(--app-accent-fg)] border-transparent"
+                              : "bg-[var(--app-card-subtle)] text-[var(--app-fg)] border-[var(--app-border-subtle)] hover:bg-[var(--app-card-hover)]"
+                          }`}
+                        >
+                          {cat} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    {visible.map((h) => (
                       <button
                         key={h.id}
                         type="button"
@@ -2069,9 +1739,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                         </div>
                       </button>
                     ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

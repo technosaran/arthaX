@@ -344,7 +344,7 @@ export const SettingsScreen = () => {
                 Supabase PostgreSQL with RLS
               </Text>
               <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-                Row Level Security &amp; AES-256 encrypted vaults
+                Per-account isolation &amp; encrypted credential storage
               </Text>
             </View>
             <Badge label="Connected" variant="credit" size="sm" />
@@ -354,7 +354,7 @@ export const SettingsScreen = () => {
             <Server size={20} color="#38bdf8" />
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
-                Vercel + Python AFCE API
+                Cloud Calculation Service
               </Text>
               <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
                 {WEB_API_BASE_URL}

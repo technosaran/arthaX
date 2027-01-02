@@ -5,6 +5,7 @@ import ts from "typescript";
 
 const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
   "src/components/AccountsSection.tsx",
+  "src/components/BankFixedDepositsPanel.tsx",
   "src/components/BondsSection.tsx",
   "src/components/BudgetsSection.tsx",
   "src/components/DashboardSection.tsx",

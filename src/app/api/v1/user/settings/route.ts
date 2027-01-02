@@ -5,10 +5,27 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { logger } from "@/utils/logger";
 
-const UpdateUserSettingsSchema = z.object({
-  name: z.string().trim().min(1, "Greeting name cannot be empty.").max(100),
-  theme: z.enum(["dark", "light", "system"]).optional().default("dark"),
-});
+const LOCKED_CORE_SIDEBAR_TABS = new Set([
+  "dashboard",
+  "accounts",
+  "income",
+  "expenses",
+  "ledger",
+  "stocks",
+  "mutual-funds",
+  "settings",
+]);
+
+const UpdateUserSettingsSchema = z
+  .object({
+    name: z.string().trim().min(1, "Greeting name cannot be empty.").max(100).optional(),
+    theme: z.enum(["dark", "light", "system"]).optional().default("dark"),
+    sidebar_hidden_tabs: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  })
+  .refine(
+    (data) => data.name !== undefined || data.sidebar_hidden_tabs !== undefined,
+    { message: "At least one settings field must be provided." }
+  );
 
 const SAFE_USER_SETTINGS_COLUMNS =
   "id, name, theme, telegram_chat_id, telegram_username, telegram_linked_at, tax_rule_overrides, tax_regime_assumptions, retirement_assumptions, updated_at";
@@ -62,12 +79,50 @@ const upsertHandler = createApiRoute({
   idempotent: true,
   schema: UpdateUserSettingsSchema,
   handler: async ({ userId, body, req }) => {
-    const payload = {
+    const payload: Record<string, unknown> = {
       id: userId!,
-      name: body.name,
       theme: body.theme || "dark",
       updated_at: new Date().toISOString(),
     };
+
+    if (body.name !== undefined) {
+      payload.name = body.name;
+    }
+
+    if (body.sidebar_hidden_tabs !== undefined || body.name === undefined) {
+      const { data: existingRows, error: readErr } = await supabaseAdmin
+        .from("user_settings")
+        .select("name, theme, retirement_assumptions")
+        .eq("id", userId!)
+        .limit(1);
+
+      if (readErr) {
+        logger.error("Failed to read existing user settings", "UserSettingsAPI", readErr, { userId });
+        return apiError("Could not read existing user settings.", "DATABASE_ERROR", 500, undefined, req);
+      }
+
+      const existingRow = Array.isArray(existingRows) && existingRows.length > 0 ? existingRows[0] : null;
+      if (body.name === undefined) {
+        payload.name = existingRow?.name || "User";
+      }
+      if (body.theme === undefined && existingRow?.theme) {
+        payload.theme = existingRow.theme;
+      }
+
+      if (body.sidebar_hidden_tabs !== undefined) {
+        const currentRet =
+          existingRow?.retirement_assumptions && typeof existingRow.retirement_assumptions === "object"
+            ? (existingRow.retirement_assumptions as Record<string, unknown>)
+            : {};
+        const sanitizedHiddenTabs = Array.from(
+          new Set(body.sidebar_hidden_tabs.filter((t) => !LOCKED_CORE_SIDEBAR_TABS.has(t)))
+        );
+        payload.retirement_assumptions = {
+          ...currentRet,
+          sidebar_hidden_tabs: sanitizedHiddenTabs,
+        };
+      }
+    }
 
     const { data, error } = await supabaseAdmin
       .from("user_settings")

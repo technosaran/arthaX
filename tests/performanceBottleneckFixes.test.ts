@@ -103,18 +103,10 @@ describe("Performance Bottleneck Fixes", () => {
     expect((eventInsertCalls[0] as unknown[]).length).toBe(14);
   });
 
-  it("avoids mount-time write storms and sequential waterfalls in TopNav, WealthIntelligencePanel, and ReconciliationCentreTab", () => {
+  it("avoids mount-time write storms in TopNav", () => {
     const readRepo = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
     const topNav = readRepo("src/components/TopNav.tsx");
     expect(topNav).not.toContain("loadNotifications(");
-
-    const intel = readRepo("src/components/WealthIntelligencePanel.tsx");
-    expect(intel).toContain("usePassiveIncomeQuery");
-    expect(intel).not.toContain('await fetch("/api/v1/wealth/passive-income")');
-
-    const reconTab = readRepo("src/components/intelligence/ReconciliationCentreTab.tsx");
-    expect(reconTab).toContain("if (initialIssues) return;");
-    expect(reconTab).toContain("loadIssues(false)");
   });
 });

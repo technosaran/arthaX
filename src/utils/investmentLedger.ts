@@ -170,13 +170,8 @@ export function getAssetClassMeta(assetClass?: string | null): AssetClassMeta {
       };
     case "BULLION":
       return {
-        label: "Bullion",
+        label: "Gold & Silver",
         badgeClass: "bg-yellow-500/10 text-yellow-400 border border-yellow-500/30",
-      };
-    case "CRYPTO":
-      return {
-        label: "Crypto",
-        badgeClass: "bg-purple-500/10 text-purple-400 border border-purple-500/30",
       };
     case "FNO":
       return {

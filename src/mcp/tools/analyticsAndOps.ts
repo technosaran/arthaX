@@ -455,11 +455,10 @@ export async function handleGetTaxAnalysis(
   const preset = resolveTaxYearPreset(assessmentYear, null);
   const rules = preset.rules;
 
-  const [stockTxRes, mfTxRes, fnoTradesRes, cryptoTradesRes, retRes, insRes, loansRes] = await Promise.all([
+  const [stockTxRes, mfTxRes, fnoTradesRes, retRes, insRes, loansRes] = await Promise.all([
     db.from("stock_transactions").select("symbol, type, quantity, price, brokerage_charges, transaction_date").eq("user_id", userId).order("transaction_date", { ascending: true }).limit(2000),
     db.from("mutual_fund_transactions").select("scheme_code, scheme_name, type, units, nav, transaction_date").eq("user_id", userId).order("transaction_date", { ascending: true }).limit(2000),
     db.from("fno_trades").select("pnl, trade_date").eq("user_id", userId).gte("trade_date", fyStart).lte("trade_date", fyEnd),
-    db.from("crypto_trades").select("symbol, side, is_buyer, qty, price, executed_at").eq("user_id", userId).order("executed_at", { ascending: true }).limit(2000),
     db.from("retirement_accounts").select("scheme_type, monthly_contribution").eq("user_id", userId),
     db.from("insurance_policies").select("policy_type, premium_amount, premium_frequency, is_active").eq("user_id", userId),
     db.from("loans").select("loan_type, outstanding_principal, annual_interest_rate, status").eq("user_id", userId),
@@ -548,7 +547,6 @@ export async function handleGetTaxAnalysis(
   const equityStcgTax = roundMoney(mulMoney(Math.max(0, totalEquityStcg), rules.equity.stcgRate));
   const fnoTax = roundMoney(mulMoney(Math.max(0, fnoIncome), slabRate));
 
-  const cryptoCount = (cryptoTradesRes.data || []).length;
   const totalEstimatedTax = sumMoney([equityLtcgTax, equityStcgTax, fnoTax]);
   const cess = roundMoney(mulMoney(totalEstimatedTax, 0.04));
 
@@ -600,7 +598,6 @@ export async function handleGetTaxAnalysis(
       equityStcgTax,
       fnoIncome: roundMoney(fnoIncome),
       fnoTax,
-      cryptoTradesAnalyzed: cryptoCount,
       totalEstimatedTax,
       healthEducationCess: cess,
       totalEstimatedTaxWithCess: addMoney(totalEstimatedTax, cess),

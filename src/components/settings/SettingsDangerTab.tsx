@@ -114,7 +114,7 @@ export function SettingsDangerTab({
           <span>Safeguards &amp; Export Options Prior to Deletion</span>
         </div>
         <p className="text-[var(--app-fg-muted)] leading-relaxed">
-          Before initiating a master wipe, we strongly encourage generating an offline JSON backup or downloading your consolidated CSV statements. Once the wipe is processed, all data will be permanently expunged from the PostgreSQL database and Redis caching layer.
+          Before deleting all workspace data, we strongly recommend downloading a JSON backup or CSV statements. Once confirmed, all your records will be permanently deleted from our servers.
         </p>
         <div className="flex items-center gap-3 pt-1 flex-wrap">
           <Button

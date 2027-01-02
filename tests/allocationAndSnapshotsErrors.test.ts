@@ -23,7 +23,6 @@ vi.mock("@/utils/rateLimit", () => ({
 }));
 
 import { GET as getAllocation } from "@/app/api/v1/allocation/route";
-import { POST as postSnapshot } from "@/app/api/v1/snapshots/route";
 import { GET as getMoneyInsights } from "@/app/api/v1/money/insights/route";
 
 function createQueryChain(result: { data: unknown; error: { code?: string; message: string } | null }) {
@@ -40,7 +39,7 @@ function createQueryChain(result: { data: unknown; error: { code?: string; messa
   return chain;
 }
 
-describe("Allocation, Snapshots & Money Insights Database Error Propagation", () => {
+describe("Allocation & Money Insights Database Error Propagation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getAuthenticatedUser.mockResolvedValue({
@@ -91,30 +90,6 @@ describe("Allocation, Snapshots & Money Insights Database Error Propagation", ()
     expect(body.success).toBe(true);
     expect(body.data.dataQuality.incomplete).toBe(true);
     expect(body.data.dataQuality.missingSources).toContain("real_estate_properties");
-  });
-
-  it("POST /api/v1/snapshots (live) fails with 500 when a portfolio slice errors", async () => {
-    mocks.from.mockImplementation((table: string) => {
-      if (table === "accounts") {
-        return createQueryChain({
-          data: null,
-          error: { code: "08006", message: "connection failure" },
-        });
-      }
-      return createQueryChain({ data: [], error: null });
-    });
-
-    const res = await postSnapshot(
-      new NextRequest("http://localhost:3000/api/v1/snapshots", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", origin: "http://localhost:3000" },
-        body: JSON.stringify({ mode: "live", label: "Test" }),
-      })
-    );
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.success).toBe(false);
-    expect(body.error?.code).toBe("DATABASE_ERROR");
   });
 
   it("GET /api/v1/money/insights propagates optional-slice DB errors as 500", async () => {

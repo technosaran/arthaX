@@ -153,10 +153,10 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
         .gte("received_date", monthStart)
         .lt("received_date", nextMonthStart)
     ),
-    safeTable<{ amount: number | string; category?: string; notes?: string; tags?: string[]; transaction_type?: string; transfer_id?: string | null }>(() =>
+    safeTable<{ title?: string; amount: number | string; category?: string; notes?: string; tags?: string[]; transaction_type?: string; transfer_id?: string | null }>(() =>
       supabaseAdmin
         .from("expenses")
-        .select("amount, category, notes, tags, transaction_type, transfer_id")
+        .select("title, amount, category, notes, tags, transaction_type, transfer_id")
         .eq("user_id", userId)
         .gte("expense_date", monthStart)
         .lt("expense_date", nextMonthStart)

@@ -8,7 +8,6 @@ export type AllocationCategory =
   | "Real Estate"
   | "Commodities"
   | "Cash & Savings"
-  | "Crypto"
   | "Alternatives"
   | "Other";
 
@@ -18,7 +17,6 @@ export const ALLOCATION_CATEGORIES: AllocationCategory[] = [
   "Real Estate",
   "Commodities",
   "Cash & Savings",
-  "Crypto",
   "Alternatives",
   "Other",
 ];
@@ -29,7 +27,6 @@ export const DEFAULT_TARGET_ALLOCATION: Record<AllocationCategory, number> = {
   "Real Estate": 10,
   Commodities: 10,
   "Cash & Savings": 5,
-  Crypto: 0,
   Alternatives: 0,
   Other: 0,
 };
@@ -40,7 +37,6 @@ export const ALLOCATION_CATEGORY_COLORS: Record<AllocationCategory, string> = {
   "Real Estate": "#F59E0B",
   Commodities: "#EAB308",
   "Cash & Savings": "#06B6D4",
-  Crypto: "#A855F7",
   Alternatives: "#EC4899",
   Other: "#94A3B8",
 };

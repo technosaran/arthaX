@@ -95,7 +95,7 @@ export function registerMcpTools(
   /* ======================================================================== */
   server.tool(
     "get_net_worth",
-    "Calculate comprehensive net worth across all asset classes (cash, stocks, mutual funds, bonds, bullion, crypto) and liabilities using arthaX's precision calculation engine.",
+    "Calculate comprehensive net worth across all asset classes (cash, stocks, mutual funds, bonds, gold & silver) and liabilities using arthaX's precision calculation engine.",
     {
       currency: z.string().optional().default("INR").describe("Currency code for valuation (INR or USD, default: INR)"),
     },
@@ -667,9 +667,9 @@ export function registerMcpTools(
   /* ======================================================================== */
   server.tool(
     "get_portfolio_holdings",
-    "Retrieve granular investment holdings across stocks, mutual funds, bullion (gold/silver), corporate/PSU bonds, and crypto.",
+    "Retrieve granular investment holdings across stocks, mutual funds, gold & silver, and corporate/PSU bonds.",
     {
-      assetClass: z.enum(["all", "stocks", "mutual_funds", "bullion", "bonds", "crypto"]).optional().default("all"),
+      assetClass: z.enum(["all", "stocks", "mutual_funds", "bullion", "bonds"]).optional().default("all"),
     },
     async ({ assetClass }) => {
       try {

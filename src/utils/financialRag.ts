@@ -56,9 +56,6 @@ const FINANCIAL_SYNONYM_MAP: Record<string, string[]> = {
   shares: ["equity", "ltcg", "stcg", "stocks"],
   gold: ["bullion", "sgb"],
   silver: ["bullion"],
-  bitcoin: ["crypto", "vda"],
-  btc: ["crypto", "vda"],
-  eth: ["crypto", "vda"],
   goal: ["goals", "target", "milestone"],
   savings: ["income", "expense", "runway", "goal"],
   merchant: ["merchants", "spend", "spending", "payee"],
@@ -104,15 +101,14 @@ function buildStatutoryKnowledgeChunks(): RagDocumentChunk[] {
       tags: ["capital", "gains", "ltcg", "stcg", "equity", "stocks", "mutual", "fund", "harvesting", "loss", "setoff", "exemption"],
     },
     {
-      id: "tax-bullion-bonds-crypto",
+      id: "tax-bullion-bonds",
       source: "statutory_tax",
-      title: "Gold/Silver Bullion, Listed Bonds, SGB & Crypto VDA Taxation (India)",
+      title: "Gold/Silver, Listed Bonds & SGB Taxation (India)",
       content:
         `Physical Gold & Silver: LTCG threshold is ${latest.rules.bullion.ltcgThresholdDays} days (24 months) taxed at ${(latest.rules.bullion.ltcgRate * 100).toFixed(1)}%; shorter holding is slab rate. ` +
         `Sovereign Gold Bonds (SGB): Capital gains are tax-free if held to 8-year maturity; interest (2.5% p.a.) is taxable at slab rate. ` +
-        `Listed Bonds: LTCG threshold ${latest.rules.bondsListed.ltcgThresholdDays} days at ${(latest.rules.bondsListed.ltcgRate * 100).toFixed(1)}%. ` +
-        `Crypto / Virtual Digital Assets (VDA): Flat 30% tax + 4% cess (${(latest.rules.cryptoVda.effectiveRate * 100).toFixed(1)}% effective) plus 1% TDS; losses CANNOT be set off against any income.`,
-      tags: ["gold", "silver", "bullion", "sgb", "bond", "bonds", "crypto", "vda", "bitcoin", "tds", "30%"],
+        `Listed Bonds: LTCG threshold ${latest.rules.bondsListed.ltcgThresholdDays} days at ${(latest.rules.bondsListed.ltcgRate * 100).toFixed(1)}%.`,
+      tags: ["gold", "silver", "bullion", "sgb", "bond", "bonds", "30%"],
     },
     {
       id: "wealth-emergency-runway",
@@ -667,7 +663,6 @@ export async function buildLiveUserRagContext(
       mfRes,
       bondsRes,
       bullionRes,
-      cryptoRes,
     ] = await Promise.all([
       supabaseAdmin
         .from("expenses")
@@ -719,11 +714,6 @@ export async function buildLiveUserRagContext(
         .select("metal, weight_grams, quantity, total_buy_price")
         .eq("user_id", userId)
         .limit(20),
-      supabaseAdmin
-        .from("crypto_holdings")
-        .select("asset, total_value_usd")
-        .eq("user_id", userId)
-        .limit(30),
     ]);
 
     const allExpenses = Array.isArray(expensesRes.data) ? (expensesRes.data as ExpenseRecord[]) : [];
@@ -735,7 +725,6 @@ export async function buildLiveUserRagContext(
     const mfs = Array.isArray(mfRes.data) ? mfRes.data : [];
     const bonds = Array.isArray(bondsRes.data) ? bondsRes.data : [];
     const bullion = Array.isArray(bullionRes.data) ? bullionRes.data : [];
-    const crypto = Array.isArray(cryptoRes.data) ? cryptoRes.data : [];
 
     const cleanExpenses = allExpenses.filter((e) => {
       if (isFamilyTransfer(e)) return false;
@@ -909,7 +898,7 @@ export async function buildLiveUserRagContext(
     }
 
     // 6. Comprehensive Multi-Asset Portfolio (Fixed exact Supabase table names)
-    if (stocks.length > 0 || mfs.length > 0 || bonds.length > 0 || bullion.length > 0 || crypto.length > 0) {
+    if (stocks.length > 0 || mfs.length > 0 || bonds.length > 0 || bullion.length > 0) {
       const stockVal = stocks.reduce(
         (acc, s) => acc + Number(s.quantity || 0) * Number(s.avg_buy_price || 0),
         0
@@ -923,7 +912,6 @@ export async function buildLiveUserRagContext(
         0
       );
       const bullionVal = bullion.reduce((acc, b) => acc + Number(b.total_buy_price || 0), 0);
-      const cryptoUsd = crypto.reduce((acc, c) => acc + Number(c.total_value_usd || 0), 0);
 
       const topSymbols = stocks.slice(0, 8).map((s) => String(s.symbol || "")).filter(Boolean);
       userChunks.push({
@@ -934,9 +922,8 @@ export async function buildLiveUserRagContext(
           `Stocks (${stocks.length} holdings, cost ₹${Math.round(stockVal).toLocaleString("en-IN")}): ${topSymbols.join(", ")}. ` +
           `Mutual Funds (${mfs.length} schemes, est. ₹${Math.round(mfVal).toLocaleString("en-IN")}). ` +
           `Bonds (${bonds.length}, est. ₹${Math.round(bondVal).toLocaleString("en-IN")}). ` +
-          `Gold/Silver Bullion (₹${Math.round(bullionVal).toLocaleString("en-IN")}). ` +
-          `Crypto ($${Math.round(cryptoUsd).toLocaleString("en-US")} USD across ${crypto.length} assets).`,
-        tags: ["portfolio", "stocks", "equity", "mutual", "fund", "sip", "holdings", "invest", "investment", "ltcg", "stcg", "bonds", "gold", "bullion", "crypto", ...topSymbols.map((s) => s.toLowerCase())],
+          `Gold & Silver (₹${Math.round(bullionVal).toLocaleString("en-IN")}).`,
+        tags: ["portfolio", "stocks", "equity", "mutual", "fund", "sip", "holdings", "invest", "investment", "ltcg", "stcg", "bonds", "gold", "bullion", ...topSymbols.map((s) => s.toLowerCase())],
       });
     }
 
@@ -1066,7 +1053,7 @@ export async function buildLiveUserRagContext(
       source: "user_query_analytics",
       title: "Verified Net Worth, Financial Health Score & 30/60/90 Cash Forecast",
       content:
-        `[FACT] Liquid Cash: ₹${Math.round(liquidCashTotal).toLocaleString("en-IN")}, Total Assets (est. INR ex-crypto): ₹${Math.round(totalAssetsEst).toLocaleString("en-IN")}, Liabilities: ₹${Math.round(totalLiabilitiesVal).toLocaleString("en-IN")}, Net Worth: ₹${Math.round(netWorthEst).toLocaleString("en-IN")}. ` +
+        `[FACT] Liquid Cash: ₹${Math.round(liquidCashTotal).toLocaleString("en-IN")}, Total Assets (est.): ₹${Math.round(totalAssetsEst).toLocaleString("en-IN")}, Liabilities: ₹${Math.round(totalLiabilitiesVal).toLocaleString("en-IN")}, Net Worth: ₹${Math.round(netWorthEst).toLocaleString("en-IN")}. ` +
         (healthScore
           ? `[FACT] Financial Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade ?? "N/A"}, completeness ${healthScore.data_completeness_pct ?? 0}%). Drivers: ${drivers.join("; ") || "Insufficient history"}. `
           : `[UNAVAILABLE] Financial Health Score calculation engine (Python AFCE) is temporarily unavailable. `) +
@@ -1110,7 +1097,7 @@ export async function buildLiveUserRagContext(
 
     const rag = await retrieveFinancialRagHybridAsync(query, userChunks, 5);
     const liveSummary = [
-      `[FACT] Net Worth (INR ex-crypto): ₹${Math.round(netWorthEst).toLocaleString("en-IN")}`,
+      `[FACT] Net Worth: ₹${Math.round(netWorthEst).toLocaleString("en-IN")}`,
       healthScore
         ? `Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade ?? "N/A"})`
         : "Health Score: Unavailable (Python AFCE offline)",

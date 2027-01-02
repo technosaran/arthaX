@@ -42,7 +42,6 @@ export const DashboardScreen = ({ navigation }: any) => {
     investments,
     insights,
     netWorthHistory,
-    cryptoTotalUsd,
     forexSource,
     forexTotalUsd,
     isPrivacyMasked,
@@ -132,7 +131,7 @@ export const DashboardScreen = ({ navigation }: any) => {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={16} color="#34d399" />
               <Text style={{ fontSize: 12, color: '#94a3b8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6 }}>
-                Net Worth ({netWorthSource === 'LIVE_BFF' ? 'Live BFF' : netWorthSource === 'DEMO' ? 'Demo' : 'Service Unavailable'})
+                Net Worth ({netWorthSource === 'LIVE_BFF' ? 'Live' : netWorthSource === 'DEMO' ? 'Demo' : 'Unavailable'})
               </Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(16, 185, 129, 0.2)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>
@@ -147,21 +146,13 @@ export const DashboardScreen = ({ navigation }: any) => {
             amount={netWorth.netWorth}
             style={{ fontSize: 36, fontWeight: '900', color: '#ffffff', marginTop: 10 }}
           />
-          {cryptoTotalUsd > 0 && (
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#38bdf8', marginTop: 4 }}>
-              Separate USD Digital Assets:{' '}
-              {isPrivacyMasked
-                ? '$••••••'
-                : `$${cryptoTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
-            </Text>
-          )}
           {forexSource === 'UNAVAILABLE' ? (
             <Text style={{ fontSize: 12, fontWeight: '700', color: '#f59e0b', marginTop: 2 }}>
-              Forex Desk: Service Unavailable (AFCE offline)
+              Currency Rates: Unavailable
             </Text>
           ) : forexTotalUsd > 0 && (
             <Text style={{ fontSize: 12, fontWeight: '700', color: '#a78bfa', marginTop: 2 }}>
-              Open Forex Desk Notional:{' '}
+              Open Currency Value:{' '}
               {isPrivacyMasked
                 ? '$••••••'
                 : `$${forexTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
@@ -241,15 +232,15 @@ export const DashboardScreen = ({ navigation }: any) => {
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
                 {netWorth.projectedRunwayDays != null && netWorth.projectedRunwayDays > 0
-                  ? `${netWorth.projectedRunwayDays} Days Liquid Runway`
+                  ? `${netWorth.projectedRunwayDays} Days Emergency Buffer`
                   : netWorth.runwaySource === 'UNAVAILABLE'
-                    ? 'Liquid Runway Unavailable'
-                    : 'Liquid Runway Tracker'}
+                    ? 'Emergency Buffer Unavailable'
+                    : 'Emergency Buffer'}
               </Text>
               <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 1 }}>
                 {netWorth.runwaySource === 'UNAVAILABLE'
-                  ? 'Python AFCE runway engine is temporarily unavailable.'
-                  : `Safe burn buffer based on monthly burn of ${
+                  ? 'Forecast service is temporarily unavailable.'
+                  : `Buffer based on monthly spending of ${
                       isPrivacyMasked ? '₹••••••' : `₹${cashFlow.genuineExpense.toLocaleString('en-IN')}`
                     }`}
               </Text>

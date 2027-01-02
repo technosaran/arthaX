@@ -24,8 +24,6 @@ import { fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/u
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { formatDisplayDate } from "@/utils/monthUtils";
 import {
-  convertForexAmount,
-  DEFAULT_FOREX_PAIRS,
   type EvaluatedForexPosition,
   type ForexMarketType,
   type ForexPortfolioSummary,
@@ -70,9 +68,6 @@ const MARKET_TYPE_LABELS: Record<ForexMarketType, string> = {
   FORWARD: "Forward Contract",
 };
 
-
-const CONVERTER_CURRENCIES = ["USD", "INR", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD", "SGD", "AED"] as const;
-
 function formatUSD(val: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(val);
 }
@@ -110,11 +105,6 @@ export default function ForexSection() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ForexView>("open");
   const [displayCurrency, setDisplayCurrency] = useState<"USD" | "INR">("USD");
-
-  // Converter state
-  const [convAmount, setConvAmount] = useState("1000");
-  const [convFrom, setConvFrom] = useState("USD");
-  const [convTo, setConvTo] = useState("INR");
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -225,18 +215,6 @@ export default function ForexSection() {
     },
     [displayCurrency, inrToUsd]
   );
-
-  const liveTickerQuotes = useMemo(() => {
-    return DEFAULT_FOREX_PAIRS.map((pair) => quotes[pair]).filter(
-      (q): q is ForexQuote => Boolean(q && Number.isFinite(q.rate) && q.rate > 0)
-    );
-  }, [quotes]);
-
-  const conversionResult = useMemo(() => {
-    const parsed = Number(convAmount);
-    if (!Number.isFinite(parsed) || parsed < 0) return null;
-    return convertForexAmount(parsed, convFrom, convTo, quotes);
-  }, [convAmount, convFrom, convTo, quotes]);
 
   const exposureDonutSegments = useMemo<DonutSegment[]>(() => {
     return summary.pairBreakdown.map((item, idx) => ({
@@ -474,14 +452,14 @@ export default function ForexSection() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
-            title={`Open FX Notional (${displayCurrency})`}
+            title={`Total Trade Value (${displayCurrency})`}
             value={<span className="font-mono font-extrabold privacy-mask">{formatDeskMoney(summary.totalNotionalInr)}</span>}
             subtitle={`${summary.openCount} active · ${summary.closedCount} closed`}
             icon={<Globe size={16} />}
             iconColor="sky"
           />
           <StatCard
-            title={`Unrealized MTM P&L (${displayCurrency})`}
+            title={`Open Profit / Loss (${displayCurrency})`}
             value={
               <span
                 className={`font-mono font-extrabold privacy-mask ${
@@ -493,14 +471,14 @@ export default function ForexSection() {
             }
             subtitle={
               summary.hasUnconvertedQuotes
-                ? `Partial ${displayCurrency} conversion (missing live quote)`
-                : "Live mark-to-market across open pairs"
+                ? `Partial ${displayCurrency} conversion (missing live rate)`
+                : "Live value across open positions"
             }
             icon={summary.totalUnrealizedPnlInr >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
             iconColor={summary.totalUnrealizedPnlInr >= 0 ? "emerald" : "rose"}
           />
           <StatCard
-            title={`Realized P&L (${displayCurrency})`}
+            title={`Closed Profit / Loss (${displayCurrency})`}
             value={
               <span
                 className={`font-mono font-extrabold privacy-mask ${
@@ -510,162 +488,17 @@ export default function ForexSection() {
                 {formatDeskMoney(summary.totalRealizedPnlInr, { signed: true })}
               </span>
             }
-            subtitle="Closed & squared-off currency trades"
+            subtitle="Completed currency trades"
             icon={<CheckCircle2 size={16} />}
             iconColor={summary.totalRealizedPnlInr >= 0 ? "emerald" : "rose"}
           />
           <StatCard
-            title={`Margin Deployed (${displayCurrency})`}
+            title={`Margin Used (${displayCurrency})`}
             value={<span className="font-mono font-extrabold privacy-mask">{formatDeskMoney(summary.totalMarginUsedInr)}</span>}
-            subtitle={usdInrRate > 0 ? `USD/INR Spot ${usdInrRate.toFixed(4)}` : "Capital allocated to open FX positions"}
+            subtitle={usdInrRate > 0 ? `USD/INR ${usdInrRate.toFixed(4)}` : "Capital in open positions"}
             icon={<Wallet size={16} />}
             iconColor="amber"
           />
-        </div>
-      )}
-
-      {/* Live FX Ticker & Interactive Currency Converter */}
-      {!loading && liveTickerQuotes.length > 0 && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <Card className="xl:col-span-7 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Globe size={15} className="text-sky-500" />
-                <h2 className="text-xs font-mono uppercase tracking-wider font-bold text-[var(--app-fg)]">
-                  Live FX Spot Desk
-                </h2>
-              </div>
-              <span className="text-[10px] font-mono text-[var(--app-muted)]">
-                {liveTickerQuotes.length} major &amp; INR crosses
-              </span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-              {liveTickerQuotes.map((q) => {
-                const up = q.changePercent >= 0;
-                return (
-                  <button
-                    key={q.pair}
-                    type="button"
-                    onClick={() => {
-                      setConvFrom(q.baseCurrency);
-                      setConvTo(q.quoteCurrency);
-                    }}
-                    className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] hover:border-[var(--app-accent-border)] hover:bg-[var(--app-card-hover)] transition-all text-left cursor-pointer fintech-focus"
-                    title={`Load ${q.pair} into converter`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-mono font-bold text-[var(--app-fg)]">{q.pair}</span>
-                      {q.isStale && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title="Cached rate" />}
-                    </div>
-                    <div className="text-xs font-mono font-extrabold text-[var(--app-fg)] mt-1">
-                      {formatRate(q.rate, q.quoteCurrency)}
-                    </div>
-                    <div className={`text-[10px] font-mono font-semibold ${up ? "text-emerald-500" : "text-rose-500"}`}>
-                      {up ? "+" : ""}
-                      {q.changePercent.toFixed(2)}%
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </Card>
-
-          <Card className="xl:col-span-5 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ArrowLeftRight size={15} className="text-emerald-500" />
-                <h2 className="text-xs font-mono uppercase tracking-wider font-bold text-[var(--app-fg)]">
-                  Instant FX Converter
-                </h2>
-              </div>
-              {conversionResult && (
-                <span className="text-[11px] font-mono text-[var(--app-muted)]">
-                  1 {convFrom} = {formatRate(conversionResult.effectiveRate, convTo)} {convTo}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-              <div className="sm:col-span-5">
-                <Input
-                  label="Amount"
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={convAmount}
-                  onChange={(e) => setConvAmount(e.target.value)}
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-semibold text-[var(--app-muted)] mb-1" htmlFor="fx-conv-from">
-                  From
-                </label>
-                <select
-                  id="fx-conv-from"
-                  value={convFrom}
-                  onChange={(e) => setConvFrom(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-xs font-mono font-bold text-[var(--app-fg)] fintech-focus"
-                >
-                  {CONVERTER_CURRENCIES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-1 flex justify-center">
-                <button
-                  type="button"
-                  aria-label="Swap currencies"
-                  onClick={() => {
-                    setConvFrom(convTo);
-                    setConvTo(convFrom);
-                  }}
-                  className="h-10 w-10 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] flex items-center justify-center cursor-pointer fintech-focus"
-                >
-                  <ArrowLeftRight size={14} />
-                </button>
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-semibold text-[var(--app-muted)] mb-1" htmlFor="fx-conv-to">
-                  To
-                </label>
-                <select
-                  id="fx-conv-to"
-                  value={convTo}
-                  onChange={(e) => setConvTo(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-xs font-mono font-bold text-[var(--app-fg)] fintech-focus"
-                >
-                  {CONVERTER_CURRENCIES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[100, 500, 1000, 10000, 100000].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setConvAmount(String(preset))}
-                  className={`px-2 py-0.5 rounded-md border text-[10px] font-mono transition-colors cursor-pointer fintech-focus ${
-                    convAmount === String(preset)
-                      ? "border-[var(--app-accent-border)] bg-[var(--app-accent-subtle)] text-[var(--app-fg)] font-bold"
-                      : "border-[var(--app-border-subtle)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                  }`}
-                >
-                  {preset.toLocaleString("en-IN")}
-                </button>
-              ))}
-            </div>
-            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] flex items-center justify-between gap-2">
-              <span className="text-xs text-[var(--app-muted)] font-mono">
-                {Number(convAmount || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} {convFrom}
-              </span>
-              <span className="text-sm font-mono font-extrabold text-emerald-500">
-                {conversionResult
-                  ? `${conversionResult.converted.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${convTo}`
-                  : "Quote unavailable"}
-              </span>
-            </div>
-          </Card>
         </div>
       )}
 
@@ -683,7 +516,7 @@ export default function ForexSection() {
               label: (
                 <span className="inline-flex items-center gap-1">
                   <History size={13} />
-                  <span>Trade Ledger ({trades.length})</span>
+                  <span>Trade History ({trades.length})</span>
                 </span>
               ),
             },
@@ -706,8 +539,8 @@ export default function ForexSection() {
         openPositions.length === 0 ? (
           <EmptyState
             icon={<ArrowLeftRight size={24} />}
-            title="No Open Forex Positions"
-            description="Track spot FX holdings, NSE/CDS currency futures, options, or forward hedges with live pip & MTM P&L."
+            title="No Open Currency Positions"
+            description="Track currency holdings, futures, options, or forward contracts with live profit & loss."
           />
         ) : (
           <div className="space-y-3">
@@ -756,7 +589,7 @@ export default function ForexSection() {
                           : `${pos.unrealizedPnlQuote >= 0 ? "+" : ""}${pos.unrealizedPnlQuote.toFixed(2)} ${pos.quote_currency}`}
                       </div>
                       <div className="text-[11px] font-mono text-[var(--app-muted)] privacy-mask">
-                        Notional: {pos.notionalInr !== null ? formatDeskMoney(pos.notionalInr) : `${pos.notionalQuote.toLocaleString("en-IN")} ${pos.quote_currency}`}
+                        Value: {pos.notionalInr !== null ? formatDeskMoney(pos.notionalInr) : `${pos.notionalQuote.toLocaleString("en-IN")} ${pos.quote_currency}`}
                         {pos.pnlPercentOnMargin !== null && (
                           <span className={`ml-2 font-semibold ${pos.pnlPercentOnMargin >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
                             ({pos.pnlPercentOnMargin >= 0 ? "+" : ""}{pos.pnlPercentOnMargin.toFixed(1)}% ROI)

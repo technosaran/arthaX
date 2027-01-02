@@ -748,7 +748,7 @@ export default function GoldSilverSection() {
           <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--app-muted)]">
               <Activity size={14} className="text-amber-400" />
-              <span>Live Bullion Benchmarks</span>
+              <span>Live Gold &amp; Silver Rates</span>
             </div>
             <span className="text-[var(--app-border)]">|</span>
             <span className="text-xs text-[var(--app-muted)]">
@@ -940,7 +940,7 @@ export default function GoldSilverSection() {
           iconColor={summary.totalUnrealizedPnL >= 0 ? "emerald" : "rose"}
           subtitle={
             <div className="text-xs text-[var(--app-muted)]">
-              {summary.totalUnrealizedPnL >= 0 ? "Profitable holding position" : "Market cost basis below current value"}
+              {summary.totalUnrealizedPnL >= 0 ? "Profitable holding position" : "Current value below purchase price"}
             </div>
           }
         />
@@ -1301,10 +1301,10 @@ export default function GoldSilverSection() {
               <div className="space-y-1">
                 <CardTitle className="text-base flex items-center gap-2">
                   <History size={18} className="text-amber-400" />
-                  <span>Bullion Transaction Ledger</span>
+                  <span>Gold &amp; Silver Transactions</span>
                 </CardTitle>
                 <CardDescription>
-                  Recorded physical gold &amp; silver acquisitions and liquidations
+                  Recorded physical gold &amp; silver purchases and sales
                 </CardDescription>
               </div>
               <Badge variant="neutral" size="xs">
@@ -1369,7 +1369,7 @@ export default function GoldSilverSection() {
       <Modal
         isOpen={isAddModalOpen}
         onClose={() => !submitting && setIsAddModalOpen(false)}
-        title="Add Physical Bullion Asset"
+        title="Add Gold or Silver Asset"
         description="Record physical gold or silver bars, coins, sovereigns, or jewelry."
         size="lg"
         footer={
@@ -1658,7 +1658,7 @@ export default function GoldSilverSection() {
       <Modal
         isOpen={isEditModalOpen}
         onClose={() => !submitting && setIsEditModalOpen(false)}
-        title="Edit Physical Bullion Asset"
+        title="Edit Gold or Silver Asset"
         size="lg"
         footer={
           <div className="flex items-center justify-end gap-2">

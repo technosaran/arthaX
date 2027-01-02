@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { UUID_REGEX } from "@/lib/backend/queryParams";
 import { hasExplicitAuthTokenHeader } from "@/lib/backend/requestSecurity";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
@@ -11,8 +12,6 @@ const BASE_CORS_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
   Vary: "Origin",
 };
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isAllowedMcpOrigin(origin: string): boolean {
   const normalized = origin.trim().replace(/\/+$/, "").toLowerCase();

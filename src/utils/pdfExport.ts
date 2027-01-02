@@ -853,8 +853,6 @@ export interface PdfTaxSummaryInput {
     bondsLtcgTax: number;
     bondsStcgGain: number;
     bondsStcgTax: number;
-    cryptoGain: number;
-    cryptoTax: number;
     fnoIncome: number;
     fnoTax: number;
     totalRealizedGains: number;
@@ -887,7 +885,6 @@ export async function exportTaxReportPDF(taxSummary: PdfTaxSummaryInput) {
     ["Non-Equity LTCG", `INR ${formatCurrency(nonEqGain)}`, `INR ${formatCurrency(nonEqGain)}`, `INR ${formatCurrency(nonEqTax)}`],
     ["Bullion (LTCG + STCG)", `INR ${formatCurrency(r.bullionLtcgGain + r.bullionStcgGain)}`, `INR ${formatCurrency(r.bullionLtcgGain + r.bullionStcgGain)}`, `INR ${formatCurrency(r.bullionLtcgTax + r.bullionStcgTax)}`],
     ["Listed Bonds (LTCG + STCG)", `INR ${formatCurrency(r.bondsLtcgGain + r.bondsStcgGain)}`, `INR ${formatCurrency(r.bondsLtcgGain + r.bondsStcgGain)}`, `INR ${formatCurrency(r.bondsLtcgTax + r.bondsStcgTax)}`],
-    ["Crypto / VDA (Sec 115BBH)", `INR ${formatCurrency(r.cryptoGain)}`, `INR ${formatCurrency(r.cryptoGain)}`, `INR ${formatCurrency(r.cryptoTax)}`],
     ["F&O Trading Income", `INR ${formatCurrency(r.fnoIncome)}`, `INR ${formatCurrency(r.fnoIncome)}`, `INR ${formatCurrency(r.fnoTax)}`],
   ];
 

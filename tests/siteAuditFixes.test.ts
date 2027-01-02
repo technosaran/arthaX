@@ -94,15 +94,11 @@ describe("Site-wide UX, Navigation, SEO & Mobile Audit Fixes", () => {
   });
 
   it("removes hardcoded dummy telemetry and placeholder text", () => {
-    const crypto = readRel("src/components/CryptoSection.tsx");
     const wallet = readRel("src/components/AppleWalletCard.tsx");
     const login = readRel("src/app/login/LoginClient.tsx");
     const settings = readRel("src/components/SettingsSection.tsx");
     const seo = readRel("src/config/seo.ts");
 
-    expect(crypto).not.toContain("canTrade: Active");
-    expect(crypto).not.toContain("25% Enabled");
-    expect(crypto).not.toContain("preview all features");
     expect(wallet).not.toContain("HXH648");
     expect(wallet).not.toContain("8821");
     expect(login).not.toContain("Alex Morgan");
@@ -198,10 +194,6 @@ describe("Site-wide UX, Navigation, SEO & Mobile Audit Fixes", () => {
 
     const bonds = readRel("src/components/BondsSection.tsx");
     expect(bonds).toContain("b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : buyPrice");
-
-    const crypto = readRel("src/components/CryptoSection.tsx");
-    expect(crypto).toContain("const safeVal = Number.isFinite(val) ? val : 0");
-    expect(crypto).toContain("if (!Number.isFinite(val) || val === 0) return \"0.00\"");
 
     const ledger = readRel("src/components/LedgerSection.tsx");
     expect(ledger).toContain('aria-label="Previous month"');
