@@ -595,7 +595,7 @@ export function evaluateOperationalAlerts(overrides?: {
       code: 'PYTHON_ENGINE_OVERLOAD',
       severity: 'critical',
       message: `Python calculation engine unavailable or experiencing 503 overload (failures=${pyFailures}).`,
-      actionRequired: 'Inspect Render calculation service worker concurrency, timeouts, and /api/py/calculations/health.',
+      actionRequired: 'Inspect Vercel Python calculation service concurrency, timeouts, and /api/py/calculations/health.',
       observedValue: pyFailures,
       threshold: 3,
     });

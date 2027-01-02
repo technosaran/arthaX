@@ -159,10 +159,8 @@ try {
     assert.doesNotMatch(ctxSrc, /afceCore/);
     assert.doesNotMatch(ctxSrc, /LOCAL_COMPOUND|OFFLINE_AFCE/);
     assert.match(ctxSrc, /fetchRunwayForecast/);
-    assert.match(ctxSrc, /status:\s*'UNAVAILABLE'/);
-    assert.match(ctxSrc, /source:\s*'SERVER_STATEMENT'/);
     assert.match(ctxSrc, /forexSource/);
-    assert.match(ctxSrc, /expectedClosing:\s*\n?\s*typeof statementBounds\.expectedClosing/);
+    assert.doesNotMatch(ctxSrc, /fetchLatestStatementSummary/);
   });
 
   await runCase('supabase.ts & AuthContext.tsx preserve SecureStore fail-closed & AppState session recovery contracts', () => {

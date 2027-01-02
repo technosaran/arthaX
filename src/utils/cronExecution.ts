@@ -3,22 +3,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
-import { checkPythonServiceReadiness } from "@/utils/pythonService";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { isMissingRpcError } from "@/utils/supabaseErrors";
 import * as rateLimitModule from "@/utils/rateLimit";
 
 export const VERCEL_HOBBY_MONTHLY_EXECUTION_LIMIT = 4000;
-export const RENDER_ACTIVE_KEEPALIVE_START_HOUR_IST = 6;
-export const RENDER_ACTIVE_KEEPALIVE_END_HOUR_IST = 23;
-export const RENDER_KEEPALIVE_COOLDOWN_SECONDS = 180;
+export const OUTBOX_DAYTIME_START_HOUR_IST = 6;
 
 export type CronJobName =
   | "daily-automation"
   | "zerodha-post-market-sync"
   | "outbox-worker"
   | "gmail-periodic-sync"
-  | "render-keepalive"
   | "recurring-rules-job";
 
 export interface VercelScheduleEntry {
@@ -92,27 +88,11 @@ export interface CronClaimResult {
   enforcedFullIdempotency: boolean;
 }
 
-export interface RenderKeepaliveOutcome {
-  attempted: boolean;
-  skipped: boolean;
-  healthy: boolean;
-  status: "healthy" | "degraded" | "unreachable" | "unconfigured" | "outside_active_hours" | "deduped" | "disabled";
-  reason?: string;
-  reachable?: boolean;
-  ready?: boolean;
-  latencyMs?: number;
-  runtime?: string | null;
-  ocrAvailable?: boolean | null;
-  error?: string;
-  deduped?: boolean;
-}
-
 const SLOT_TTL_SECONDS: Record<CronJobName, number> = {
   "daily-automation": 86_400,
   "zerodha-post-market-sync": 86_400,
   "gmail-periodic-sync": 3_600,
   "outbox-worker": 1_800,
-  "render-keepalive": 600,
   "recurring-rules-job": 86_400,
 };
 
@@ -378,11 +358,6 @@ export function getIstDateTimeParts(date: Date = new Date()): IstDateTimeParts {
   };
 }
 
-export function isActiveKeepaliveWindowIst(date: Date = new Date()): boolean {
-  const { hour } = getIstDateTimeParts(date);
-  return hour >= RENDER_ACTIVE_KEEPALIVE_START_HOUR_IST && hour <= RENDER_ACTIVE_KEEPALIVE_END_HOUR_IST;
-}
-
 /**
  * Computes deterministic IST schedule slot & dedup key for a cron job.
  */
@@ -422,11 +397,11 @@ export function computeCronScheduleSlot(
       break;
     }
     case "outbox-worker": {
-      if (hour >= RENDER_ACTIVE_KEEPALIVE_START_HOUR_IST) {
+      if (hour >= OUTBOX_DAYTIME_START_HOUR_IST) {
         if (minute >= 5) {
           const bucketMin = 5 + Math.floor((minute - 5) / 15) * 15;
           slot = `${dateStr}T${hh}:${String(bucketMin).padStart(2, "0")}`;
-        } else if (hour === RENDER_ACTIVE_KEEPALIVE_START_HOUR_IST) {
+        } else if (hour === OUTBOX_DAYTIME_START_HOUR_IST) {
           slot = `${dateStr}T06:00`;
         } else {
           const prevHh = String(hour - 1).padStart(2, "0");
@@ -436,11 +411,6 @@ export function computeCronScheduleSlot(
         const bucketMin = minute >= 30 ? "30" : "00";
         slot = `${dateStr}T${hh}:${bucketMin}`;
       }
-      break;
-    }
-    case "render-keepalive": {
-      const bucketMin = Math.floor(minute / 5) * 5;
-      slot = `${dateStr}T${hh}:${String(bucketMin).padStart(2, "0")}`;
       break;
     }
     case "recurring-rules-job": {
@@ -820,112 +790,4 @@ export function buildSkippedCronResponse(claim: CronClaimResult): NextResponse {
     },
     { status: 200 }
   );
-}
-
-/**
- * Consolidated Render Python keep-alive helper.
- * Piggybacked onto active daytime outbox-worker ticks (`06:00-23:59 IST`) and
- * also usable directly by `/api/v1/jobs/keepalive` with dedup cooldown protection.
- */
-export async function pingRenderKeepaliveIfDue(options?: {
-  enabled?: boolean;
-  activeHoursOnly?: boolean;
-  force?: boolean;
-  timeoutMs?: number;
-  enforceDedup?: boolean;
-  enforceInTest?: boolean;
-  now?: Date;
-}): Promise<RenderKeepaliveOutcome> {
-  if (options?.enabled === false) {
-    return {
-      attempted: false,
-      skipped: true,
-      healthy: true,
-      status: "disabled",
-      reason: "Render keepalive disabled for this invocation",
-    };
-  }
-
-  const externalUrl = (process.env.PYTHON_BACKEND_URL || process.env.PYTHON_SERVICE_URL || "")
-    .trim()
-    .replace(/\/+$/, "");
-
-  if (!externalUrl) {
-    return {
-      attempted: false,
-      skipped: true,
-      healthy: true,
-      status: "unconfigured",
-      reason: "External Python backend (PYTHON_BACKEND_URL or PYTHON_SERVICE_URL) is not configured",
-    };
-  }
-
-  if (options?.activeHoursOnly !== false && !options?.force && !isActiveKeepaliveWindowIst(options?.now)) {
-    return {
-      attempted: false,
-      skipped: true,
-      healthy: true,
-      status: "outside_active_hours",
-      reason: "Outside 06:00-23:59 IST active keepalive window",
-    };
-  }
-
-  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-  const enforceInTest = Boolean(options?.enforceInTest || process.env.CRON_IDEMPOTENCY_ENFORCE_IN_TEST === "1");
-  const useDedup = Boolean(options?.enforceDedup !== false && !options?.force && (!isTest || enforceInTest));
-  const dedupKey = "render_keepalive_ping_dedup";
-
-  if (useDedup) {
-    const status = await safeCheckIdempotencyStrict(dedupKey, RENDER_KEEPALIVE_COOLDOWN_SECONDS, {
-      failClosed: false,
-      enforceInTest,
-    });
-    if (status === "duplicate") {
-      return {
-        attempted: false,
-        skipped: true,
-        healthy: true,
-        deduped: true,
-        status: "deduped",
-        reason: `Render keepalive already pinged within ${RENDER_KEEPALIVE_COOLDOWN_SECONDS}s cooldown window`,
-      };
-    }
-  }
-
-  try {
-    const readiness = await checkPythonServiceReadiness(externalUrl, {
-      timeoutMs: options?.timeoutMs ?? 45_000,
-      healthPath: "/api/py/health",
-    });
-
-    if (!readiness.healthy && useDedup) {
-      await safeReleaseIdempotencyKey(dedupKey);
-    }
-
-    return {
-      attempted: true,
-      skipped: false,
-      healthy: readiness.healthy,
-      status: readiness.status,
-      reachable: readiness.reachable,
-      ready: readiness.ready,
-      latencyMs: readiness.latencyMs,
-      runtime: typeof readiness.payload?.runtime === "string" ? readiness.payload.runtime : null,
-      ocrAvailable: typeof readiness.payload?.ocr_available === "boolean" ? readiness.payload.ocr_available : null,
-      ...(readiness.error ? { error: readiness.error } : {}),
-    };
-  } catch (err: unknown) {
-    if (useDedup) {
-      await safeReleaseIdempotencyKey(dedupKey);
-    }
-    return {
-      attempted: true,
-      skipped: false,
-      healthy: false,
-      status: "unreachable",
-      reachable: false,
-      ready: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
 }

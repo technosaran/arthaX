@@ -267,7 +267,7 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       }
     });
 
-    it("rejects spoofed PDFs with 400 in both bank and investment upload routes", async () => {
+    it("rejects spoofed PDFs with 400 in investment upload route", async () => {
       const userId = "11111111-1111-4111-8111-111111111111";
       vi.doMock("@/utils/auth", () => ({
         getAuthenticatedUser: vi.fn().mockResolvedValue({ user: { id: userId }, userId, error: null }),
@@ -276,18 +276,7 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 19 }),
       }));
 
-      const { POST: bankUpload } = await import("@/app/api/v1/statements/upload/route");
       const { POST: invUpload } = await import("@/app/api/v1/investments/statements/upload/route");
-
-      const form1 = new FormData();
-      form1.append("file", new File(["<svg onload=alert(1)>"], "evil.pdf", { type: "application/pdf" }));
-      const bankRes = await bankUpload(
-        new NextRequest("https://arthax.vercel.app/api/v1/statements/upload", {
-          method: "POST",
-          body: form1,
-        })
-      );
-      expect(bankRes.status).toBe(400);
 
       const form2 = new FormData();
       form2.append("file", new File(["<svg onload=alert(1)>"], "evil.pdf", { type: "application/pdf" }));

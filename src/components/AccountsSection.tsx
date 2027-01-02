@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import dynamic from "next/dynamic";
 import {
   addMoney,
   formatINRClean,
@@ -18,13 +19,10 @@ import {
   Landmark,
   Trash2,
   Plus,
-  RefreshCw,
   Search,
-  ShieldCheck,
   TrendingUp,
   X,
 } from "lucide-react";
-import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
@@ -41,6 +39,8 @@ import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import AppleWalletCard from "@/components/AppleWalletCard";
 import BankLogo from "@/components/BankLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+
+const AccountAdjustModal = dynamic(() => import("@/components/AccountAdjustModal"));
 
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, getLocalCacheMeta, invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -94,78 +94,28 @@ export interface AccountActivity {
   created_at?: string;
 }
 
-interface ParsedTransferDetails {
-  isReconciled: boolean;
-  settlementLabel: string | null;
-  confidenceLabel: string | null;
-  channel: string;
-  rrn: string | null;
-  customNote: string | null;
-}
-
-function parseTransferDetails(notes?: string | null): ParsedTransferDetails {
+function formatTransferNote(notes?: string | null): string | null {
   const raw = (notes || "").trim();
-  const recMatch = raw.match(
-    /^Reconciled transfer \((\d+)d window,\s*confidence\s+(\d+%)\):\s*(.*)$/i
-  );
-  const stmtMatch = raw.match(
-    /^Reconciled statement transfer \((\d+)d settlement window\)$/i
-  );
-
-  let isReconciled = false;
-  let settlementLabel: string | null = null;
-  let confidenceLabel: string | null = null;
-  let body = raw;
-
-  if (recMatch) {
-    isReconciled = true;
-    const days = Number(recMatch[1]);
-    settlementLabel = days === 0 ? "Same-day" : `${days}d settlement`;
-    confidenceLabel = recMatch[2];
-    body = (recMatch[3] || "").trim();
-  } else if (stmtMatch) {
-    isReconciled = true;
-    const days = Number(stmtMatch[1]);
-    settlementLabel = days === 0 ? "Same-day" : `${days}d settlement`;
-    body = "";
+  if (!raw) return null;
+  if (/^Reconciled statement transfer \(\d+d settlement window\)$/i.test(raw)) {
+    return null;
   }
-
-  const upper = raw.toUpperCase();
-  const channel = /\bUPI\b/.test(upper)
-    ? "UPI"
-    : /\bIMPS\b/.test(upper)
-      ? "IMPS"
-      : /\bNEFT\b/.test(upper)
-        ? "NEFT"
-        : /\bRTGS\b/.test(upper)
-          ? "RTGS"
-          : /\b(?:SWEEP|AUTOSWEEP)\b/.test(upper)
-            ? "Sweep"
-            : isReconciled
-              ? "Statement"
-              : "Manual";
-
-  const rrnMatch = raw.match(/(?:^|[^0-9A-Z])([0-9]{10,16})(?![0-9A-Z])/i);
-  const rrn = rrnMatch?.[1] || null;
-
-  const isGenericOrRawDump =
-    !body ||
-    /^(?:bank\s+(?:debit|credit)|account\s+transfer)$/i.test(body) ||
-    /^[A-Z]{4}0[A-Z0-9]{6}\//i.test(body) ||
-    /^UPI\/(?:DR|CR|REV)\//i.test(body);
-
-  return {
-    isReconciled,
-    settlementLabel,
-    confidenceLabel,
-    channel,
-    rrn,
-    customNote: isGenericOrRawDump ? null : body,
-  };
+  const stripped = raw
+    .replace(/^Reconciled transfer \(\d+d window,\s*confidence\s+\d+%\):\s*/i, "")
+    .trim();
+  if (
+    !stripped ||
+    /^(?:bank\s+(?:debit|credit)|account\s+transfer)$/i.test(stripped) ||
+    /^[A-Z]{4}0[A-Z0-9]{6}\//i.test(stripped) ||
+    /^UPI\/(?:DR|CR|REV)\//i.test(stripped)
+  ) {
+    return null;
+  }
+  return stripped;
 }
 
 const TRANSFER_LEDGER_GRID_CLASS =
-  "lg:grid lg:grid-cols-[minmax(0,2.75fr)_minmax(0,1fr)_minmax(0,1.45fr)_minmax(0,0.85fr)_minmax(0,0.9fr)_32px] lg:items-center lg:gap-3 xl:gap-4";
+  "lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,1.1fr)_minmax(0,1fr)_32px] lg:items-center lg:gap-3 xl:gap-4";
 
 function formatTransferDateLabel(dateStr: string): string {
   const parsed = new Date(`${dateStr.slice(0, 10)}T00:00:00`);
@@ -206,7 +156,9 @@ export default function AccountsSection() {
   const [accounts, setAccounts] = useState<Account[]>(initialAccounts);
   const [loading, setLoading] = useState<boolean>(initialAccounts.length === 0);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(initialAccountsMeta?.timestamp ?? null);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Linked transfer state (used for account deletion impact check)
   const [activityHistory, setActivityHistory] = useState<AccountActivity[]>(initialHistory);
@@ -215,7 +167,6 @@ export default function AccountsSection() {
   const [deleteConfirmState, setDeleteConfirmState] = useState<{
     account: Account;
     linkedTransfersCount: number;
-    linkedStatementsCount: number;
     checkingLinks: boolean;
     linksVerified: boolean;
   } | null>(null);
@@ -245,6 +196,27 @@ export default function AccountsSection() {
     activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
+  // Account Adjustment & Deposit Modal state
+  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+  const [adjustAccount, setAdjustAccount] = useState<Account | null>(null);
+  const [adjustInitialMode, setAdjustInitialMode] = useState<"deposit" | "withdraw" | "adjust">("deposit");
+
+  // Form states for adding new accounts manually
+  const [name, setName] = useState("");
+  const [type, setType] = useState("Savings Account");
+  const [classification, setClassification] = useState<"asset" | "liability">("asset");
+  const [balance, setBalance] = useState("");
+  const [lastFour, setLastFour] = useState("");
+  const [creditLimitInput, setCreditLimitInput] = useState("");
+  const [billingCycleDayInput, setBillingCycleDayInput] = useState("");
+  const [paymentDueDayInput, setPaymentDueDayInput] = useState("");
+  const [rewardPointsInput, setRewardPointsInput] = useState("");
+  const [aprPctInput, setAprPctInput] = useState("42");
+  const [annualFeeInput, setAnnualFeeInput] = useState("");
+  const [rewardPointValueInput, setRewardPointValueInput] = useState("0.25");
+  const [utilAlertInput, setUtilAlertInput] = useState("30");
+  const [nomineeNameInput, setNomineeNameInput] = useState("");
+
   // Edit Card / Credit Cycle Details Modal
   const [editingCardAccount, setEditingCardAccount] = useState<Account | null>(null);
   const [editCardName, setEditCardName] = useState("");
@@ -268,7 +240,6 @@ export default function AccountsSection() {
 
 
   const [deletingTransferId, setDeletingTransferId] = useState<string | null>(null);
-  const [reconcilingTransfers, setReconcilingTransfers] = useState(false);
   const [isRecordTransferOpen, setIsRecordTransferOpen] = useState(false);
   const [transferFromId, setTransferFromId] = useState("");
   const [transferToId, setTransferToId] = useState("");
@@ -536,6 +507,163 @@ export default function AccountsSection() {
     };
   }, [fetchAccounts]);
 
+  const handleAddAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || submitting) return;
+
+    if (!name.trim()) {
+      showToast("Account Name Required", "Please enter a descriptive name for your bank or account.", "warning");
+      return;
+    }
+
+    const parsedInitialBalance = parseFloat(balance);
+    if (!balance || !Number.isFinite(parsedInitialBalance) || parsedInitialBalance < 0) {
+      showToast("Initial Balance Required", "Please enter a valid non-negative starting balance.", "warning");
+      return;
+    }
+
+    const parseOptionalInt = (raw: string, min: number, max: number): number | null => {
+      const clean = raw.trim();
+      if (!clean) return null;
+      const n = parseInt(clean, 10);
+      if (!Number.isFinite(n) || n < min || n > max) return null;
+      return n;
+    };
+
+    const parsedLimit = creditLimitInput.trim() ? parseFloat(creditLimitInput) : null;
+    if (creditLimitInput.trim() && (parsedLimit === null || !Number.isFinite(parsedLimit) || parsedLimit < 0)) {
+      showToast("Invalid Credit Limit", "Please enter a non-negative credit limit.", "warning");
+      return;
+    }
+
+    const parsedCycleDay = parseOptionalInt(billingCycleDayInput, 1, 31);
+    if (billingCycleDayInput.trim() && parsedCycleDay === null) {
+      showToast("Invalid Statement Day", "Billing cycle day must be between 1 and 31.", "warning");
+      return;
+    }
+
+    const parsedDueDay = parseOptionalInt(paymentDueDayInput, 1, 31);
+    if (paymentDueDayInput.trim() && parsedDueDay === null) {
+      showToast("Invalid Due Day", "Payment due day must be between 1 and 31.", "warning");
+      return;
+    }
+
+    const parsedPoints = parseOptionalInt(rewardPointsInput, 0, 100_000_000);
+    if (rewardPointsInput.trim() && parsedPoints === null) {
+      showToast("Invalid Reward Points", "Reward points must be a whole number of 0 or more.", "warning");
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMsg(null);
+
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/v1/accounts", {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: name.trim(),
+          type,
+          classification,
+          balance: parsedInitialBalance,
+          last_four: lastFour.trim() ? lastFour.trim().slice(-4) : null,
+          credit_limit: parsedLimit,
+          billing_cycle_day: parsedCycleDay,
+          payment_due_day: parsedDueDay,
+          reward_points: parsedPoints,
+          apr_pct: aprPctInput.trim() ? Number(aprPctInput) : null,
+          annual_fee: annualFeeInput.trim() ? Number(annualFeeInput) : null,
+          reward_point_value_inr: rewardPointValueInput.trim() ? Number(rewardPointValueInput) : null,
+          utilization_alert_pct: utilAlertInput.trim() ? Number(utilAlertInput) : null,
+          nominee_name: nomineeNameInput.trim() || null,
+        }),
+      });
+      const json = await readJsonSafe(res);
+
+      if (!res.ok || !json?.success) {
+        const errMsg = extractApiErrorMessage(json, "Please check your inputs.");
+        setErrorMsg("Failed to add account. Please try again.");
+        showToast("Account Link Failed", errMsg, "error");
+      } else {
+        const addedName = name.trim();
+        setName("");
+        setBalance("");
+        setLastFour("");
+        setClassification("asset");
+        setCreditLimitInput("");
+        setBillingCycleDayInput("");
+        setPaymentDueDayInput("");
+        setRewardPointsInput("");
+        setAprPctInput("42");
+        setAnnualFeeInput("");
+        setRewardPointValueInput("0.25");
+        setUtilAlertInput("30");
+        setNomineeNameInput("");
+        setIsModalOpen(false);
+        showToast("Account Added", `"${addedName}" has been successfully added to your portfolio.`, "success");
+
+        await invalidateAllFinancialCache(user.id);
+        await fetchAccounts(true);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to add account.";
+      setErrorMsg(msg);
+      showToast("Account Link Failed", msg, "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenAdjust = (acc: Account, mode: "deposit" | "withdraw" | "adjust" = "deposit") => {
+    setAdjustAccount(acc);
+    setAdjustInitialMode(mode);
+    setAdjustModalOpen(true);
+  };
+
+  const handleAdjustSuccess = async (updatedAccount?: {
+    id?: string;
+    balance?: number;
+    classification?: "asset" | "liability";
+    name?: string;
+    type?: string;
+    last_four?: string;
+  }) => {
+    if (updatedAccount?.id) {
+      setAccounts((prev) => {
+        const next = prev.map((acc) =>
+          acc.id === updatedAccount.id
+            ? {
+                ...acc,
+                ...updatedAccount,
+                balance: Number(updatedAccount.balance ?? acc.balance),
+              }
+            : acc
+        );
+        setLastUpdatedAt(Date.now());
+        if (redisKey) {
+          saveToCache(redisKey, next);
+        }
+        return next;
+      });
+    }
+    await invalidateAllFinancialCache(user?.id);
+    void fetchAccounts(true);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+    }
+  };
+
+  const handleOpenEditCash = (cashAcc: Account) => {
+    handleOpenAdjust(cashAcc, "adjust");
+  };
+
   const handleOpenEditCard = (acc: { id: string }) => {
     const full = accounts.find((a) => a.id === acc.id);
     if (!full) return;
@@ -687,62 +815,11 @@ export default function AccountsSection() {
     }
   };
 
-  const handleReconcileTransfers = async () => {
-    if (!user || reconcilingTransfers) return;
-    setReconcilingTransfers(true);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch("/api/v1/transfers/reconcile", {
-        method: "POST",
-        headers: {
-          ...headers,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ lookback_days: 3650 }),
-      });
-      const json = await readJsonSafe<{
-        success?: boolean;
-        data?: { transfersReconciled?: number; expensesCleaned?: number; incomeCleaned?: number };
-      }>(res);
-      if (!res.ok || !json?.success) {
-        showToast(
-          "Reconciliation Failed",
-          extractApiErrorMessage(json, "Could not scan statements for internal transfers."),
-          "error"
-        );
-        return;
-      }
-      const count = Number(json.data?.transfersReconciled || 0);
-      if (count > 0) {
-        showToast(
-          "Transfers Reconciled",
-          `Matched ${count} internal ${count === 1 ? "transfer" : "transfers"} across your accounts.`,
-          "success"
-        );
-        await invalidateAllFinancialCache(user.id);
-        await fetchAccounts(true);
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
-        }
-      } else {
-        showToast(
-          "No New Matches Found",
-          "All detectable cross-account statement transfers are already reconciled.",
-          "info"
-        );
-      }
-    } catch (err: unknown) {
-      showToast(
-        "Reconciliation Failed",
-        err instanceof Error ? err.message : "Could not reconcile transfers.",
-        "error"
-      );
-    } finally {
-      setReconcilingTransfers(false);
-    }
-  };
-
   const handleOpenRecordTransfer = () => {
+    if (accounts.length < 2) {
+      showToast("Need 2 Accounts", "Please create at least 2 accounts to transfer funds.", "info");
+      return;
+    }
     const first = accounts[0]?.id || "";
     const second = accounts.find((a) => a.id !== first)?.id || "";
     setTransferFromId(first);
@@ -840,7 +917,6 @@ export default function AccountsSection() {
         balance: 0,
       },
       linkedTransfersCount: cachedTransfersCount,
-      linkedStatementsCount: 0,
       checkingLinks: true,
       linksVerified: false,
     });
@@ -868,7 +944,6 @@ export default function AccountsSection() {
           ? {
               ...prev,
               linkedTransfersCount: Number(d.linkedTransfersCount ?? cachedTransfersCount),
-              linkedStatementsCount: Number(d.linkedStatementsCount ?? 0),
               checkingLinks: false,
               linksVerified: true,
             }
@@ -912,7 +987,6 @@ export default function AccountsSection() {
             ? {
                 ...prev,
                 linkedTransfersCount: Number(details.linkedTransfersCount || 0),
-                linkedStatementsCount: Number(details.linkedStatementsCount || 0),
                 checkingLinks: false,
                 linksVerified: true,
               }
@@ -954,11 +1028,6 @@ export default function AccountsSection() {
       setConfirmDeleting(false);
     }
   };
-
-  const emailSync = useEmailStatementSync({
-    scope: "accounts",
-    onSynced: () => fetchAccounts(true),
-  });
 
   const { liquidAssets: totalAssets, totalLiabilities, netAccountBalance: netWorth } = useMemo(
     () => summarizeAccountBalances(accounts),
@@ -1018,20 +1087,15 @@ export default function AccountsSection() {
 
   const transferStats = useMemo(() => {
     let totalVolume = 0;
-    let reconciledCount = 0;
     let largest: AccountActivity | null = null;
     for (const tr of filteredTransfers) {
       totalVolume = addMoney(totalVolume, tr.amount);
-      if (parseTransferDetails(tr.notes).isReconciled) {
-        reconciledCount += 1;
-      }
       if (!largest || tr.amount > largest.amount) {
         largest = tr;
       }
     }
     return {
       totalVolume,
-      reconciledCount,
       maxAmount: largest?.amount || 0,
       largestRoute: largest ? `${largest.fromAccountName} → ${largest.toAccountName}` : "—",
     };
@@ -1110,11 +1174,27 @@ export default function AccountsSection() {
       <PageHeader
         title="Accounts & Holdings"
         description="Bank accounts, credit cards, brokerage balances, and physical cash reserves."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<ArrowRightLeft size={14} className="text-sky-400" />}
+              onClick={handleOpenRecordTransfer}
+            >
+              Transfer Funds
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus size={15} />}
+              onClick={() => setIsModalOpen(true)}
+            >
+              Add Account
+            </Button>
+          </>
+        }
       />
-
-      <div className="mb-6">
-        <EmailStatementStatusBanner automation={emailSync} scope="accounts" />
-      </div>
 
       {errorMsg && (
         <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
@@ -1232,7 +1312,7 @@ export default function AccountsSection() {
                 formatter={formatINR}
                 align="end"
                 emptyMessage="No allocation data available."
-                emptySubMessage="Accounts will appear here once they are linked automatically."
+                emptySubMessage="Update Cash in Hand or add an account to view your breakdown."
                 icon={<PieChartIcon size={24} className="opacity-50 text-[var(--app-accent)]" />}
               />
             )}
@@ -1301,7 +1381,17 @@ export default function AccountsSection() {
               <EmptyState
                 icon={<Landmark size={28} />}
                 title="No accounts linked"
-                description="Accounts will appear here once they are linked automatically."
+                description="Add bank accounts, debit/credit cards, or your cash holding to start tracking your financial assets."
+                action={
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Plus size={14} />}
+                    onClick={() => setIsModalOpen(true)}
+                  >
+                    Add First Account
+                  </Button>
+                }
               />
             ) : (
               /* Apple Wallet Grid View */
@@ -1314,7 +1404,9 @@ export default function AccountsSection() {
                       isCash={isCashAccount(acc)}
                       isDemat={isDematAccount(acc)}
                       isZerodha={isZerodhaAccount(acc)}
+                      onEditCash={handleOpenEditCash}
                       onEditCard={handleOpenEditCard}
+                      onAdjust={handleOpenAdjust}
                       onDelete={handleRequestDeleteAccount}
                       isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
                       formatCurrency={formatINR}
@@ -1337,35 +1429,24 @@ export default function AccountsSection() {
               <EmptyState
                 icon={<ArrowRightLeft size={28} />}
                 title="No internal transfers yet"
-                description="Account-to-account movements (atomic dual-balance updates) will appear here when they are recorded or statements are reconciled."
+                description="Account-to-account movements (atomic dual-balance updates) will appear here when they are recorded."
                 action={
-                  <div className="flex flex-wrap items-center justify-center gap-2">
+                  accounts.length >= 2 ? (
                     <Button
-                      variant="secondary"
+                      variant="primary"
                       size="sm"
-                      loading={reconcilingTransfers}
-                      icon={<RefreshCw size={14} />}
-                      onClick={() => void handleReconcileTransfers()}
+                      icon={<Plus size={14} />}
+                      onClick={handleOpenRecordTransfer}
                     >
-                      Reconcile Statements
+                      Record Transfer
                     </Button>
-                    {accounts.length >= 2 && (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        icon={<Plus size={14} />}
-                        onClick={handleOpenRecordTransfer}
-                      >
-                        Record Transfer
-                      </Button>
-                    )}
-                  </div>
+                  ) : undefined
                 }
               />
             ) : (
               <div className="space-y-4">
                 {/* Summary KPI Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div
                     className="p-4 rounded-2xl border border-[var(--app-border)] flex items-center justify-between gap-3"
                     style={{ backgroundColor: "var(--app-card)" }}
@@ -1384,26 +1465,6 @@ export default function AccountsSection() {
                     </div>
                     <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
                       <ArrowRightLeft size={16} />
-                    </div>
-                  </div>
-
-                  <div
-                    className="p-4 rounded-2xl border border-[var(--app-border)] flex items-center justify-between gap-3"
-                    style={{ backgroundColor: "var(--app-card)" }}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-[var(--app-muted)]">
-                        Statement Verified
-                      </div>
-                      <div className="text-lg sm:text-xl font-extrabold font-mono text-emerald-400 tabular-nums mt-0.5 truncate">
-                        {transferStats.reconciledCount} / {filteredTransfers.length}
-                      </div>
-                      <div className="text-[11px] text-[var(--app-muted)] mt-0.5 truncate">
-                        Dual-leg atomic matching
-                      </div>
-                    </div>
-                    <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-                      <ShieldCheck size={16} />
                     </div>
                   </div>
 
@@ -1494,15 +1555,6 @@ export default function AccountsSection() {
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        loading={reconcilingTransfers}
-                        icon={<RefreshCw size={12} />}
-                        onClick={() => void handleReconcileTransfers()}
-                      >
-                        Reconcile
-                      </Button>
                       {accounts.length >= 2 && (
                         <Button
                           variant="secondary"
@@ -1538,7 +1590,7 @@ export default function AccountsSection() {
                         type="text"
                         value={transferSearch}
                         onChange={(e) => setTransferSearch(e.target.value)}
-                        placeholder="Search by account, RRN reference, or note..."
+                        placeholder="Search by account, date, or note..."
                         aria-label="Search internal transfers"
                         className="w-full h-8 pl-8 pr-7 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs text-[var(--app-fg)] placeholder:text-[var(--app-muted)] focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                       />
@@ -1595,8 +1647,6 @@ export default function AccountsSection() {
                       <div className={`hidden ${TRANSFER_LEDGER_GRID_CLASS} px-4 sm:px-5 py-2 border-b border-[var(--app-border-subtle)] bg-[var(--app-bg)]/45 text-[10px] font-mono font-semibold uppercase tracking-wider text-[var(--app-muted)] select-none`}>
                         <span>Transfer Route</span>
                         <span>Date</span>
-                        <span>Channel &amp; Ref</span>
-                        <span>Status</span>
                         <span className="text-right">Amount</span>
                         <span className="sr-only">Actions</span>
                       </div>
@@ -1622,7 +1672,7 @@ export default function AccountsSection() {
 
                           <div className="divide-y divide-[var(--app-border-subtle)]">
                             {group.items.map((tr) => {
-                              const meta = parseTransferDetails(tr.notes);
+                              const noteText = formatTransferNote(tr.notes);
                               return (
                                 <div
                                   key={tr.id}
@@ -1668,73 +1718,19 @@ export default function AccountsSection() {
                                         </div>
                                       </div>
 
-                                      {meta.customNote && (
+                                      {noteText && (
                                         <div
                                           className="text-[11px] text-[var(--app-muted)] truncate"
-                                          title={meta.customNote}
+                                          title={noteText}
                                         >
-                                          {meta.customNote}
+                                          {noteText}
                                         </div>
                                       )}
                                     </div>
 
-                                    {/* Columns 2-4 on desktop; compact metadata strip on mobile/tablet */}
-                                    <div className="flex items-center gap-x-1.5 gap-y-1 flex-wrap text-[11px] font-mono text-[var(--app-muted)] lg:contents">
-                                      {/* Column 2: Date & Settlement */}
-                                      <div className="flex items-center gap-1.5 lg:block lg:min-w-0">
-                                        <div className="font-mono text-[11px] lg:text-xs font-medium text-[var(--app-fg)]/85 whitespace-nowrap">
-                                          {formatTransferDateLabel(tr.date)}
-                                        </div>
-                                        {meta.settlementLabel && (
-                                          <div className="flex items-center gap-1.5 lg:block text-[11px] font-mono text-[var(--app-muted)] whitespace-nowrap">
-                                            <span className="text-[var(--app-border)] lg:hidden">·</span>
-                                            <span>{meta.settlementLabel}</span>
-                                          </div>
-                                        )}
-                                      </div>
-
-                                      {/* Column 3: Channel & Reference */}
-                                      <div className="flex items-center gap-1.5 lg:gap-2 min-w-0 flex-wrap xl:flex-nowrap">
-                                        <span className="text-[var(--app-border)] lg:hidden">·</span>
-                                        <Badge variant="neutral" size="xs" className="shrink-0">
-                                          {meta.channel}
-                                        </Badge>
-                                        {meta.rrn ? (
-                                          <span
-                                            className="font-mono text-[11px] text-[var(--app-fg)]/75 truncate tabular-nums select-all"
-                                            title={`Reference #${meta.rrn}`}
-                                          >
-                                            Ref #{meta.rrn}
-                                          </span>
-                                        ) : (
-                                          <span className="hidden lg:inline text-[11px] font-mono text-[var(--app-muted)]/60">
-                                            —
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      {/* Column 4: Verification Status */}
-                                      <div className="flex items-center gap-1.5 min-w-0">
-                                        <span className="text-[var(--app-border)] lg:hidden">·</span>
-                                        {meta.isReconciled ? (
-                                          <Badge
-                                            variant="emerald"
-                                            size="xs"
-                                            dot
-                                            title={
-                                              meta.confidenceLabel
-                                                ? `Statement-matched (${meta.confidenceLabel} confidence)`
-                                                : "Statement-matched transfer"
-                                            }
-                                          >
-                                            Verified
-                                          </Badge>
-                                        ) : (
-                                          <Badge variant="sky" size="xs" title="Manually recorded transfer">
-                                            Manual
-                                          </Badge>
-                                        )}
-                                      </div>
+                                    {/* Column 2: Date */}
+                                    <div className="font-mono text-[11px] lg:text-xs font-medium text-[var(--app-muted)] lg:text-[var(--app-fg)]/85 whitespace-nowrap">
+                                      {formatTransferDateLabel(tr.date)}
                                     </div>
                                   </div>
 
@@ -1775,6 +1771,265 @@ export default function AccountsSection() {
           </section>
         )}
       </div>
+
+      {/* POPUP MODAL: Add New Account */}
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title="Add Account"
+        size="md"
+      >
+        <form onSubmit={handleAddAccount} className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Bank / Institution Name *"
+              placeholder="e.g. HDFC Bank, SBI, Zerodha"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              leftIcon={name.trim() ? <BankLogo name={name} size={16} /> : <Landmark size={13} />}
+            />
+
+            <Select
+              label="Account Type"
+              value={type}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setType(nextType);
+                if (nextType === "Credit Card") {
+                  setClassification("liability");
+                }
+              }}
+              options={[
+                { value: "Savings Account", label: "Savings Account" },
+                { value: "Checking / Current", label: "Checking / Current" },
+                { value: "Salary Account", label: "Salary Account" },
+                { value: "Trading / Demat", label: "Trading / Demat" },
+                { value: "Fixed Deposit", label: "Fixed Deposit" },
+                { value: "Mutual Funds", label: "Mutual Funds" },
+                { value: "Credit Card", label: "Credit Card" },
+              ]}
+            />
+          </div>
+
+          {/* Quick-Pick Popular Bank Chips */}
+          <div className="space-y-1.5">
+            <span className="block text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)]">
+              Quick Select Bank / Broker
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: "HDFC Bank", accType: "Savings Account" },
+                { label: "SBI", accType: "Savings Account" },
+                { label: "ICICI Bank", accType: "Savings Account" },
+                { label: "Axis Bank", accType: "Savings Account" },
+                { label: "Kotak Mahindra Bank", accType: "Savings Account" },
+                { label: "Indian Bank", accType: "Savings Account" },
+                { label: "Bank of Baroda", accType: "Savings Account" },
+                { label: "PNB", accType: "Savings Account" },
+                { label: "IDFC FIRST Bank", accType: "Savings Account" },
+                { label: "Zerodha", accType: "Trading / Demat" },
+              ].map((preset) => {
+                const isActive = name.trim().toLowerCase() === preset.label.toLowerCase();
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setName(preset.label);
+                      setType(preset.accType);
+                      setClassification("asset");
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium transition-all cursor-pointer ${
+                      isActive
+                        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                        : "border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] hover:border-[var(--app-border)] hover:bg-[var(--app-card-hover)]"
+                    }`}
+                  >
+                    <BankLogo name={preset.label} size={15} />
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+            <Input
+              label="Initial Balance (₹ INR) *"
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="0.00"
+              value={balance}
+              onChange={(e) => setBalance(e.target.value)}
+              required
+              leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
+            />
+
+            <Input
+              label="Last 4 Digits (Optional)"
+              placeholder="e.g. 4242"
+              maxLength={4}
+              value={lastFour}
+              onChange={(e) => setLastFour(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] sm:text-xs font-semibold tracking-tight text-[var(--app-fg)] mb-1">
+              Classification
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setClassification("asset")}
+                className={`py-1.5 px-2 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
+                  classification === "asset"
+                    ? "border-emerald-500 bg-emerald-500/10 text-emerald-400 font-bold shadow-xs"
+                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
+                }`}
+              >
+                Asset
+              </button>
+              <button
+                type="button"
+                onClick={() => setClassification("liability")}
+                className={`py-1.5 px-2 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
+                  classification === "liability"
+                    ? "border-rose-500 bg-rose-500/10 text-rose-400 font-bold shadow-xs"
+                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
+                }`}
+              >
+                Liability
+              </button>
+            </div>
+          </div>
+
+          {(type === "Credit Card" || classification === "liability") && (
+            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
+                Credit Card Billing Cycle &amp; Utilization (Optional)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  label="Credit Limit (₹ INR)"
+                  type="number"
+                  min="0"
+                  step="100"
+                  placeholder="e.g. 250000"
+                  value={creditLimitInput}
+                  onChange={(e) => setCreditLimitInput(e.target.value)}
+                />
+                <Input
+                  label="Reward Points"
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 4250"
+                  value={rewardPointsInput}
+                  onChange={(e) => setRewardPointsInput(e.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Input
+                  label="Statement Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 15"
+                  value={billingCycleDayInput}
+                  onChange={(e) => setBillingCycleDayInput(e.target.value)}
+                />
+                <Input
+                  label="Due Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 5"
+                  value={paymentDueDayInput}
+                  onChange={(e) => setPaymentDueDayInput(e.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <Input
+                  label="APR (% p.a.)"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  placeholder="42"
+                  value={aprPctInput}
+                  onChange={(e) => setAprPctInput(e.target.value)}
+                />
+                <Input
+                  label="Annual Fee (₹)"
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={annualFeeInput}
+                  onChange={(e) => setAnnualFeeInput(e.target.value)}
+                />
+                <Input
+                  label="Alert Util (%)"
+                  type="number"
+                  min="1"
+                  max="100"
+                  placeholder="30"
+                  value={utilAlertInput}
+                  onChange={(e) => setUtilAlertInput(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Reward Point Value (₹)"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="0.25"
+              value={rewardPointValueInput}
+              onChange={(e) => setRewardPointValueInput(e.target.value)}
+            />
+            <Input
+              label="Account Nominee"
+              placeholder="Optional nominee name"
+              value={nomineeNameInput}
+              onChange={(e) => setNomineeNameInput(e.target.value)}
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setIsModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={submitting}
+            >
+              Save Account
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* POPUP MODAL: Account Adjust & Quick Deposit / Withdraw (+ / - / Calibrate) */}
+      <AccountAdjustModal
+        isOpen={adjustModalOpen}
+        onClose={() => setAdjustModalOpen(false)}
+        account={adjustAccount}
+        initialMode={adjustInitialMode}
+        accounts={accounts}
+        onSuccess={handleAdjustSuccess}
+        formatINR={formatINR}
+      />
 
       {/* POPUP MODAL: Edit Card & Billing Cycle Details */}
       <Modal
@@ -2152,34 +2407,21 @@ export default function AccountsSection() {
             {deleteConfirmState.checkingLinks ? (
               <div className="flex items-center gap-2 p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-xs text-[var(--app-muted)]">
                 <Loader2 size={14} className="animate-spin text-[var(--app-accent)] flex-shrink-0" />
-                <span>Checking linked transfers and statements...</span>
+                <span>Checking linked transfers...</span>
               </div>
-            ) : deleteConfirmState.linkedTransfersCount > 0 ||
-              deleteConfirmState.linkedStatementsCount > 0 ? (
+            ) : deleteConfirmState.linkedTransfersCount > 0 ? (
               <div className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[var(--app-fg)] text-xs leading-relaxed">
                 <AlertTriangle size={16} className="text-amber-500 flex-shrink-0 mt-0.5" />
                 <div className="space-y-1.5">
-                  {deleteConfirmState.linkedTransfersCount > 0 && (
-                    <p>
-                      This card is referenced by{" "}
-                      <span className="font-bold">
-                        {deleteConfirmState.linkedTransfersCount} internal transfer{" "}
-                        {deleteConfirmState.linkedTransfersCount === 1 ? "record" : "records"}
-                      </span>
-                      . Deleting it will clear those transfer entries while keeping balances on your
-                      remaining cards intact.
-                    </p>
-                  )}
-                  {deleteConfirmState.linkedStatementsCount > 0 && (
-                    <p>
-                      It also has{" "}
-                      <span className="font-bold">
-                        {deleteConfirmState.linkedStatementsCount} imported bank{" "}
-                        {deleteConfirmState.linkedStatementsCount === 1 ? "statement" : "statements"}
-                      </span>{" "}
-                      whose parsed statement records will be removed.
-                    </p>
-                  )}
+                  <p>
+                    This card is referenced by{" "}
+                    <span className="font-bold">
+                      {deleteConfirmState.linkedTransfersCount} internal transfer{" "}
+                      {deleteConfirmState.linkedTransfersCount === 1 ? "record" : "records"}
+                    </span>
+                    . Deleting it will clear those transfer entries while keeping balances on your
+                    remaining cards intact.
+                  </p>
                   <p className="text-[11px] opacity-80">
                     Existing manual expenses and income entries will stay in your ledger as unlinked
                     transactions.

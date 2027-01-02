@@ -8,7 +8,6 @@ from calculation_engine.api.auth import (
     create_service_delegation_token,
 )
 from calculation_engine.api.rate_limit import extract_client_ip
-from calculation_engine.bank_ingestion.base_adapter import extract_pdf_text_with_ocr_fallback
 from calculation_engine.modules.goal_engine import GoalPlanningEngine
 
 
@@ -50,7 +49,7 @@ def test_delegation_token_requires_jti(monkeypatch):
         _verify_service_delegation_token(token_without_jti)
 
 
-def test_extract_client_ip_prefers_vercel_and_render_edge_hops(monkeypatch):
+def test_extract_client_ip_prefers_vercel_and_trusted_proxy_edge_hops(monkeypatch):
     scope_vercel = {
         "type": "http",
         "headers": [
@@ -62,40 +61,9 @@ def test_extract_client_ip_prefers_vercel_and_render_edge_hops(monkeypatch):
     assert extract_client_ip(Request(scope_vercel)) == "198.51.100.7"
 
     monkeypatch.delenv("VERCEL", raising=False)
-    monkeypatch.setenv("RENDER", "true")
-    scope_render = {
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+    scope_proxy = {
         "type": "http",
         "headers": [(b"x-forwarded-for", b"1.2.3.4, 203.0.113.55")],
     }
-    assert extract_client_ip(Request(scope_render)) == "203.0.113.55"
-
-
-def test_ocr_fallback_clamps_dpi_on_oversized_mediabox():
-    recorded_dpis = []
-
-    class _Rect:
-        width = 14400.0
-        height = 14400.0
-
-    class _FakePage:
-        rect = _Rect()
-
-        def get_text(self, textpage=None):
-            if textpage is None:
-                return ""
-            return "Statement Transaction Line 1\nStatement Transaction Line 2\nTotal Debit 500.00"
-
-        def get_textpage_ocr(self, language="eng", dpi=150):
-            recorded_dpis.append(dpi)
-            return object()
-
-    class _FakeDoc:
-        page_count = 1
-
-        def __getitem__(self, idx):
-            return _FakePage()
-
-    text, is_ocr, _conf = extract_pdf_text_with_ocr_fallback(_FakeDoc(), dpi=150)
-    assert is_ocr is True
-    assert "Statement Transaction" in text
-    assert recorded_dpis and recorded_dpis[0] < 150
+    assert extract_client_ip(Request(scope_proxy)) == "203.0.113.55"

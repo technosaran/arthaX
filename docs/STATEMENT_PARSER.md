@@ -34,6 +34,6 @@
 
 - **Checksum Balance Gate (`statement_validator.py`):** Verifies `Opening Balance + Total Credits - Total Debits == Closing Balance` within `0.01` INR tolerance. Unreconciled or missing-opening-balance files quarantine cleanly as `REVIEW_REQUIRED` or `DISCREPANCY` without touching `accounts`, `expenses`, `income`, or `ledger_entries`.
 - **Upload Security:**
-  - Enforces authenticated user session, fail-closed rate limiting, MIME/extension & magic-byte validation (`uploadValidation.ts`), safe filename/path handling (no unsanitized filesystem writes), temporary buffer cleanup, `3.2MB` Vercel Serverless payload ceiling (Render `10MB` JSON transport ceiling), and user-scoped storage/tables (`bank_statements`).
+  - Enforces authenticated user session, fail-closed rate limiting, MIME/extension & magic-byte validation (`uploadValidation.ts`), safe filename/path handling (no unsanitized filesystem writes), temporary buffer cleanup, `3.2MB` Vercel Serverless payload ceiling, and user-scoped storage/tables (`bank_statements`).
   - Scanned PDFs on runtimes lacking Tesseract return explicit `422 SCANNED_PDF_OCR_UNAVAILABLE` guidance (`core-journeys.spec.ts` E2E verified).
 - **Regression Coverage:** `61+` dedicated parser tests in `test_golden_statements.py`, `test_all_bank_adapters.py`, `test_bank_adapters_hardened.py`, `test_cas_cams_adapter.py`, `test_cas_depository_adapter.py`, `test_broker_csv_adapter.py`, and `test_pdf_security_hardening.py`.

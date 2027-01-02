@@ -335,7 +335,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
   const [panInput, setPanInput] = useState("");
   const [dobInput, setDobInput] = useState("");
   const [phoneInput, setPhoneInput] = useState("");
-  const [accountNumberInput, setAccountNumberInput] = useState("");
   const [savingIdentity, setSavingIdentity] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<{
     statementsCount: number;
@@ -378,7 +377,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
     formatHint?: string;
     updatedAt?: string;
   }>>([]);
-  const [newBankName, setNewBankName] = useState("INDIAN_BANK");
+  const [newBankName, setNewBankName] = useState("NSDL_ECAS");
   const [newBankPassword, setNewBankPassword] = useState("");
   const [savingBankPassword, setSavingBankPassword] = useState(false);
   const [showNewBankPassword, setShowNewBankPassword] = useState(false);
@@ -413,16 +412,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
   });
   const [loadingCounts, setLoadingCounts] = useState(true);
   const [exportingTarget, setExportingTarget] = useState<string | null>(null);
-  const [importedStatements, setImportedStatements] = useState<Array<{
-    id: string;
-    bank_name?: string;
-    account_number_last4?: string | null;
-    file_name?: string | null;
-    status?: string;
-    transactions_count?: number;
-    imported_at?: string;
-  }>>([]);
-  const [rollingBackStmtId, setRollingBackStmtId] = useState<string | null>(null);
   const [notifPrefs, setNotifPrefs] = useState<{
     in_app_enabled: boolean;
     email_enabled: boolean;
@@ -447,48 +436,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
     weekly_digest: true,
   });
   const [savingNotifPrefs, setSavingNotifPrefs] = useState(false);
-
-  const loadImportedStatements = useCallback(async () => {
-    try {
-      const res = await fetch("/api/v1/statements");
-      const j = await readJsonSafe<{ success?: boolean; data?: { statements?: typeof importedStatements } }>(res);
-      if (res.ok && j?.success && Array.isArray(j.data?.statements)) {
-        setImportedStatements(j.data.statements);
-      }
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
-  const handleRollbackStatement = (stmtId: string) => {
-    setConfirmModalState({
-      title: "Roll Back Statement Import",
-      description:
-        "This will permanently delete the selected imported statement and purge all transactions created from it. This action cannot be undone.",
-      confirmLabel: "Roll Back Statement",
-      onConfirm: async () => {
-        setRollingBackStmtId(stmtId);
-        try {
-          const headers = await getSettingsAuthHeaders();
-          const res = await fetch(`/api/v1/statements?id=${encodeURIComponent(stmtId)}&purge_transactions=true`, {
-            method: "DELETE",
-            headers,
-          });
-          const j = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
-          if (!res.ok || !j?.success) {
-            showToast("Rollback Failed", extractApiErrorMessage(j, "Could not roll back imported statement."), "error");
-            return;
-          }
-          showToast("Statement Rolled Back", "Imported statement and linked transactions were safely removed.", "success");
-          await loadImportedStatements();
-        } catch {
-          showToast("Rollback Failed", "Network error rolling back statement.", "error");
-        } finally {
-          setRollingBackStmtId(null);
-        }
-      },
-    });
-  };
 
   const loadNotificationPrefs = useCallback(async () => {
     try {
@@ -657,7 +604,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       setPanInput("");
       setDobInput("");
       setPhoneInput("");
-      setAccountNumberInput("");
       setConfirmModalState(null);
     } else {
       const cachedZ = zerodhaCacheKey ? getFromLocalCache<ZerodhaStatus>(zerodhaCacheKey) : null;
@@ -948,12 +894,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
 
   useEffect(() => {
     if (!isActive) return;
-    if (activeTab === "statements") {
-      const t = setTimeout(() => {
-        void loadImportedStatements();
-      }, 0);
-      return () => clearTimeout(t);
-    }
     if (activeTab === "integrations") {
       const initTimer = setTimeout(() => {
         void fetchTelegramStatus(false);
@@ -993,7 +933,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
         clearInterval(interval);
       };
     }
-  }, [isActive, activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadImportedStatements, loadNotificationPrefs]);
+  }, [isActive, activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadNotificationPrefs]);
 
   // Handle Zerodha URL Redirects / Callbacks and section deep links
   useEffect(() => {
@@ -1008,7 +948,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       const authError = url.searchParams.get("error") || url.searchParams.get("auth_error");
 
       if (gmailConnected) {
-        showToast("Gmail Connected!", "Google statement discovery is active. Scanning for bank statements...", "success");
+        showToast("Gmail Connected!", "Google sync is active. Scanning for CAS statements and transaction alerts...", "success");
         void fetchGmailStatus(true);
         url.searchParams.delete("connected");
         url.searchParams.delete("gmail_connected");
@@ -1451,7 +1391,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
       }
 
       if (!res.ok || !json.success) {
-        const cleanErr = rawErrMsg.length > 250 ? `${rawErrMsg.slice(0, 247)}...` : rawErrMsg || "Failed to sync Gmail bank statements.";
+        const cleanErr = rawErrMsg.length > 250 ? `${rawErrMsg.slice(0, 247)}...` : rawErrMsg || "Failed to sync Gmail statements & alerts.";
         showToast("Gmail Sync Notice", cleanErr, "error");
         return;
       }
@@ -1522,7 +1462,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
           "info"
         );
       } else if (hasPartialFailures) {
-        let partialDetail = `Imported ${importedCount} bank tx(s) & ${casFound} CAS statement(s).`;
+        let partialDetail = `Imported ${importedCount} alert tx(s) & ${casFound} CAS statement(s).`;
         if (accountsCreatedList.length > 0) {
           partialDetail += ` Auto-created: ${accountsCreatedList.join(", ")}.`;
         }
@@ -1537,7 +1477,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
           "info"
         );
       } else {
-        let successDetail = `Processed ${statementsFound} bank & ${casFound} CAS statement(s), imported ${importedCount + invTxImported} transaction(s).`;
+        let successDetail = `Processed ${casFound} CAS statement(s), imported ${importedCount + invTxImported} transaction(s).`;
         if (accountsCreatedList.length > 0) {
           successDetail += ` Auto-created accounts: ${accountsCreatedList.join(", ")}.`;
         }
@@ -1643,8 +1583,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
   };
 
   const handleSaveBankingIdentity = async () => {
-    if (!panInput.trim() && !dobInput.trim() && !phoneInput.trim() && !accountNumberInput.trim()) {
-      showToast("Missing Details", "Please enter your PAN, DOB, Mobile Number, or Account Number to save your identity details.", "error");
+    if (!panInput.trim() && !dobInput.trim() && !phoneInput.trim()) {
+      showToast("Missing Details", "Please enter your PAN, DOB, or Mobile Number to save your identity details.", "error");
       return;
     }
     setSavingIdentity(true);
@@ -1659,7 +1599,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
           pan: panInput.trim().toUpperCase() || undefined,
           dob: dobInput.trim() || undefined,
           phone: phoneInput.trim() || undefined,
-          accountNumber: accountNumberInput.trim() || undefined,
         }),
       });
 
@@ -1671,13 +1610,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
 
       showToast(
         "Basic Profile Details Saved!",
-        "Identity details encrypted & saved. Bank statement decryption passwords automatically configured for Indian Bank, SBI, HDFC, ICICI, Axis, Kotak, PNB & Canara Bank.",
+        "Identity details encrypted & saved. Decryption hints automatically configured for CAS & investment statements.",
         "success"
       );
       setPanInput("");
       setDobInput("");
       setPhoneInput("");
-      setAccountNumberInput("");
       await fetchGmailStatus(true);
       await fetchStoredBankPasswords();
       await fetchAutomationStatus(false, true);
@@ -2338,8 +2276,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
             setDobInput={setDobInput}
             phoneInput={phoneInput}
             setPhoneInput={setPhoneInput}
-            accountNumberInput={accountNumberInput}
-            setAccountNumberInput={setAccountNumberInput}
             storedBankPasswords={storedBankPasswords}
             handleDeleteCustomBankPassword={handleDeleteCustomBankPassword}
             newBankName={newBankName}
@@ -2367,12 +2303,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0, isActiv
             totalCount={counts.total}
             exportingTarget={exportingTarget}
             datasetRows={DATASET_ROWS}
-            importedStatements={importedStatements}
-            rollingBackStmtId={rollingBackStmtId}
             onExportMasterPDF={handleExportMasterPDF}
             onExportAllCSVs={handleExportAllCSVs}
             onExportAllJSON={handleExportAllJSON}
-            onRollbackStatement={handleRollbackStatement}
           />
         )}
 

@@ -10,7 +10,9 @@ vi.mock("../../src/mcp/db", () => ({
         eq: vi.fn().mockReturnThis(),
         gte: vi.fn().mockReturnThis(),
         lte: vi.fn().mockReturnThis(),
+        lt: vi.fn().mockReturnThis(),
         order: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
         is: vi.fn().mockResolvedValue({ data: [], error: null }),
         then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
           Promise.resolve({ data: [], error: null }).then(resolve),
@@ -33,8 +35,7 @@ vi.mock("../../src/lib/backend/pythonAfceClient", async (importOriginal) => {
 import { createMcpServer } from "../../src/mcp/server";
 
 describe("ArthaX MCP Server Protocol E2E", () => {
-  it("completes capability negotiation, lists tools/resources/prompts, and executes tools", async () => {
-    // Instantiate McpServer
+  it("completes capability negotiation, lists all tools/resources/prompts, and executes tools", async () => {
     const server = createMcpServer({
       supabaseUrl: "https://example.supabase.co",
       supabaseKey: "test-key",
@@ -57,24 +58,61 @@ describe("ArthaX MCP Server Protocol E2E", () => {
 
     await client.connect(clientTransport);
 
-    // 1. Verify Tools
+    // 1. Verify full-spectrum Tools
     const toolList = await client.listTools();
     const toolNames = toolList.tools.map((t) => t.name);
-    expect(toolNames).toContain("get_net_worth");
-    expect(toolNames).toContain("list_accounts");
-    expect(toolNames).toContain("get_portfolio_holdings");
-    expect(toolNames).toContain("get_budget_status");
-    expect(toolNames).toContain("query_transactions");
-    expect(toolNames).toContain("get_cash_flow_forecast");
-    expect(toolNames).toContain("record_expense");
-    expect(toolNames).toContain("record_income");
-    expect(toolNames).toContain("record_transfer");
+    const expectedTools = [
+      "get_net_worth",
+      "get_dashboard_summary",
+      "get_cash_flow_forecast",
+      "get_money_insights",
+      "get_financial_calendar",
+      "get_passive_income_summary",
+      "get_tax_analysis",
+      "ask_financial_advisor",
+      "query_transactions",
+      "record_expense",
+      "record_income",
+      "record_transfer",
+      "update_transaction",
+      "delete_transaction",
+      "manage_classification_rules",
+      "list_accounts",
+      "create_account",
+      "update_account",
+      "delete_account",
+      "get_budget_status",
+      "manage_budget",
+      "list_goals",
+      "manage_goal",
+      "list_recurring_rules",
+      "manage_recurring_rule",
+      "manage_family",
+      "get_portfolio_holdings",
+      "manage_loans",
+      "manage_fixed_deposits",
+      "manage_wealth_vault",
+      "manage_vehicles",
+      "manage_stocks",
+      "manage_mutual_funds",
+      "manage_bullion",
+      "manage_bonds",
+      "manage_fno_positions",
+      "manage_forex_positions",
+      "manage_ledger_journals",
+      "manage_reconciliation",
+    ];
+    for (const expected of expectedTools) {
+      expect(toolNames).toContain(expected);
+    }
 
     // 2. Verify Prompts
     const promptList = await client.listPrompts();
     const promptNames = promptList.prompts.map((p) => p.name);
     expect(promptNames).toContain("financial_health_audit");
     expect(promptNames).toContain("portfolio_risk_rebalance");
+    expect(promptNames).toContain("monthly_close_and_reconcile");
+    expect(promptNames).toContain("log_financial_entry");
 
     // 3. Verify Resources
     const resourceList = await client.listResources();
@@ -82,6 +120,11 @@ describe("ArthaX MCP Server Protocol E2E", () => {
     expect(resourceUris).toContain("arthax://portfolio/summary");
     expect(resourceUris).toContain("arthax://accounts");
     expect(resourceUris).toContain("arthax://budgets");
+    expect(resourceUris).toContain("arthax://dashboard");
+    expect(resourceUris).toContain("arthax://goals");
+    expect(resourceUris).toContain("arthax://recurring");
+    expect(resourceUris).toContain("arthax://calendar");
+    expect(resourceUris).toContain("arthax://taxonomy/categories");
 
     // 4. Verify Tool Execution over Protocol
     const toolCallRes = await client.callTool({
@@ -113,7 +156,12 @@ describe("ArthaX MCP Server Protocol E2E", () => {
     const resourceContents = resourceReadRes.contents as Array<{ uri: string }>;
     expect(resourceContents[0].uri).toBe("arthax://portfolio/summary");
 
-    // Clean up
+    const categoriesReadRes = await client.readResource({
+      uri: "arthax://taxonomy/categories",
+    });
+    const categoriesContents = categoriesReadRes.contents as Array<{ text: string }>;
+    expect(JSON.parse(categoriesContents[0].text).expenseCategories).toContain("Food & Dining");
+
     await client.close();
     await server.close();
   });

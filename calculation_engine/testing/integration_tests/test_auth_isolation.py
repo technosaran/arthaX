@@ -323,7 +323,6 @@ def test_jwt_strict_claims_and_all_routes_require_auth(client, monkeypatch):
         ("/api/calculations/fixed-income", {"instruments": []}),
         ("/api/calculations/wealth-modules", {}),
         ("/api/transactions/classify", {"transactions": []}),
-        ("/api/statements/parse", {"filename": "a.csv", "content_base64": "YQ=="}),
         ("/api/investments/parse-statement", {"filename": "a.csv", "content_base64": "YQ=="}),
         ("/api/statements/gmail/sync", {"access_token": "tok"}),
         ("/api/py/forecast/runway", {"liquid_cash": 1000, "monthly_expenses": [100]}),

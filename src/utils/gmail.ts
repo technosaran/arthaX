@@ -1,6 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
-import { reconcileInternalTransfers } from "@/utils/transfers";
 import {
   fetchUserPasswordCandidates,
   fetchUserSavedPan,
@@ -29,9 +28,7 @@ import {
 } from "@/utils/gmail/checkpoint";
 import { fetchGmailStatementsFromPython } from "@/utils/gmail/pythonClient";
 import { ingestCasStatementsFromGmail } from "@/utils/gmail/casIngestion";
-import { ingestBankStatementsFromGmail } from "@/utils/gmail/statementIngestion";
 import { ingestBankAlertTransactionsFromGmail } from "@/utils/gmail/alertIngestion";
-import { backfillUnallocatedGmailAlerts } from "@/utils/gmail/unallocatedBackfill";
 
 export {
   fetchUserPasswordCandidates,
@@ -136,7 +133,7 @@ async function executeSyncUserGmailStatements(
     { data: jobRecord },
     savedPan,
     classificationCtx,
-    { skipMessageIds, skipAttachmentKeys, priorJobStates },
+    { skipMessageIds, skipAttachmentKeys },
   ] = await Promise.all([
     fetchUserPasswordCandidates(userId),
     supabaseAdmin
@@ -222,7 +219,7 @@ async function executeSyncUserGmailStatements(
       ? setGmailQuotaCooldown(userId, Number(pyData?.retry_after_seconds || 65))
       : undefined;
 
-    const statements: GmailStatementPayload[] = pyData?.statements || [];
+    const statements: GmailStatementPayload[] = [];
     const pyInvestmentStatements: GmailCasItem[] = pyData?.investment_statements || [];
     const pyAlertTransactions: GmailTransactionPayload[] = Array.isArray(pyData?.alert_transactions)
       ? pyData.alert_transactions
@@ -261,14 +258,6 @@ async function executeSyncUserGmailStatements(
       }
     };
 
-    const stmtResult = await ingestBankStatementsFromGmail({
-      userId,
-      statements,
-      priorJobStates,
-      getOrLoadUserAccounts,
-      appendCachedAccount,
-    });
-
     const alertResult = await ingestBankAlertTransactionsFromGmail({
       userId,
       pyAlertTransactions,
@@ -276,40 +265,12 @@ async function executeSyncUserGmailStatements(
       appendCachedAccount,
     });
 
-    if (stmtResult.accountsCreated.length > 0) {
-      const currentAccounts = await getOrLoadUserAccounts();
-      if (currentAccounts.length > 0) {
-        await backfillUnallocatedGmailAlerts({ userId, accounts: currentAccounts });
-      }
-    }
-
-    let transfersMatchedCount = 0;
-    try {
-      let recLookbackDays = 60;
-      for (const s of statements) {
-        const earliestStr = s?.metadata?.statement_period_start || s?.transactions?.[0]?.transaction_date;
-        if (earliestStr) {
-          const earliestMs = Date.parse(String(earliestStr));
-          if (Number.isFinite(earliestMs)) {
-            const diffDays = Math.ceil((Date.now() - earliestMs) / 86400000) + 7;
-            if (diffDays > recLookbackDays) {
-              recLookbackDays = Math.min(3650, diffDays);
-            }
-          }
-        }
-      }
-      const recResult = await reconcileInternalTransfers(userId, recLookbackDays);
-      transfersMatchedCount = recResult.transfersReconciled;
-    } catch (recErr) {
-      logger.warn("Transfer reconciliation notice during Gmail sync", "GmailService", { error: String(recErr) });
-    }
-
     return await finalizeGmailSyncState({
       userId,
       integration,
       jobId: jobRecord?.id || null,
       statements,
-      persistenceFailedStatements: stmtResult.persistenceFailedStatements,
+      persistenceFailedStatements: [],
       casFailedStatements: casResult.casFailedStatements,
       pySkippedPanMismatch,
       pyReviewRequiredCas,
@@ -318,10 +279,10 @@ async function executeSyncUserGmailStatements(
       totalAlertItems: pyAlertTransactions.length,
       casStatementsCount: casResult.casStatementsCount,
       investmentTransactionsImported: casResult.investmentTransactionsImported,
-      totalImported: stmtResult.totalImported + alertResult.importedCount,
-      totalDuplicates: stmtResult.totalDuplicates + alertResult.duplicatesSkipped,
-      transfersMatchedCount,
-      accountsCreated: stmtResult.accountsCreated,
+      totalImported: alertResult.importedCount,
+      totalDuplicates: alertResult.duplicatesSkipped,
+      transfersMatchedCount: 0,
+      accountsCreated: [],
       pyRateLimited,
       pyBudgetExhausted,
       pyRetryAfterSeconds,

@@ -87,7 +87,7 @@ export default function PrivacyPolicyPage() {
               <ul className="list-disc pl-5 space-y-1 text-[var(--app-fg-muted)] text-xs sm:text-sm">
                 <li><strong className="text-[var(--app-fg)]">Account Credentials:</strong> Email address, full name, and encrypted authentication tokens.</li>
                 <li><strong className="text-[var(--app-fg)]">Financial Ledger Entries:</strong> Account titles, categories, transaction records, amounts, budgets, and timestamps entered or imported by you.</li>
-                <li><strong className="text-[var(--app-fg)]">Google User Data:</strong> When signing in with Google OAuth, we request only <code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">email</code>, <code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">profile</code>, and <code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">openid</code> to create and identify your session. If you explicitly opt in from Settings to optional Gmail Statement Discovery (<code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">gmail.readonly</code>), read-only access is used strictly to parse bank and investment statements you synchronize. We never access Google Drive, Contacts, or personal non-financial emails.</li>
+                <li><strong className="text-[var(--app-fg)]">Google User Data:</strong> When signing in with Google OAuth, we request only <code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">email</code>, <code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">profile</code>, and <code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">openid</code> to create and identify your session. If you explicitly opt in from Settings to optional Gmail Statement Discovery (<code className="px-1 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-[11px]">gmail.readonly</code>), read-only access is used strictly to read transaction alert emails and parse investment statements you synchronize. We never access Google Drive, Contacts, or personal non-financial emails.</li>
               </ul>
             </section>
 
@@ -101,7 +101,7 @@ export default function PrivacyPolicyPage() {
                 <li>Personalize your profile display name and avatar in arthaX.</li>
                 <li>Protect against unauthorized access through Google&apos;s multi-factor authentication infrastructure.</li>
                 <li>
-                  <strong className="text-[var(--app-fg)]">Optional E-Statement Parsing (gmail.readonly):</strong> If you explicitly opt-in to connect Gmail synchronization in Settings, read-only access is used to identify and extract financial transaction receipts (such as bank statements, mutual fund CAS statements, and broker contract notes) directly into your private ledger. arthaX does not read personal messages, compose, delete, or modify any emails.
+                  <strong className="text-[var(--app-fg)]">Optional E-Statement Parsing (gmail.readonly):</strong> If you explicitly opt-in to connect Gmail synchronization in Settings, read-only access is used to identify and extract financial transaction receipts (such as mutual fund CAS statements, broker contract notes, and transaction alert emails) directly into your private ledger. arthaX does not read personal messages, compose, delete, or modify any emails.
                 </li>
               </ul>
 
@@ -137,7 +137,7 @@ export default function PrivacyPolicyPage() {
               </p>
               <ul className="list-disc pl-5 space-y-1 text-xs sm:text-sm text-[var(--app-fg-muted)]">
                 <li><strong className="text-[var(--app-fg)]">Supabase &amp; Vercel:</strong> Primary PostgreSQL storage governed by <code className="px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] font-mono text-xs">auth.uid()</code> Row-Level Security (RLS) and web application hosting.</li>
-                <li><strong className="text-[var(--app-fg)]">Render (Calculation &amp; Parser Engine):</strong> Server-side PDF/statement parsing and portfolio analytics over authenticated internal service requests.</li>
+                <li><strong className="text-[var(--app-fg)]">Vercel Python (Calculation &amp; Parser Engine):</strong> Server-side PDF/statement parsing and portfolio analytics over authenticated internal service requests.</li>
                 <li><strong className="text-[var(--app-fg)]">Sentry:</strong> Production error monitoring with PII redaction for reliability diagnostics (no advertising trackers).</li>
                 <li><strong className="text-[var(--app-fg)]">Optional Connected Services:</strong> Google (OAuth / Gmail when connected in Settings), Zerodha Kite, Binance, Telegram, Resend (email digests), and Gemini AI (optional statement enrichment/classification) are invoked only when you configure or trigger them.</li>
               </ul>

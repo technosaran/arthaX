@@ -424,8 +424,6 @@ def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Opt
 # API Endpoints
 # ---------------------------------------------------------------------------
 def resolve_runtime_platform() -> str:
-    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
-        return "render-container-python"
     if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
         return "vercel-serverless-python"
     return "local-python"

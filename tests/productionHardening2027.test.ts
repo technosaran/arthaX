@@ -244,13 +244,6 @@ describe("Production Hardening 2027 Regression Suite", () => {
 
   it("outbox cron skips durable Redis telemetry write when idle", async () => {
     const emitTelemetrySpy = vi.fn().mockResolvedValue(undefined);
-    const pingKeepaliveSpy = vi.fn().mockResolvedValue({
-      attempted: true,
-      skipped: false,
-      healthy: true,
-      status: "healthy",
-    });
-
     vi.doMock("@/utils/cronExecution", () => ({
       verifyCronRequestAuth: () => null,
       claimCronExecution: vi.fn().mockResolvedValue({
@@ -262,7 +255,6 @@ describe("Production Hardening 2027 Regression Suite", () => {
       }),
       finishCronExecution: vi.fn().mockResolvedValue(undefined),
       buildSkippedCronResponse: vi.fn(),
-      pingRenderKeepaliveIfDue: pingKeepaliveSpy,
     }));
     vi.doMock("@/utils/outboxWorker", () => ({
       processOutboxBatch: vi.fn().mockResolvedValue({
@@ -287,7 +279,6 @@ describe("Production Hardening 2027 Regression Suite", () => {
 
     expect(res.status).toBe(200);
     expect(emitTelemetrySpy).not.toHaveBeenCalled();
-    expect(pingKeepaliveSpy).toHaveBeenCalledTimes(1);
   });
 
   it("statementEnricher uses batched mgetCachedData and setCachedDataBatch instead of N+1 Redis calls when available", async () => {

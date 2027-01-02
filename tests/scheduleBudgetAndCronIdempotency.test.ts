@@ -8,10 +8,9 @@ import {
   computeCronScheduleSlot,
   countCronExecutionsForMonth,
   evaluateVercelScheduleBudget,
-  isActiveKeepaliveWindowIst,
 } from "@/utils/cronExecution";
 
-describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempotency", () => {
+describe("Vercel Schedule Budget & Cron Idempotency", () => {
   const originalEnv = { ...process.env };
   const originalFetch = global.fetch;
 
@@ -71,7 +70,7 @@ describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempote
           "zerodha-post-market-sync": { schedule: "45 15 * * 1-5", path: "/api/v1/integrations/zerodha/cron" },
           "outbox-worker": { schedule: "*/15 * * * *", path: "/api/v1/jobs/outbox" },
           "gmail-periodic-sync": { schedule: "0 6-23 * * *", path: "/api/v1/integrations/gmail/cron" },
-          "render-keepalive": { schedule: "*/15 6-23 * * *", path: "/api/v1/jobs/keepalive" },
+          "legacy-extra-cron": { schedule: "*/15 6-23 * * *", path: "/api/v1/jobs/outbox" },
         },
         { year: 2026, month: 12 }
       );
@@ -102,10 +101,9 @@ describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempote
   });
 
   describe("2. IST Schedule Slot & Active Window Calculation", () => {
-    it("maps IST timestamps into deterministic per-job schedule slots and respects 06:00-23:59 IST active keepalive window", () => {
+    it("maps IST timestamps into deterministic per-job schedule slots", () => {
       // 09:32 IST on 2026-12-17 = 04:02 UTC
       const morningIst = new Date("2026-12-17T04:02:00Z");
-      expect(isActiveKeepaliveWindowIst(morningIst)).toBe(true);
       expect(computeCronScheduleSlot("daily-automation", { now: morningIst })).toEqual({
         jobName: "daily-automation",
         slot: "2026-12-17",
@@ -129,9 +127,8 @@ describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempote
         dedupKey: "cron:outbox-worker:2026-12-17T09:20",
       });
 
-      // 02:32 IST on 2026-12-17 = 2026-12-16T21:02:00Z (outside active keepalive window)
+      // 02:32 IST on 2026-12-17 = 2026-12-16T21:02:00Z (overnight outbox slot)
       const overnightIst = new Date("2026-12-16T21:02:00Z");
-      expect(isActiveKeepaliveWindowIst(overnightIst)).toBe(false);
       expect(computeCronScheduleSlot("outbox-worker", { now: overnightIst })).toEqual({
         jobName: "outbox-worker",
         slot: "2026-12-17T02:30",
@@ -270,14 +267,13 @@ describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempote
     }, 20000);
   });
 
-  describe("4. Consolidated Render Keepalive, Overlap Skip, Idempotent Replay & Failure Recovery in Routes", () => {
-    it("outbox-worker piggybacks Render keepalive during active IST hours, dedups rapid retries, skips overnight, and never fails outbox on Render 503", async () => {
+  describe("4. Outbox Overlap Skip, Idempotent Replay & Failure Recovery in Routes", () => {
+    it("outbox-worker runs without any external keepalive ping, dedups rapid retries, and runs overnight", async () => {
       vi.useFakeTimers();
       // 09:05 IST = 03:35 UTC
       vi.setSystemTime(new Date("2026-12-17T03:35:00Z"));
 
       process.env.CRON_IDEMPOTENCY_ENFORCE_IN_TEST = "1";
-      process.env.PYTHON_BACKEND_URL = "https://arthax-python-engine.onrender.com";
 
       const processOutboxMock = vi.fn().mockResolvedValue({
         success: true,
@@ -294,56 +290,43 @@ describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempote
       vi.doMock("@/utils/supabase/admin", () => ({ supabaseAdmin: { rpc: undefined, from: vi.fn() } }));
       vi.doMock("@/utils/outboxWorker", () => ({ processOutboxBatch: processOutboxMock }));
 
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({ status: "healthy", ready: true, runtime: "render-container-python", ocr_available: true }),
-      });
+      global.fetch = vi.fn();
 
       const { GET } = await import("@/app/api/v1/jobs/outbox/route");
 
-      // 1. First daytime run executes outbox + pings Render keepalive
+      // 1. First daytime run executes outbox only (no keepalive field, no external ping)
       const res1 = await GET(new NextRequest("https://arthax.vercel.app/api/v1/jobs/outbox"));
       expect(res1.status).toBe(200);
       const body1 = await res1.json();
       expect(body1.completed).toBe(2);
-      expect(body1.keepalive).toMatchObject({ attempted: true, healthy: true, status: "healthy" });
+      expect(body1.keepalive).toBeUndefined();
       expect(processOutboxMock).toHaveBeenCalledTimes(1);
-      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch).not.toHaveBeenCalled();
 
-      // 2. Duplicate retry within same 09:05 slot is idempotently skipped (zero outbox + zero Render ping!)
+      // 2. Duplicate retry within same 09:05 slot is idempotently skipped
       const res2 = await GET(new NextRequest("https://arthax.vercel.app/api/v1/jobs/outbox"));
       expect(res2.status).toBe(200);
       const body2 = await res2.json();
       expect(body2).toMatchObject({ status: "skipped", idempotentReplay: true });
       expect(processOutboxMock).toHaveBeenCalledTimes(1);
-      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch).not.toHaveBeenCalled();
 
-      // 3. Forced manual run 10s later executes outbox but keepalive ping is deduped within 180s cooldown
+      // 3. Forced manual run 10s later executes outbox again
       const res3 = await GET(new NextRequest("https://arthax.vercel.app/api/v1/jobs/outbox?force=1"));
       expect(res3.status).toBe(200);
       const body3 = await res3.json();
       expect(body3.completed).toBe(2);
-      expect(body3.keepalive).toMatchObject({ attempted: false, skipped: true, deduped: true, status: "deduped" });
       expect(processOutboxMock).toHaveBeenCalledTimes(2);
-      expect(global.fetch).toHaveBeenCalledTimes(1);
 
-      // 4. Overnight schedule (?keepalive=0) at 02:30 IST skips keepalive cleanly
+      // 4. Overnight schedule at 02:30 IST runs the outbox batch
       vi.setSystemTime(new Date("2026-12-17T21:00:00Z")); // 2026-12-18T02:30 IST
-      const res4 = await GET(new NextRequest("https://arthax.vercel.app/api/v1/jobs/outbox?keepalive=0"));
+      const res4 = await GET(new NextRequest("https://arthax.vercel.app/api/v1/jobs/outbox"));
       expect(res4.status).toBe(200);
       const body4 = await res4.json();
-      expect(body4.keepalive).toMatchObject({ attempted: false, skipped: true, status: "disabled" });
+      expect(body4.completed).toBe(2);
+      expect(body4.keepalive).toBeUndefined();
       expect(processOutboxMock).toHaveBeenCalledTimes(3);
-
-      // 5. Render unreachable during daytime outbox tick does NOT fail the outbox batch
-      vi.setSystemTime(new Date("2026-12-18T04:05:00Z")); // 2026-12-18T09:35 IST
-      global.fetch = vi.fn().mockRejectedValueOnce(new Error("connect ETIMEDOUT"));
-      const res5 = await GET(new NextRequest("https://arthax.vercel.app/api/v1/jobs/outbox"));
-      expect(res5.status).toBe(200);
-      const body5 = await res5.json();
-      expect(body5.success).toBe(true);
-      expect(body5.keepalive).toMatchObject({ attempted: true, healthy: false, status: "unreachable" });
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
     it("prevents overlapping outbox-worker executions and recovers cleanly after a failed batch", async () => {

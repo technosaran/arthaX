@@ -204,7 +204,7 @@ export default function TopNav({
       } else if (outcome.passwordRequiredDetected) {
         showToast(
           "Master Sync Complete — Action Needed",
-          `${syncedSummary ? `Synced ${syncedSummary}. ` : ""}A password-protected statement needs unlocking in Accounts or Investments.`,
+          `${syncedSummary ? `Synced ${syncedSummary}. ` : ""}A password-protected CAS statement needs unlocking in Investments.`,
           "warning"
         );
       } else if (outcome.errors.length > 0) {

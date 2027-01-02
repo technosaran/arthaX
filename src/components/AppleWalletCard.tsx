@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { formatINRFlex } from "@/utils/money";
 import { computeCreditCardMetrics, formatShortCycleDate } from "@/utils/creditCardMetrics";
-import { Banknote, Loader2, Trash2, TrendingUp, Pencil, CalendarClock, Award } from "lucide-react";
+import { Banknote, Loader2, Trash2, TrendingUp, Plus, Minus, Pencil, CalendarClock, Award } from "lucide-react";
 import BankLogo from "@/components/BankLogo";
 
 export interface AccountData {
@@ -728,7 +728,9 @@ export interface AppleWalletCardProps {
   isCash?: boolean;
   isDemat?: boolean;
   isZerodha?: boolean;
+  onEditCash?: (acc: AccountData) => void;
   onEditCard?: (acc: AccountData) => void;
+  onAdjust?: (acc: AccountData, mode: "deposit" | "withdraw" | "adjust") => void;
   onDelete?: (id: string) => void;
   isDeleting?: boolean;
   formatCurrency?: (val: number) => string;
@@ -746,7 +748,9 @@ export default function AppleWalletCard({
   isCash = false,
   isDemat = false,
   isZerodha = false,
+  onEditCash,
   onEditCard,
+  onAdjust,
   onDelete,
   isDeleting = false,
   formatCurrency,
@@ -953,8 +957,39 @@ export default function AppleWalletCard({
           </div>
         </div>
 
-        {/* Top Right Controls: Cash Quick Adjust + / -, Contactless Wave, Zerodha Sync, Delete */}
+        {/* Top Right Controls: Quick Adjust + / -, Contactless Wave, Edit, Delete */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {(isCash || (Boolean(onAdjust) && !computedIsDemat)) && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onAdjust) onAdjust(account, "withdraw");
+                  else onEditCash?.(account);
+                }}
+                title="Decrease / Deduct / Withdraw (-)"
+                aria-label={`Decrease amount on ${displayName}`}
+                className="w-7 h-7 rounded-full bg-white/10 hover:bg-rose-500/25 active:scale-90 text-white/90 hover:text-rose-300 backdrop-blur-md border border-white/15 hover:border-rose-500/30 flex items-center justify-center transition-all shadow-sm cursor-pointer"
+              >
+                <Minus size={13} strokeWidth={2.5} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onAdjust) onAdjust(account, "deposit");
+                  else onEditCash?.(account);
+                }}
+                title="Increase / Deposit (+)"
+                aria-label={`Increase amount on ${displayName}`}
+                className="w-7 h-7 rounded-full bg-white/10 hover:bg-emerald-500/25 active:scale-90 text-white/90 hover:text-emerald-300 backdrop-blur-md border border-white/15 hover:border-emerald-500/30 flex items-center justify-center transition-all shadow-sm cursor-pointer"
+              >
+                <Plus size={13} strokeWidth={2.5} />
+              </button>
+            </div>
+          )}
+
           {!isCash && !computedIsDemat && <ContactlessWave className="text-white/60 drop-shadow-sm" />}
 
           {onEditCard && (

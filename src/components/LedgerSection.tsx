@@ -14,8 +14,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowRightLeft,
-  Scale,
-  ShieldAlert,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -50,8 +48,6 @@ import { StatCard } from "@/components/ui/StatCard";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
-import { SegmentedControl } from "@/components/ui/SegmentedControl";
-import { ReconciliationCentreTab } from "@/components/intelligence/ReconciliationCentreTab";
 
 const DEFAULT_CASH_ID = "00000000-0000-0000-0000-000000000001";
 
@@ -137,7 +133,6 @@ export default function LedgerSection() {
   }, [redisLedgerKey]);
 
   // Raw Data State
-  const [ledgerView, setLedgerView] = useState<"passbook" | "journals" | "reconciliation">("passbook");
   const [incomes, setIncomes] = useState<RawIncomeItem[]>(initialCache?.incomes || []);
   const [expenses, setExpenses] = useState<RawExpenseItem[]>(initialCache?.expenses || []);
   const [transfers, setTransfers] = useState<RawTransferItem[]>(initialCache?.transfers || []);
@@ -151,32 +146,6 @@ export default function LedgerSection() {
   }>({ income: null, expense: null, transfer: null });
   const [searchTerm] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Double-entry journals state
-  const [journalData, setJournalData] = useState<{
-    journals: Array<{
-      id: string;
-      entry_date: string;
-      description: string;
-      entry_type: string;
-      source_table: string | null;
-      currency: string;
-      postings: Array<{
-        id: string;
-        direction: "DEBIT" | "CREDIT";
-        amountInr: number;
-        memo: string | null;
-        account: { account_code: string; name: string; account_type: string } | null;
-      }>;
-    }>;
-    trialBalance: Array<{ accountType: string; debitsInr: number; creditsInr: number; netInr: number }>;
-    totalDebitsInr: number;
-    totalCreditsInr: number;
-    isBalanced: boolean;
-    migrationPending?: boolean;
-  } | null>(null);
-  const [loadingJournals, setLoadingJournals] = useState(false);
-  const [journalError, setJournalError] = useState<string | null>(null);
   const ledgerRequestSeqRef = useRef<number>(0);
   const ledgerAbortRef = useRef<AbortController | null>(null);
   const loadedQueryKeyRef = useRef<string | null>(null);
@@ -605,34 +574,6 @@ export default function LedgerSection() {
       if (isMountedRef.current) setLoadingMore(false);
     }
   }, [user, loadingMore, nextCursors, mapRawIncomeRows, mapRawExpenseRows, mapRawTransferRows]);
-
-  const loadLedgerJournals = useCallback(async () => {
-    if (!user) return;
-    setLoadingJournals(true);
-    setJournalError(null);
-    try {
-      const res = await fetchWithNetworkRetry("/api/v1/ledger/journals?limit=50");
-      const json = await readJsonSafe<{ success?: boolean; data?: typeof journalData }>(res);
-      if (!res.ok || !json?.success) {
-        setJournalError(extractApiErrorMessage(json, "Double-entry journals are unavailable right now."));
-        return;
-      }
-      setJournalData(json.data ?? null);
-    } catch {
-      setJournalError("Network error while loading double-entry journals.");
-    } finally {
-      setLoadingJournals(false);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (ledgerView === "journals" && user) {
-      const t = setTimeout(() => {
-        void loadLedgerJournals();
-      }, 0);
-      return () => clearTimeout(t);
-    }
-  }, [ledgerView, user, loadLedgerJournals]);
 
   useEffect(() => {
     if (!user) return;
@@ -1194,157 +1135,15 @@ export default function LedgerSection() {
       </div>
       )}
 
-      {/* LEDGER SUB-VIEWS */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <SegmentedControl
-          ariaLabel="Ledger views"
-          options={[
-            {
-              value: "passbook",
-              label: (
-                <span className="flex items-center gap-1.5">
-                  <BookOpen size={13} />
-                  <span>Passbook Ledger</span>
-                </span>
-              ),
-            },
-            {
-              value: "journals",
-              label: (
-                <span className="flex items-center gap-1.5">
-                  <Scale size={13} />
-                  <span>Double-Entry Journals</span>
-                </span>
-              ),
-            },
-            {
-              value: "reconciliation",
-              label: (
-                <span className="flex items-center gap-1.5">
-                  <ShieldAlert size={13} />
-                  <span>Reconciliation Audit</span>
-                </span>
-              ),
-            },
-          ]}
-          value={ledgerView}
-          onChange={(val) => setLedgerView(val as "passbook" | "journals" | "reconciliation")}
-        />
-
-        {ledgerView === "passbook" && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <Badge variant="outline" className="font-mono">
-              {ledgerEntries.length} Entries • {isAllTime ? "All Time" : monthDisplayTitle}
-            </Badge>
-          </div>
-        )}
+      {/* ENTRY COUNT BADGE */}
+      <div className="flex justify-end mb-4">
+        <Badge variant="outline" className="font-mono">
+          {ledgerEntries.length} Entries • {isAllTime ? "All Time" : monthDisplayTitle}
+        </Badge>
       </div>
 
-      {/* VIEW: DOUBLE-ENTRY JOURNALS */}
-      {ledgerView === "journals" && (
-        <div className="space-y-4">
-          {loadingJournals ? (
-            <CardSkeleton rows={5} />
-          ) : journalError ? (
-            <Card className="p-4 text-xs text-amber-400 border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2">
-              <span>{journalError}</span>
-              <Button size="xs" variant="ghost" onClick={() => void loadLedgerJournals()}>
-                Retry
-              </Button>
-            </Card>
-          ) : journalData?.migrationPending ? (
-            <EmptyState
-              compact
-              icon={<Scale size={26} className="text-sky-400" />}
-              title="Double-Entry Journal Schema Pending"
-              description="Apply the latest database migration to record balanced DEBIT/CREDIT postings in ledger_journals and ledger_postings. Your Passbook Ledger remains active."
-            />
-          ) : !journalData || journalData.journals.length === 0 ? (
-            <EmptyState
-              compact
-              icon={<Scale size={26} className="text-emerald-400" />}
-              title="No Double-Entry Journals Recorded Yet"
-              description="New expenses, income inflows, and transfers automatically emit balanced DEBIT and CREDIT postings here."
-            />
-          ) : (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <Card className="p-4">
-                  <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Total Debits</div>
-                  <div className="text-base font-extrabold font-mono text-rose-400 mt-0.5">
-                    {formatINR(journalData.totalDebitsInr)}
-                  </div>
-                </Card>
-                <Card className="p-4">
-                  <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Total Credits</div>
-                  <div className="text-base font-extrabold font-mono text-emerald-400 mt-0.5">
-                    {formatINR(journalData.totalCreditsInr)}
-                  </div>
-                </Card>
-                <Card className="p-4">
-                  <div className="text-[11px] font-mono uppercase text-[var(--app-muted)]">Trial Balance Parity</div>
-                  <div className="mt-1">
-                    <Badge variant={journalData.isBalanced ? "emerald" : "rose"}>
-                      {journalData.isBalanced ? "BALANCED (DR = CR)" : "IMBALANCE DETECTED"}
-                    </Badge>
-                  </div>
-                </Card>
-              </div>
-
-              <div className="space-y-2.5">
-                {journalData.journals.map((j) => (
-                  <Card key={j.id} className="p-4 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--app-border-subtle)]">
-                      <div>
-                        <div className="flex items-center gap-2 text-xs font-bold text-[var(--app-fg)]">
-                          <span className="font-mono text-[var(--app-muted)]">{j.entry_date}</span>
-                          <span>{j.description}</span>
-                          <Badge variant={j.entry_type === "REVERSAL" ? "amber" : "neutral"} size="xs">
-                            {j.entry_type}
-                          </Badge>
-                        </div>
-                        {j.source_table && (
-                          <div className="text-[10px] font-mono text-[var(--app-muted)]">
-                            Source: {j.source_table} · {j.currency}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <div className="divide-y divide-[var(--app-border-subtle)] text-xs">
-                      {j.postings.map((p) => (
-                        <div key={p.id} className="py-1.5 flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Badge variant={p.direction === "DEBIT" ? "rose" : "emerald"} size="xs">
-                              {p.direction}
-                            </Badge>
-                            <span className="font-mono text-[11px] text-[var(--app-muted)]">
-                              {p.account?.account_code || "ACCOUNT"}
-                            </span>
-                            <span className="truncate font-medium">{p.account?.name || p.memo || "Posting"}</span>
-                          </div>
-                          <span className="font-mono font-bold tabular-nums shrink-0">
-                            {formatINR(p.amountInr)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* VIEW: RECONCILIATION AUDIT */}
-      {ledgerView === "reconciliation" && (
-        <Card className="p-5">
-          <ReconciliationCentreTab onRefreshParent={() => void fetchAllData(true)} />
-        </Card>
-      )}
-
       {/* LEDGER DATA VIEW: JOURNAL TABLE */}
-      {ledgerView === "passbook" && (loading ? (
+      {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
             <CardSkeleton key={i} />
@@ -1467,7 +1266,7 @@ export default function LedgerSection() {
             </div>
           )}
         </>
-      ))}
+      )}
 
       {/* MODAL 1: TRANSACTION VOUCHER DETAIL MODAL */}
       <Modal

@@ -52,7 +52,7 @@ export default defineConfig({
         SUPABASE_SERVICE_ROLE_KEY: "e2e-service-role-key-for-playwright-min-32-chars",
         UPSTASH_REDIS_REST_URL: `http://127.0.0.1:${MOCK_PORT}/redis`,
         UPSTASH_REDIS_REST_TOKEN: "e2e-redis-token",
-        PYTHON_BACKEND_URL: `http://127.0.0.1:${MOCK_PORT}`,
+        PYTHON_SERVICE_PORT: String(MOCK_PORT),
         ENCRYPTION_MASTER_KEY: "e2e-master-encryption-key-min-32-chars!",
         NEXT_PUBLIC_APP_URL: `http://127.0.0.1:${APP_PORT}`,
         NEXT_TELEMETRY_DISABLED: "1",

@@ -26,7 +26,6 @@ import {
   Calendar,
   Clock,
   AlertTriangle,
-  RefreshCw,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -101,12 +100,10 @@ export default function FamilySection() {
   const [assigningExpenseId, setAssigningExpenseId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(() => members.length === 0);
   const [submitting, setSubmitting] = useState(false);
-  const [reconcilingUpi, setReconcilingUpi] = useState(false);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const activeUserIdRef = useRef<string | undefined>(user?.id);
   const isMountedRef = useRef<boolean>(true);
-  const hasAutoReconciledRef = useRef<boolean>(false);
 
   // Confirmation modal states (replacing native window.confirm)
   const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; name: string } | null>(null);
@@ -183,7 +180,6 @@ export default function FamilySection() {
   useEffect(() => {
     activeUserIdRef.current = user?.id;
     pendingRefetchRef.current = false;
-    hasAutoReconciledRef.current = false;
   }, [user?.id]);
 
   // ==========================================
@@ -648,63 +644,6 @@ export default function FamilySection() {
     return ids;
   }, [members]);
 
-  const handleReconcileFamilyUpi = useCallback(async (silent = false) => {
-    if (!user || reconcilingUpi) return;
-    setReconcilingUpi(true);
-    try {
-      const res = await fetch("/api/v1/family/reconcile", { method: "POST" });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success) {
-        const updated = Number(data?.data?.updatedExpenses || 0);
-        if (updated > 0) {
-          await invalidateAllFinancialCache(user.id);
-          await invalidateCacheKeys([membersKey]);
-          await fetchAllData();
-          if (!silent) {
-            showToast(
-              "UPI Transfers Synced",
-              `Matched and linked ${updated} imported family transfer${updated === 1 ? "" : "s"}.`,
-              "success"
-            );
-          }
-        } else if (!silent) {
-          const missingIdentifiers = members.some(
-            (m) => !parseUpiVpaList(m.upi_vpa).length && !normalizePhone10(m.phone)
-          );
-          showToast(
-            "All Caught Up",
-            missingIdentifiers
-              ? "No new UPI transfers matched. Tip: add each member's UPI ID or phone number in Edit Member so bank imports auto-link."
-              : "No new imported UPI transfers matched your configured family UPI IDs or phone numbers.",
-            "info"
-          );
-        }
-      } else if (!silent) {
-        showToast("Sync Failed", data?.error || "Could not scan imported UPI transfers.", "error");
-      }
-    } catch {
-      if (!silent) {
-        showToast("Sync Failed", "Could not scan imported UPI transfers.", "error");
-      }
-    } finally {
-      setReconcilingUpi(false);
-    }
-  }, [user, reconcilingUpi, members, membersKey, fetchAllData, showToast]);
-
-  // Automatically scan & link any new imported UPI transfers on first Family view load
-  useEffect(() => {
-    if (!user || hasAutoReconciledRef.current || members.length === 0) return;
-    const hasConfiguredIdentifiers = members.some(
-      (m) => parseUpiVpaList(m.upi_vpa).length > 0 || Boolean(normalizePhone10(m.phone))
-    );
-    if (!hasConfiguredIdentifiers) return;
-    hasAutoReconciledRef.current = true;
-    const t = setTimeout(() => {
-      void handleReconcileFamilyUpi(true);
-    }, 0);
-    return () => clearTimeout(t);
-  }, [user, members, handleReconcileFamilyUpi]);
-
   // Member Operations
   const handleSaveMember = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -823,7 +762,6 @@ export default function FamilySection() {
         }
         showToast("Family Member Added", `${name} (${relationship}) has been added to family tracking.`, "success");
       }
-      const wasEditing = Boolean(editingMember);
       setMemberModalOpen(false);
       setEditingMember(null);
       await invalidateCacheKeys([membersKey]);
@@ -835,8 +773,6 @@ export default function FamilySection() {
           `Multiple members share the name "${name}". Add a unique UPI ID or phone number so UPI transfers go to the right person.`,
           "info"
         );
-      } else if (hasUniqueIdentifier || wasEditing) {
-        void handleReconcileFamilyUpi(true);
       }
     } catch (err) {
       console.error(err);
@@ -1126,18 +1062,6 @@ export default function FamilySection() {
               All Time
             </Button>
 
-            {members.length > 0 && (
-              <Button
-                variant="outline"
-                size="sm"
-                loading={reconcilingUpi}
-                icon={reconcilingUpi ? undefined : <RefreshCw size={13} />}
-                onClick={() => handleReconcileFamilyUpi(false)}
-                title="Scan imported statements & UPI transfers by configured UPI ID and phone"
-              >
-                Sync UPI
-              </Button>
-            )}
 
             {members.length > 0 && (
               <Button
@@ -2359,7 +2283,7 @@ export default function FamilySection() {
           <OptionalFormSection
             key={editingMember?.id ?? (memberModalOpen ? "create-member" : "closed-member")}
             title="UPI Auto-Detection, Aliases & Avatar (Optional)"
-            summary="UPI IDs, bank aliases, notes, avatar color"
+            summary="UPI IDs, payment aliases, notes, avatar color"
             keepMounted
             defaultOpen={Boolean(
               editingMember &&

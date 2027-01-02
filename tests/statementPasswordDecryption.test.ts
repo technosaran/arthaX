@@ -413,7 +413,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       expect(settingsSource).toContain("StatementPasswordModal");
       expect(settingsSource).toContain("passwordModalState");
       expect(settingsSource).toContain("handleDecryptModalSubmit");
-      expect(settingsSource).toContain("Stored Bank Decryption Passwords");
+      expect(settingsSource).toContain("Saved CAS / Investment PDF Passwords");
       expect(settingsSource).toContain("handleSaveCustomBankPassword");
     });
   });

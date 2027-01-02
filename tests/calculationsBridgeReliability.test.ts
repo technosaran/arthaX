@@ -43,7 +43,6 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
     pythonService.resetPythonServiceHealthStatsForTests();
     process.env = {
       ...originalEnv,
-      PYTHON_SERVICE_URL: "http://127.0.0.1:8000",
       ADMIN_API_KEY: "test-admin-key-123456",
       INTERNAL_SERVICE_KEY: "test-internal-key-123456",
       SERVICE_DELEGATION_SECRET: "test-delegation-secret-32chars-valid",

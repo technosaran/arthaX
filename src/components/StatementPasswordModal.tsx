@@ -15,7 +15,6 @@ import {
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-import BankLogo from "@/components/BankLogo";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 
 export interface StatementPasswordModalProps {
@@ -29,38 +28,14 @@ export interface StatementPasswordModalProps {
   isSubmitting?: boolean;
 }
 
-function isCasSource(bank: string): boolean {
-  const norm = (bank || "").trim().toUpperCase();
-  return (
-    norm.includes("CAS") ||
-    norm.includes("NSDL") ||
-    norm.includes("CDSL") ||
-    norm.includes("CAMS") ||
-    norm.includes("KFIN") ||
-    norm.includes("MFCENTRAL")
-  );
-}
-
-function getBankDisplayName(bank: string): string {
-  const norm = (bank || "").trim().toUpperCase();
+function getSourceDisplayName(source: string): string {
+  const norm = (source || "").trim().toUpperCase();
   if (norm.includes("NSDL")) return "NSDL e-CAS Statement";
   if (norm.includes("CDSL")) return "CDSL e-CAS Statement";
   if (norm.includes("KFIN")) return "KFintech CAS Statement";
   if (norm.includes("CAMS") || norm.includes("MFCENTRAL")) return "CAMS / MFCentral CAS";
   if (norm.includes("CAS")) return "Consolidated Account Statement (CAS)";
-  if (norm === "SBI" || norm.includes("STATE BANK")) return "State Bank of India (SBI)";
-  if (norm === "INDIAN_BANK" || norm.includes("INDIAN BANK") || norm === "INDBANK") return "Indian Bank";
-  if (norm === "HDFC") return "HDFC Bank";
-  if (norm === "ICICI") return "ICICI Bank";
-  if (norm === "AXIS") return "Axis Bank";
-  if (norm === "KOTAK") return "Kotak Mahindra Bank";
-  if (norm === "PNB" || norm.includes("PUNJAB")) return "Punjab National Bank (PNB)";
-  if (norm === "CANARA") return "Canara Bank";
-  if (norm === "BOB" || norm.includes("BARODA")) return "Bank of Baroda";
-  if (norm === "UNION") return "Union Bank of India";
-  if (norm === "YES_BANK" || norm.includes("YES")) return "Yes Bank";
-  if (norm === "IDFC") return "IDFC FIRST Bank";
-  return bank.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return source.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
@@ -164,7 +139,7 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
               {noticeMessage || (
                 <>
                   ArthaX detected statement(s) in your email from{" "}
-                  <strong>{banks.map(getBankDisplayName).join(", ")}</strong>. Because these PDFs are password-protected, enter your password below to unlock and parse them automatically.
+                  <strong>{banks.map(getSourceDisplayName).join(", ")}</strong>. Because these PDFs are password-protected, enter your password below to unlock and parse them automatically.
                 </>
               )}
             </p>
@@ -191,19 +166,15 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
                 key={bank}
                 className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 space-y-2.5 transition-colors focus-within:border-emerald-500/50"
               >
-                {/* Bank / CAS Source Header */}
+                {/* CAS / Source Header */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card)] flex items-center justify-center p-1 flex-shrink-0">
-                      {isCasSource(bank) ? (
-                        <FileText size={15} className="text-amber-400" />
-                      ) : (
-                        <BankLogo name={bank} size={18} />
-                      )}
+                      <FileText size={15} className="text-amber-400" />
                     </div>
                     <div className="min-w-0">
                       <span className="text-xs font-semibold text-[var(--app-fg)] block truncate">
-                        {getBankDisplayName(bank)}
+                        {getSourceDisplayName(bank)}
                       </span>
                       {detectedFiles[bank] && detectedFiles[bank].length > 0 && (
                         <span className="text-[10px] font-mono text-[var(--app-muted)] block truncate">

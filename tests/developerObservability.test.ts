@@ -30,7 +30,6 @@ describe("Developer Observability & Admin Security Suite", () => {
       ...originalEnv,
       ADMIN_API_KEY: "secure-admin-key-99999",
       CRON_SECRET: "secure-cron-secret-11111",
-      PYTHON_SERVICE_URL: "http://127.0.0.1:8000",
     };
   });
 

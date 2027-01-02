@@ -120,29 +120,28 @@ describe("Python Service Manager Suite", () => {
   });
 
   describe("getPythonServiceUrl", () => {
-    it("resolves explicit env, dev loopback, and production origins cleanly", () => {
+    it("resolves dev loopback (with local runner port) and production Vercel origins cleanly", () => {
       const env = process.env as Record<string, string | undefined>;
       const saved = {
-        PYTHON_BACKEND_URL: env.PYTHON_BACKEND_URL,
-        PYTHON_SERVICE_URL: env.PYTHON_SERVICE_URL,
+        PYTHON_SERVICE_PORT: env.PYTHON_SERVICE_PORT,
         NODE_ENV: env.NODE_ENV,
         VERCEL: env.VERCEL,
         VERCEL_URL: env.VERCEL_URL,
         NEXT_PUBLIC_APP_URL: env.NEXT_PUBLIC_APP_URL,
       };
       try {
-        delete env.PYTHON_BACKEND_URL;
-        delete env.PYTHON_SERVICE_URL;
+        delete env.PYTHON_SERVICE_PORT;
         delete env.VERCEL;
         env.NODE_ENV = "development";
         env.NEXT_PUBLIC_APP_URL = "https://arthax.vercel.app";
         expect(getPythonServiceUrl()).toBe("http://127.0.0.1:8000");
 
+        env.PYTHON_SERVICE_PORT = "8123";
+        expect(getPythonServiceUrl()).toBe("http://127.0.0.1:8123");
+
         env.NODE_ENV = "production";
         expect(getPythonServiceUrl("https://preview.arthax.app/")).toBe("https://preview.arthax.app");
-
-        env.PYTHON_SERVICE_URL = "https://py.internal.local/";
-        expect(getPythonServiceUrl("https://preview.arthax.app")).toBe("https://py.internal.local");
+        expect(getPythonServiceUrl()).toBe("https://arthax.vercel.app");
       } finally {
         for (const [k, v] of Object.entries(saved)) {
           if (v !== undefined) env[k] = v;
@@ -332,7 +331,7 @@ describe("Python Service Manager Suite", () => {
     it("does not trip the calculation circuit breaker on passive health probe timeouts", async () => {
       global.fetch = vi.fn().mockRejectedValue(new Error("The operation timed out"));
       for (let i = 0; i < 4; i++) {
-        const res = await checkPythonServiceReadiness("https://arthax-python-engine.onrender.com", {
+        const res = await checkPythonServiceReadiness("https://py.example.com", {
           timeoutMs: 2500,
         });
         expect(res.healthy).toBe(false);
@@ -345,7 +344,7 @@ describe("Python Service Manager Suite", () => {
       });
 
       const rpc = await callPythonCalculationService({
-        baseUrl: "https://arthax-python-engine.onrender.com",
+        baseUrl: "https://py.example.com",
         path: "/api/calculations/networth",
         body: {},
       });
@@ -384,7 +383,7 @@ describe("Python Service Manager Suite", () => {
         env.VERCEL = "1";
         env.NEXT_PUBLIC_APP_URL = "https://arthax.vercel.app";
 
-        expect(getVercelPythonFallbackUrl("https://arthax-python-engine.onrender.com")).toBe("https://arthax.vercel.app");
+        expect(getVercelPythonFallbackUrl("https://py.example.com")).toBe("https://arthax.vercel.app");
         expect(getVercelPythonFallbackUrl("https://arthax.vercel.app")).toBeNull();
         expect(getVercelPythonFallbackUrl("http://127.0.0.1:8000")).toBeNull();
       } finally {

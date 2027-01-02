@@ -1,6 +1,6 @@
 """
 Financial Calculation Engine - Secure PDF Decryptor
-Safely opens and authenticates password-protected bank statements using PyMuPDF.
+Safely opens and authenticates password-protected investment/CAS PDFs using PyMuPDF.
 Enforces zero-plaintext logging, memory-buffered processing, bounded attempt limits,
 and safe credential cleanup.
 """
@@ -18,7 +18,7 @@ MAX_PDF_PAGES = 250
 
 
 class DecryptionError(Exception):
-    """Base class for all statement decryption errors."""
+    """Base class for all PDF decryption errors."""
     code: str = "DECRYPTION_ERROR"
 
     def __init__(self, message: str, code: Optional[str] = None):
@@ -29,27 +29,18 @@ class DecryptionError(Exception):
 
 def get_bank_password_format_hint(bank_name: Optional[str]) -> Optional[str]:
     """
-    Returns human-friendly instructions for common bank PDF password formats.
+    Returns human-friendly instructions for common PDF password formats.
     """
     if not bank_name:
         return None
     norm = bank_name.strip().upper()
-    if "SBI" in norm or "STATE BANK" in norm:
-        return (
-            "SBI YONO format is 4 digits of DOB (DDMM) + '@' + last 4 digits of mobile "
-            "(e.g., 0101@9876). SBI NetBanking format is DDMM + last 5 digits of mobile, or PAN."
-        )
-    if "HDFC" in norm:
-        return "Customer ID, PAN (uppercase), or first 4 letters of name in lowercase + DDMM."
-    if "ICICI" in norm:
-        return "First 4 letters of name in lowercase + DDMM (e.g. sara1508)."
-    if "AXIS" in norm:
-        return "10-digit PAN in uppercase, or first 4 letters of name in uppercase + last 4 digits of account number."
-    if "INDIAN" in norm:
-        return "Full account number, or DDMMYYYY + last 4 digits of mobile."
-    if "KOTAK" in norm:
-        return "CRN (Customer Relationship Number) or DDMMYYYY."
-    return "Standard formats include PAN (uppercase), DOB (DDMMYYYY or DDMM), or combinations of Name/DOB/mobile/account number."
+    if "NSDL" in norm:
+        return "NSDL e-CAS typically uses your 10-character PAN in UPPERCASE (or Client ID + DOB)."
+    if "CDSL" in norm:
+        return "CDSL e-CAS typically uses your 10-character PAN in UPPERCASE."
+    if "CAMS" in norm or "KFIN" in norm or "MFCENTRAL" in norm or "CAS" in norm:
+        return "CAMS/KFintech CAS uses the password set during request (often your PAN in UPPERCASE or lowercase)."
+    return "Standard formats include PAN (uppercase), DOB (DDMMYYYY or DDMM), or custom statement password."
 
 
 class PasswordRequiredError(DecryptionError):
@@ -115,86 +106,19 @@ def compute_file_hash(content: bytes) -> str:
 
 def prioritize_candidates_by_bank(candidates: List[str], bank_hint: Optional[str]) -> List[str]:
     """
-    Reorders candidates so that bank-specific formulas are tested first.
-    For SBI: YONO '@' format, 9-digit combos with mobile last 4/5, PAN, etc. are tried first.
+    Reorders candidates so that source-specific formulas are tested first (e.g. PAN for CAS).
     """
     if not bank_hint or not candidates:
         return candidates
 
     norm = bank_hint.strip().upper()
-    if "SBI" in norm or "STATE BANK" in norm:
-        def sbi_priority(c: str) -> int:
-            # 0: YONO '@' format (e.g. 1508@4321, 0101@9876)
-            if "@" in c:
-                return 0
-            # 1: YONO 2.0 11-digit combo (last 5 mobile digits + DDMMYY, e.g. 12345160982)
-            if len(c) == 11 and c.isdigit():
-                return 1
-            # 1: 9-digit combos (DDMM + 5 mobile digits, or 5 mobile digits + DDMM)
-            if len(c) == 9 and c.isdigit():
-                return 1
-            # 1: 10-char PAN (uppercase/lowercase)
-            if len(c) == 10 and re.match(r"^[A-Za-z]{5}\d{4}[A-Za-z]$", c):
-                return 1
-            # 1: First 5 of PAN + DDMM (9 chars)
-            if len(c) == 9 and re.match(r"^[A-Za-z]{5}\d{4}$", c):
-                return 1
-            # 2: 8-digit combos (DDMM + 4 mobile digits, or DDMMYYYY)
-            if len(c) == 8 and c.isdigit():
-                return 2
-            # 2: 12-digit combos (DDMMYYYY + 4 mobile digits for SBI Card)
-            if len(c) == 12 and c.isdigit():
-                return 2
-            # 3: Remaining candidates
-            return 3
-
-        return sorted(candidates, key=sbi_priority)
-
-    if "HDFC" in norm:
-        def hdfc_priority(c: str) -> int:
+    if any(k in norm for k in ("CAS", "NSDL", "CDSL", "CAMS", "KFIN", "MFCENTRAL")):
+        def cas_priority(c: str) -> int:
             if len(c) == 10 and re.match(r"^[A-Za-z]{5}\d{4}[A-Za-z]$", c):
                 return 0
-            if len(c) == 8 and re.match(r"^[A-Za-z]{4}\d{4}$", c):
-                return 0
-            if len(c) in (7, 8, 9, 10) and c.isdigit():
-                return 0
             return 1
 
-        return sorted(candidates, key=hdfc_priority)
-
-    if "ICICI" in norm:
-        def icici_priority(c: str) -> int:
-            if len(c) == 8 and re.match(r"^[A-Za-z]{4}\d{4}$", c):
-                return 0
-            return 1
-
-        return sorted(candidates, key=icici_priority)
-
-    if "AXIS" in norm:
-        def axis_priority(c: str) -> int:
-            if len(c) == 10 and re.match(r"^[A-Za-z]{5}\d{4}[A-Za-z]$", c):
-                return 0
-            if len(c) == 8 and re.match(r"^[A-Za-z]{4}\d{4}$", c):
-                return 0
-            return 1
-
-        return sorted(candidates, key=axis_priority)
-
-    if "INDIAN" in norm:
-        def indian_bank_priority(c: str) -> int:
-            if len(c) >= 10 and c.isdigit():
-                return 0
-            return 1
-
-        return sorted(candidates, key=indian_bank_priority)
-
-    if "KOTAK" in norm:
-        def kotak_priority(c: str) -> int:
-            if len(c) == 8 and c.isdigit():
-                return 0
-            return 1
-
-        return sorted(candidates, key=kotak_priority)
+        return sorted(candidates, key=cas_priority)
 
     return candidates
 
@@ -225,9 +149,8 @@ def open_pdf_document(
     """
     Opens a PDF document from in-memory bytes.
     If encrypted, attempts supplied candidate passwords up to MAX_PASSWORD_ATTEMPTS.
-    Prioritizes candidates based on bank_hint if provided.
     Returns (doc, successful_password_or_none).
-    
+
     Zero-plaintext guarantee:
     Candidate passwords and document buffers are never logged or leaked in exceptions.
     """
@@ -243,9 +166,6 @@ def open_pdf_document(
     except Exception as e:
         raise CorruptedPdfError(f"Failed to open PDF stream: {str(e)}")
 
-    # Do NOT inspect doc.page_count before authenticating an encrypted PDF:
-    # on AES-256 iText-9 PDFs (e.g. CDSL e-CAS), reading page_count while locked
-    # poisons PyMuPDF's encrypted object-stream cache and locks page_count at 0.
     if not doc.needs_pass:
         if doc.is_encrypted:
             try:
@@ -271,7 +191,6 @@ def open_pdf_document(
             bank_name=bank_hint,
         )
 
-    # Deduplicate and clean candidates, enforcing attempt bound
     seen = set()
     cleaned_candidates: List[str] = []
     for cand in passwords:
@@ -288,11 +207,9 @@ def open_pdf_document(
             bank_name=bank_hint,
         )
 
-    # Prioritize candidates based on bank_hint if provided
     if bank_hint:
         cleaned_candidates = prioritize_candidates_by_bank(cleaned_candidates, bank_hint)
 
-    # Limit to MAX_PASSWORD_ATTEMPTS to prevent brute-force or denial of service
     attempt_pool = cleaned_candidates[:MAX_PASSWORD_ATTEMPTS]
 
     matched_candidate: Optional[str] = None
@@ -303,7 +220,6 @@ def open_pdf_document(
                 matched_candidate = candidate
                 break
         except Exception:
-            # Continue trying next candidate without exposing candidate
             continue
 
     if matched_candidate is not None:
@@ -320,37 +236,6 @@ def open_pdf_document(
     )
 
 
-def safe_peek_pdf_text(content: bytes, max_pages: int = 2) -> Tuple[bool, str]:
-    """
-    Safely inspects up to `max_pages` of a PDF for adapter detection without leaking
-    PyMuPDF handles or opening oversized/malformed inputs.
-    Returns `(is_encrypted, upper_text)`.
-    """
-    if not content or len(content) > MAX_PDF_SIZE_BYTES:
-        return False, ""
-    if not content.lstrip()[:5].startswith(b"%PDF-"):
-        return False, ""
-    doc = None
-    try:
-        doc = pymupdf.open(stream=content, filetype="pdf")
-        if doc.needs_pass:
-            return True, ""
-        if doc.page_count > MAX_PDF_PAGES:
-            return False, ""
-        chunks: List[str] = []
-        for i in range(min(max_pages, doc.page_count)):
-            chunks.append((doc[i].get_text() or "").upper())
-        return False, "".join(chunks)
-    except Exception:
-        return False, ""
-    finally:
-        if doc is not None:
-            try:
-                doc.close()
-            except Exception:
-                pass
-
-
 def generate_candidate_passwords(
     dob_ddmmyyyy: Optional[str] = None,
     mobile_last5: Optional[str] = None,
@@ -358,16 +243,8 @@ def generate_candidate_passwords(
     account_number: Optional[str] = None,
     custom_password: Optional[str] = None,
 ) -> List[str]:
-    """
-    Generates deterministic candidate passwords based on user-authorized information
-    and standard Indian bank rules.
-    - SBI YONO: DDMM@mobile_last4, DDMM@mobile_last5, and reverse.
-    - SBI standard: DDMM + last 5 digits of mobile, or uppercase PAN.
-    - SBI Credit Card: DDMMYYYY + last 4 mobile, or reverse, or PAN.
-    - Indian Bank: Full account number, or DDMMYYYY + last 4 mobile.
-    - Custom user-configured secret.
-    """
-    candidates = []
+    """Generates deterministic candidate passwords from user-authorized identity details."""
+    candidates: List[str] = []
 
     def _add(cand: Optional[str]):
         if cand and cand not in candidates:
@@ -376,35 +253,25 @@ def generate_candidate_passwords(
     if custom_password:
         _add(custom_password.strip())
 
-    # SBI YONO & Standard Rules
     if dob_ddmmyyyy and len(dob_ddmmyyyy) >= 4 and mobile_last5:
         ddmm = dob_ddmmyyyy[:4]
         mobile_last4 = mobile_last5[-4:] if len(mobile_last5) >= 4 else None
-
-        # YONO pattern: DDMM@mobile_last4, DDMM@mobile_last5, and reverse
         if mobile_last4:
             _add(f"{ddmm}@{mobile_last4}")
             _add(f"{mobile_last4}@{ddmm}")
         if len(mobile_last5) >= 5:
             _add(f"{ddmm}@{mobile_last5}")
             _add(f"{mobile_last5}@{ddmm}")
-
-        # SBI standard: DDMM + MobileLast5, and YONO 2.0: MobileLast5 + DDMMYY
-        if len(mobile_last5) >= 5:
             _add(f"{ddmm}{mobile_last5}")
-            _add(f"{ddmm}{mobile_last5}".lower())
-            _add(f"{ddmm}{mobile_last5}".upper())
             _add(f"{mobile_last5}{ddmm}")
             if len(dob_ddmmyyyy) == 8:
                 ddmmyy = f"{dob_ddmmyyyy[:4]}{dob_ddmmyyyy[6:8]}"
                 _add(f"{mobile_last5}{ddmmyy}")
                 _add(f"{ddmmyy}{mobile_last5}")
-
         if mobile_last4:
             _add(f"{ddmm}{mobile_last4}")
             _add(f"{mobile_last4}{ddmm}")
 
-    # SBI Credit Card / Indian Bank Rule 2: DDMMYYYY + MobileLast4 and reverse
     if dob_ddmmyyyy and len(dob_ddmmyyyy) == 8 and mobile_last5 and len(mobile_last5) >= 4:
         mobile_last4 = mobile_last5[-4:]
         _add(f"{dob_ddmmyyyy}@{mobile_last4}")
@@ -412,7 +279,6 @@ def generate_candidate_passwords(
         _add(f"{dob_ddmmyyyy}{mobile_last4}")
         _add(f"{mobile_last4}{dob_ddmmyyyy}")
 
-    # PAN rule (10 chars uppercase and lowercase, and PAN5 + DDMM)
     if pan:
         clean_pan = pan.strip()
         _add(clean_pan.upper())
@@ -422,7 +288,6 @@ def generate_candidate_passwords(
             _add(f"{clean_pan[:5].upper()}{ddmm}")
             _add(f"{clean_pan[:5].lower()}{ddmm}")
 
-    # Indian Bank / Axis Rules: Account Number
     if account_number:
         clean_acc = account_number.strip()
         _add(clean_acc)
@@ -444,11 +309,7 @@ def prioritize_passwords_by_hint(
     passwords: Optional[List[str]],
     password_hints: Optional[dict] = None,
 ) -> Optional[List[str]]:
-    """
-    Reorders candidate passwords based on the detected password hint in the email.
-    Candidates matching the hinted format are prioritized first, ensuring they are attempted
-    within the decryptor's attempt limit (MAX_PASSWORD_ATTEMPTS = 10).
-    """
+    """Reorders candidate passwords based on the detected password hint in an email."""
     if not passwords or not password_hints:
         return passwords
 
@@ -457,8 +318,8 @@ def prioritize_passwords_by_hint(
     normal_priority: List[str] = []
 
     is_yono = password_hints.get("is_yono_sbi", False)
-    is_dob_mob = password_hints.get("is_dob_mobile", False)
     is_pan = password_hints.get("is_pan", False)
+    is_dob_mob = password_hints.get("is_dob_mobile", False)
     is_acc = password_hints.get("is_account_number", False)
     is_name = password_hints.get("is_name", False)
     hint_low = str(password_hints.get("hint_text") or "").lower()
@@ -470,7 +331,6 @@ def prioritize_passwords_by_hint(
         p = pwd.strip()
         is_top = False
         matched = False
-
         if is_yono and "@" in p:
             is_top = True
             matched = True
@@ -480,11 +340,11 @@ def prioritize_passwords_by_hint(
                 is_top = True
             elif not prefers_11_digit and len(p) in (9, 11, 12):
                 is_top = True
-        elif is_pan and len(p) == 10 and re.match(r'^[A-Za-z]{5}[0-9]{4}[A-Za-z]$', p):
+        elif is_pan and len(p) == 10 and re.match(r"^[A-Za-z]{5}[0-9]{4}[A-Za-z]$", p):
             matched = True
         elif is_acc and p.isdigit() and 9 <= len(p) <= 18:
             matched = True
-        elif is_name and re.match(r'^[A-Za-z]{3,5}\d+', p):
+        elif is_name and re.match(r"^[A-Za-z]{3,5}\d+", p):
             matched = True
 
         if is_top:
@@ -502,10 +362,7 @@ _LIBC_CHECKED = False
 
 
 def release_pdf_memory(collect_gc: bool = True) -> None:
-    """
-    Reclaims MuPDF's internal C-side object/glyph/pixmap store and OS heap arenas
-    after PDF parsing to keep memory bounded on 512 MB containers.
-    """
+    """Reclaims MuPDF C-side caches and OS heap arenas after PDF parsing."""
     try:
         if hasattr(pymupdf, "TOOLS") and hasattr(pymupdf.TOOLS, "store_shrink"):
             pymupdf.TOOLS.store_shrink(100)

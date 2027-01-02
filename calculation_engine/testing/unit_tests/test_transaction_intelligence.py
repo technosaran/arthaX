@@ -467,7 +467,7 @@ def test_classifier_handles_indian_local_shop_heuristics():
 
 
 def test_upi_parser_handles_hyphenated_vpa_and_sets_clean_merchant_name():
-    from calculation_engine.bank_ingestion.base_adapter import BaseBankAdapter, extract_transaction_reference
+    from calculation_engine.intelligence.transfer_matcher import extract_transaction_reference
 
     # Hyphenated VPA in HDFC hyphen-delimited format must not split or lose VPA
     hdfc_upi = parse_upi_narration("UPI-RAHUL SHARMA-rahul-1@okaxis-HDFC0000123-631982736122-RENT")
@@ -491,27 +491,6 @@ def test_upi_parser_handles_hyphenated_vpa_and_sets_clean_merchant_name():
     # Unified reference extraction across slash & visual lines
     assert extract_transaction_reference("UPI/P2M/631982736122/SWIGGY/swiggy@icici") == "631982736122"
     assert extract_transaction_reference("UPI/631982736122/SWIGGY") == "631982736122"
-
-    # Visual PDF parser must ignore header/summary Opening Balance lines and keep middle narration numbers
-    class _DummyAdapter(BaseBankAdapter):
-        def can_parse(self, content, filename): return False
-        def parse(self, content, filename, passwords=None): raise NotImplementedError
-
-    dummy = _DummyAdapter()
-    assert dummy.finalize_visual_pdf_tx({
-        "date": date(2026, 11, 1),
-        "raw_idx": 1,
-        "lines": ["01/11/2026 OPENING BALANCE 50,000.00"],
-    }) is None
-
-    parsed_tx = dummy.finalize_visual_pdf_tx({
-        "date": date(2026, 11, 5),
-        "raw_idx": 2,
-        "lines": ["05/11/2026 UPI DR SECTOR 18 SHOP 12 450.00 DR 49,550.00 CR"],
-    })
-    assert parsed_tx is not None
-    assert "SECTOR 18 SHOP 12" in parsed_tx.normalized_narration
-    assert "450.00" not in parsed_tx.normalized_narration
 
     # Merchant/shop UPI IDs without explicit P2M tag must NOT be classified as P2P_TRANSFER / INDIVIDUAL
     shop_upi_cls = classifier.classify(

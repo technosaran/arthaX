@@ -1,6 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
-import { hasConflictingMerchantSignals } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
@@ -11,6 +10,37 @@ import {
   backfillUnallocatedGmailAlerts,
 } from "@/utils/gmail/unallocatedBackfill";
 import type { CachedGmailAccount, GmailTransactionPayload } from "@/utils/gmail/types";
+
+const MERCHANT_STOP_TOKENS = new Set([
+  "gmail", "alert", "import", "statement", "upi", "neft", "imps", "rtgs", "pos",
+  "atm", "ref", "debited", "credited", "paid", "transfer", "bank", "card",
+  "account", "payment", "the", "for", "and", "from", "with", "inr", "rs",
+  "transaction", "purchase", "expense", "income", "via", "sent", "received",
+  "p2p", "p2m", "p2a", "okicici", "okaxis", "oksbi", "okhdfcbank", "ybl", "ibl",
+]);
+
+function hasConflictingMerchantSignals(existingText: string, candidateText: string): boolean {
+  const extractTokens = (raw: string): string[] =>
+    (raw || "")
+      .toLowerCase()
+      .replace(/\[ref[^\]]*\]/gi, " ")
+      .replace(/[^a-z]+/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !MERCHANT_STOP_TOKENS.has(t));
+
+  const left = extractTokens(existingText);
+  const right = extractTokens(candidateText);
+  if (left.length === 0 || right.length === 0) return false;
+
+  for (const a of left) {
+    for (const b of right) {
+      if (a === b || (a.length >= 4 && b.includes(a)) || (b.length >= 4 && a.includes(b))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 export async function ingestBankAlertTransactionsFromGmail(params: {
   userId: string;

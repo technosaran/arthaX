@@ -10,59 +10,10 @@ from calculation_engine.benchmarks import (
     benchmark_transaction_categorizer,
     evaluate_ai_response_figures,
     run_cashflow_forecast_backtest,
-    run_statement_parsing_benchmark,
 )
-from calculation_engine.benchmarks.statement_benchmark import (
-    GroundTruthTx,
-    score_parsed_vs_ground_truth,
-)
-from calculation_engine.bank_ingestion.models import ParsedTransactionItem
 from calculation_engine.modules.debt_engine import calculate_amortization
 from calculation_engine.modules.networth_engine import NetWorthEngine
 from calculation_engine.modules.tax_engine import TaxEngine
-
-
-def test_synthetic_statement_parsing_benchmark_identity_matching_ci():
-    report = run_statement_parsing_benchmark()
-    assert report["total_cases"] >= 7
-    assert set(["SBI", "HDFC", "ICICI", "AXIS", "KOTAK", "INDIAN_BANK"]).issubset(
-        set(report["banks_evaluated"])
-    )
-    assert report["aggregate_precision"] == 1.0
-    assert report["aggregate_recall"] == 1.0
-    assert report["aggregate_f1"] == 1.0
-    assert report["aggregate_extra_transactions"] == 0
-    assert report["aggregate_missing_transactions"] == 0
-    assert report["aggregate_reconciliation_rate"] == 1.0
-    for bank, score in report["per_bank"].items():
-        assert score["f1"] == 1.0, f"{bank} F1 failed: {score}"
-        assert score["reconciliation_rate"] == 1.0, f"{bank} recon failed: {score}"
-
-    # Adversarial identity check: extra duplicate transaction must be penalized in precision & F1
-    from datetime import date
-
-    truth = [GroundTruthTx(date(2026, 11, 1), Decimal("500.00"), "DEBIT", "SWIGGY")]
-    parsed_with_extra = [
-        ParsedTransactionItem(
-            transaction_date=date(2026, 11, 1),
-            amount=Decimal("500.00"),
-            direction="DEBIT",
-            original_narration="UPI/SWIGGY",
-            normalized_narration="SWIGGY",
-        ),
-        ParsedTransactionItem(
-            transaction_date=date(2026, 11, 1),
-            amount=Decimal("500.00"),
-            direction="DEBIT",
-            original_narration="UPI/SWIGGY PHANTOM DUP",
-            normalized_narration="SWIGGY",
-        ),
-    ]
-    penalized = score_parsed_vs_ground_truth(truth, parsed_with_extra)
-    assert penalized["extra"] == 1
-    assert penalized["precision"] == 0.5
-    assert penalized["recall"] == 1.0
-    assert penalized["f1"] < 0.7
 
 
 def test_ai_assistant_figure_verification_harness_strict_metric_and_dimension():

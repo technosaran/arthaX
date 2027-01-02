@@ -36,12 +36,6 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import type { LinePoint } from "@/components/charts/InteractiveLineChart";
 
 const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
-const WealthIntelligencePanel = dynamic(
-  () => import("@/components/WealthIntelligencePanel"),
-  {
-    loading: () => <CardSkeleton rows={4} />,
-  }
-);
 import {
   analyticsQueryKey,
   fetchAnalyticsSnapshot,
@@ -78,7 +72,7 @@ import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 
 const CHART_PALETTE = DISTINCT_CHART_PALETTE;
 
@@ -1569,7 +1563,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               { id: "expenses", label: "Add Expense", sub: "Log cashflow", icon: TrendingDown, tone: "text-rose-500" },
               { id: "wealth-vault", label: "Add Asset / Vault", sub: "Property, EPF, PPF", icon: Building2, tone: "text-amber-500" },
               { id: "snapshots", label: "Take Snapshot", sub: "Capture net worth", icon: Camera, tone: "text-emerald-500" },
-              { id: "settings", label: "Import Statement", sub: "CSV / PDF / Broker", icon: Upload, tone: "text-sky-500" },
+              { id: "settings", label: "Import CAS / Broker", sub: "PDF / CSV / XLSX", icon: Upload, tone: "text-sky-500" },
             ].map((qa) => {
               const QaIcon = qa.icon;
               return (
@@ -2268,17 +2262,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             )}
           </div>
         </div>
-
-        {/* WEALTH INTELLIGENCE & RECONCILIATION PANEL */}
-        <WealthIntelligencePanel
-          liquidCash={accountBalanceSummary.liquidAssets}
-          totalAssets={totalAssets}
-          totalLiabilities={totalLiabilities}
-          monthlyIncome={totalMonthIncome}
-          monthlyExpense={totalMonthExpense}
-          investmentsTotal={investmentsBreakdown?.total || 0}
-          onRefreshDashboard={() => void fetchDashboardData()}
-        />
 
         {/* RECENT FINANCIAL ACTIVITY FEED */}
         <div

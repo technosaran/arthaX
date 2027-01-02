@@ -16,7 +16,7 @@ import uvicorn
 # Explicitly mark local runner as development unless production, container, or pytest env vars are active
 _in_container = (
     os.path.exists("/.dockerenv")
-    or bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") or os.getenv("FLY_APP_NAME") or os.getenv("RAILWAY_ENVIRONMENT"))
+    or bool(os.getenv("FLY_APP_NAME") or os.getenv("RAILWAY_ENVIRONMENT"))
 )
 if (
     not os.getenv("PYTEST_CURRENT_TEST")
@@ -41,21 +41,17 @@ def resolve_reload_enabled() -> bool:
 
 
 def resolve_service_host() -> str:
-    """Resolve bind host: honor PYTHON_SERVICE_HOST, bind 0.0.0.0 on Render/prod PORT, else 127.0.0.1."""
+    """Resolve bind host: honor PYTHON_SERVICE_HOST, bind 0.0.0.0 on prod PORT, else 127.0.0.1."""
     explicit = (os.getenv("PYTHON_SERVICE_HOST") or "").strip()
     if explicit:
         return explicit
-    is_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
-    if is_render or (is_production_env() and os.getenv("PORT")):
+    if is_production_env() and os.getenv("PORT"):
         return "0.0.0.0"
     return "127.0.0.1"
 
 
 def resolve_service_port() -> int:
     """Resolve listen port: prefer PYTHON_SERVICE_PORT locally so parent PORT=3000 cannot hijack port 8000."""
-    is_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
-    if is_render and os.getenv("PORT"):
-        return int(os.getenv("PORT") or "8000")
     explicit = (os.getenv("PYTHON_SERVICE_PORT") or "").strip()
     if explicit:
         return int(explicit)
@@ -68,7 +64,7 @@ def resolve_forwarded_allow_ips() -> str:
     explicit = (os.getenv("FORWARDED_ALLOW_IPS") or "").strip()
     if explicit:
         return explicit
-    if is_production_env() or os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+    if is_production_env():
         return "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,::1/128,fc00::/7,fe80::/10"
     return "127.0.0.1,::1"
 

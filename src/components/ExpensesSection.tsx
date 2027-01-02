@@ -18,16 +18,13 @@ import {
   AlertCircle,
   Sparkles,
   AlertTriangle,
-  Store,
   Split,
   Undo2,
   EyeOff,
-  ListPlus,
-  Copy,
   Plus,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
-import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
+import { useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
@@ -38,8 +35,6 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import type { LinePoint } from "@/components/charts/InteractiveLineChart";
 
 const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
-const ClassificationRulesModal = dynamic(() => import("@/components/ClassificationRulesModal"));
-const MerchantsManagerModal = dynamic(() => import("@/components/MerchantsManagerModal"));
 import { BUDGET_CATEGORY_COLORS, MASTER_EXPENSE_CATEGORIES, normalizeCategoryName } from "@/utils/budgetUtils";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -189,6 +184,7 @@ export default function ExpensesSection() {
   const [category, setCategory] = useState("Food & Dining");
   const [expenseDate, setExpenseDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [accountId, setAccountId] = useState<string>("");
+  const [deductFromAccount, setDeductFromAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [rememberRule, setRememberRule] = useState(false);
@@ -207,8 +203,6 @@ export default function ExpensesSection() {
     () => (expenses.length < 4 ? {} : rawAnomalousReasons),
     [expenses.length, rawAnomalousReasons]
   );
-  const [isRulesOpen, setIsRulesOpen] = useState(false);
-  const [isMerchantsOpen, setIsMerchantsOpen] = useState(false);
   const [recentRefundIncomes, setRecentRefundIncomes] = useState<
     Array<{ id: string; title: string; amount: number; category: string; received_date: string }>
   >([]);
@@ -220,21 +214,6 @@ export default function ExpensesSection() {
   const [preservedSystemTags, setPreservedSystemTags] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [isBulkOpen, setIsBulkOpen] = useState(false);
-  const [bulkAccountId, setBulkAccountId] = useState("");
-  const [bulkRows, setBulkRows] = useState<
-    Array<{ id: string; title: string; amount: string; category: string; date: string; notes: string }>
-  >(() => [
-    {
-      id: "row-1",
-      title: "",
-      amount: "",
-      category: EXPENSE_CATEGORIES[0],
-      date: getLocalDateString(new Date(), "Asia/Kolkata"),
-      notes: "",
-    },
-  ]);
-  const [bulkSubmitting, setBulkSubmitting] = useState(false);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
 
@@ -679,7 +658,7 @@ export default function ExpensesSection() {
     };
   }, [fetchExpenses, fetchAccounts]);
 
-  const emailSync = useEmailStatementSync({
+  useEmailStatementSync({
     scope: "accounts",
     autoSyncIfStale: true,
     onSynced: async () => {
@@ -714,6 +693,29 @@ export default function ExpensesSection() {
   }, [user]);
 
 
+  const openAddModal = useCallback(() => {
+    setEditingExpense(null);
+    setTitle("");
+    setAmount("");
+    setCategory("Food & Dining");
+    setExpenseDate(getLocalDateString(new Date(), "Asia/Kolkata"));
+    setAccountId("");
+    setDeductFromAccount(true);
+    setNotes("");
+    setTagsInput("");
+    setPreservedSystemTags([]);
+    setIsSplitMode(false);
+    setSplitItems([]);
+    setRefundAmountInput("");
+    setRefundIncomeId("");
+    setExcludeFromCashflow(false);
+    setRememberRule(false);
+    setRuleField("NARATION_CONTAINS");
+    setRulePattern("");
+    void loadRecentRefundIncomes();
+    setIsModalOpen(true);
+  }, [loadRecentRefundIncomes]);
+
   const openEditModal = useCallback((item: ExpenseItem) => {
     const sem = parseExpenseSemantics(item);
     const rawTags = Array.isArray(item.tags) ? item.tags : [];
@@ -728,6 +730,7 @@ export default function ExpensesSection() {
     setCategory(item.category);
     setExpenseDate(item.expense_date);
     setAccountId(item.account_id || "");
+    setDeductFromAccount(false);
     setNotes(item.notes || "");
     setTagsInput(userEditableTags.join(", "));
     setPreservedSystemTags(internalKeep);
@@ -766,7 +769,7 @@ export default function ExpensesSection() {
 
   const handleSubmitExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || submitting || !editingExpense) return;
+    if (!user || submitting) return;
     const parsedAmount = parseFloat(amount);
     if (!title.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Expense Input", "Please enter a valid expense title and an amount greater than ₹0.", "warning");
@@ -814,69 +817,113 @@ export default function ExpensesSection() {
     try {
       const parsedTags = Array.from(new Set([...preservedSystemTags, ...parseTagsInput(tagsInput)]));
       const primaryCategory = isSplitMode && resolvedSplits[0] ? resolvedSplits[0].category : category;
-      const res = await fetch("/api/v1/transactions", {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": `exp-upd-${editingExpense.id}-${Date.now()}`,
-        },
-        body: JSON.stringify({
-          id: editingExpense.id,
-          type: "expense",
-          title: title.trim(),
-          amount: parsedAmount,
-          category: primaryCategory,
-          account_id: accountId || null,
-          date: expenseDate,
-          notes: notes.trim() || null,
-          tags: parsedTags,
-          exclude_from_cashflow: excludeFromCashflow,
-          refund_amount: parsedRefund,
-          refund_income_id: refundIncomeId || null,
-          splits: isSplitMode ? resolvedSplits : [],
-        }),
-      });
-      const json = await readJsonSafe(res);
+      if (editingExpense) {
+        const res = await fetch("/api/v1/transactions", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `exp-upd-${editingExpense.id}-${Date.now()}`,
+          },
+          body: JSON.stringify({
+            id: editingExpense.id,
+            type: "expense",
+            title: title.trim(),
+            amount: parsedAmount,
+            category: primaryCategory,
+            account_id: accountId || null,
+            date: expenseDate,
+            notes: notes.trim() || null,
+            tags: parsedTags,
+            exclude_from_cashflow: excludeFromCashflow,
+            refund_amount: parsedRefund,
+            refund_income_id: refundIncomeId || null,
+            splits: isSplitMode ? resolvedSplits : [],
+          }),
+        });
+        const json = await readJsonSafe(res);
 
-      if (!res.ok || !json?.success) {
-        showToast("Expense Update Failed", extractApiErrorMessage(json, "Failed to update record."), "error");
-      } else {
-        let ruleSaved = false;
-        let ruleFailed = false;
-        if (rememberRule && rulePattern.trim().length >= 2) {
-          try {
-            const ruleRes = await fetch("/api/v1/transactions/rules", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                match_field: ruleField,
-                match_pattern: rulePattern.trim(),
-                assigned_category: primaryCategory,
-                assigned_type: "EXPENSE",
-              }),
-            });
-            ruleSaved = ruleRes.ok;
-            if (!ruleRes.ok) ruleFailed = true;
-          } catch {
-            ruleFailed = true;
+        if (!res.ok || !json?.success) {
+          showToast("Expense Update Failed", extractApiErrorMessage(json, "Failed to update record."), "error");
+        } else {
+          let ruleSaved = false;
+          let ruleFailed = false;
+          if (rememberRule && rulePattern.trim().length >= 2) {
+            try {
+              const ruleRes = await fetch("/api/v1/transactions/rules", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  match_field: ruleField,
+                  match_pattern: rulePattern.trim(),
+                  assigned_category: primaryCategory,
+                  assigned_type: "EXPENSE",
+                }),
+              });
+              ruleSaved = ruleRes.ok;
+              if (!ruleRes.ok) ruleFailed = true;
+            } catch {
+              ruleFailed = true;
+            }
           }
+          showToast(
+            ruleSaved ? "Expense Updated & Rule Saved" : ruleFailed ? "Expense Updated (Rule Not Saved)" : "Expense Updated",
+            ruleSaved
+              ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${primaryCategory}.`
+              : ruleFailed
+              ? `${title.trim()} was updated, but saving the auto-categorization rule failed.`
+              : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,
+            ruleFailed ? "warning" : "success"
+          );
+          setIsModalOpen(false);
+          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
+          await fetchExpenses(true);
+          await fetchAccounts(true);
         }
-        showToast(
-          ruleSaved ? "Expense Updated & Rule Saved" : ruleFailed ? "Expense Updated (Rule Not Saved)" : "Expense Updated",
-          ruleSaved
-            ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${primaryCategory}.`
-            : ruleFailed
-            ? `${title.trim()} was updated, but saving the auto-categorization rule failed.`
-            : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,
-          ruleFailed ? "warning" : "success"
-        );
-        setIsModalOpen(false);
-        await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
-        await fetchExpenses(true);
-        await fetchAccounts(true);
+      } else {
+        const targetAccountId = accountId && deductFromAccount ? accountId : null;
+        const res = await fetch("/api/v1/transactions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `exp-new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          },
+          body: JSON.stringify({
+            type: "expense",
+            title: title.trim(),
+            amount: parsedAmount,
+            category: primaryCategory,
+            account_id: targetAccountId,
+            date: expenseDate,
+            notes: notes.trim() || null,
+            tags: parsedTags,
+            exclude_from_cashflow: excludeFromCashflow,
+            refund_amount: parsedRefund,
+            refund_income_id: refundIncomeId || null,
+            splits: isSplitMode ? resolvedSplits : [],
+          }),
+        });
+        const json = await readJsonSafe(res);
+
+        if (!res.ok || !json?.success) {
+          showToast("Expense Record Failed", extractApiErrorMessage(json, "Failed to log expense."), "error");
+        } else {
+          if (category === "Family & Child Care" || parsedTags.includes("family") || parsedTags.includes("family_support")) {
+            showToast(
+              "Family Transfer Logged",
+              `Recorded ${title.trim()} (${formatINR(parsedAmount)}) and synced with Family & Ledger.`,
+              "success"
+            );
+          } else {
+            showToast("Expense Recorded", `${title.trim()} (${formatINR(parsedAmount)}) recorded successfully.`, "success");
+          }
+          setIsModalOpen(false);
+          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
+          await fetchExpenses(true);
+          await fetchAccounts(true);
+        }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to update expense.";
+      const msg = err instanceof Error ? err.message : "Failed to record expense.";
       showToast("Expense Operation Failed", msg, "error");
     } finally {
       setSubmitting(false);
@@ -1231,41 +1278,16 @@ export default function ExpensesSection() {
 
             <Button
               size="sm"
-              variant="outline"
-              icon={<ListPlus size={13} />}
-              title="Add several expenses at once"
-              onClick={() => setIsBulkOpen(true)}
+              variant="danger"
+              icon={<Plus size={15} />}
+              onClick={openAddModal}
             >
-              Bulk Add
-            </Button>
-
-            <Button
-              size="sm"
-              variant="outline"
-              icon={<Store size={13} />}
-              title="Browse merchant directory and merge duplicate payee names"
-              onClick={() => setIsMerchantsOpen(true)}
-            >
-              Merchants
-            </Button>
-
-            <Button
-              size="sm"
-              variant="outline"
-              icon={<Sparkles size={13} />}
-              title="Auto-categorize imported bank statement and Gmail transactions by UPI ID or payee"
-              onClick={() => setIsRulesOpen(true)}
-            >
-              Rules
+              Add Expense
             </Button>
 
           </div>
         }
       />
-
-      <div className="mb-4">
-        <EmailStatementStatusBanner automation={emailSync} scope="accounts" />
-      </div>
 
       {errorMsg && (
         <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
@@ -1547,7 +1569,16 @@ export default function ExpensesSection() {
               >
                 Clear Filters
               </Button>
-            ) : null
+            ) : (
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={openAddModal}
+              >
+                Add Expense
+              </Button>
+            )
           }
         />
       ) : (
@@ -1608,11 +1639,11 @@ export default function ExpensesSection() {
         </div>
       )}
 
-      {/* POPUP MODAL: Edit Expense */}
+      {/* POPUP MODAL: Add / Edit Expense */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => !submitting && setIsModalOpen(false)}
-        title="Edit Expense"
+        title={editingExpense ? "Edit Expense" : "Record Expense"}
         size="lg"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -1631,7 +1662,7 @@ export default function ExpensesSection() {
               size="sm"
               loading={submitting}
             >
-              Update Expense
+              {editingExpense ? "Update Expense" : "Save Expense"}
             </Button>
           </div>
         }
@@ -1700,6 +1731,19 @@ export default function ExpensesSection() {
               onChange={(e) => setNotes(e.target.value)}
             />
           </div>
+
+          {!editingExpense && accountId && (
+            <label className="flex items-center gap-2 py-2 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)] min-w-0">
+              <input
+                type="checkbox"
+                checked={deductFromAccount}
+                onChange={(e) => setDeductFromAccount(e.target.checked)}
+                className="rounded accent-emerald-500 cursor-pointer shrink-0"
+              />
+              <BankLogo name={accounts.find((a) => a.id === accountId)?.name || ""} size={15} />
+              <span className="truncate">Deduct from {accounts.find((a) => a.id === accountId)?.name} balance</span>
+            </label>
+          )}
 
           <OptionalFormSection
             key={editingExpense?.id ?? "closed-expense"}
@@ -1935,24 +1979,6 @@ export default function ExpensesSection() {
         </form>
       </Modal>
 
-      <ClassificationRulesModal
-        isOpen={isRulesOpen}
-        onClose={() => setIsRulesOpen(false)}
-        onRulesChanged={async () => {
-          await invalidateAllFinancialCache(user?.id);
-          await fetchExpenses(true);
-        }}
-      />
-
-      <MerchantsManagerModal
-        isOpen={isMerchantsOpen}
-        onClose={() => setIsMerchantsOpen(false)}
-        onMerchantsUpdated={async () => {
-          await invalidateAllFinancialCache(user?.id);
-          await fetchExpenses(true);
-        }}
-      />
-
       <Modal
         isOpen={Boolean(deleteTarget)}
         onClose={() => !deleting && setDeleteTarget(null)}
@@ -1984,215 +2010,6 @@ export default function ExpensesSection() {
             </Button>
           </div>
         </div>
-      </Modal>
-
-      {/* POPUP MODAL: Bulk Multi-Row Entry */}
-      <Modal
-        isOpen={isBulkOpen}
-        onClose={() => !bulkSubmitting && setIsBulkOpen(false)}
-        title="Bulk Add Expenses"
-        description="Log several expenses at once against a shared account."
-        size="xl"
-      >
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const validRows = bulkRows.filter(
-              (r) => r.title.trim() && Number(r.amount) > 0
-            );
-            if (validRows.length === 0) {
-              showToast("Empty Entries", "Fill in title and positive amount for at least one row.", "warning");
-              return;
-            }
-            setBulkSubmitting(true);
-            try {
-              for (const row of validRows) {
-                const res = await fetchWithNetworkRetry("/api/v1/transactions", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    transaction_type: "expense",
-                    title: row.title.trim(),
-                    amount: Number(row.amount),
-                    category: row.category,
-                    expense_date: row.date,
-                    account_id: bulkAccountId || null,
-                    notes: row.notes.trim() || null,
-                  }),
-                });
-                if (!res.ok) {
-                  const errJson = await readJsonSafe(res);
-                  throw new Error(extractApiErrorMessage(errJson, "Bulk entry failed."));
-                }
-              }
-              await invalidateAllFinancialCache(user?.id);
-              await fetchExpenses(true);
-              setIsBulkOpen(false);
-              setBulkRows([
-                {
-                  id: `row-${Date.now()}`,
-                  title: "",
-                  amount: "",
-                  category: EXPENSE_CATEGORIES[0],
-                  date: getLocalDateString(new Date(), "Asia/Kolkata"),
-                  notes: "",
-                },
-              ]);
-              showToast("Bulk Saved", `Logged ${validRows.length} expense(s).`, "success");
-            } catch (err) {
-              showToast("Error", err instanceof Error ? err.message : "Bulk save failed.", "error");
-            } finally {
-              setBulkSubmitting(false);
-            }
-          }}
-          className="space-y-4"
-        >
-          <Select
-            label="Shared Account (Optional)"
-            value={bulkAccountId}
-            onChange={(e) => setBulkAccountId(e.target.value)}
-          >
-            <option value="">None / Physical Cash</option>
-            {accounts.map((acc) => (
-              <option key={acc.id} value={acc.id}>
-                {acc.name} ({formatINR(acc.balance)})
-              </option>
-            ))}
-          </Select>
-
-          <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-            {bulkRows.map((row, idx) => (
-              <div
-                key={row.id}
-                className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2"
-              >
-                <div className="flex items-center justify-between text-[11px] font-mono text-[var(--app-muted)]">
-                  <span>Entry #{idx + 1}</span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setBulkRows((prev) => [
-                          ...prev,
-                          { ...row, id: `row-${Date.now()}-${idx}` },
-                        ])
-                      }
-                      className="px-2 py-0.5 rounded border border-[var(--app-border)] hover:bg-[var(--app-card-hover)] flex items-center gap-1 cursor-pointer"
-                    >
-                      <Copy size={11} /> Duplicate
-                    </button>
-                    {bulkRows.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setBulkRows((prev) => prev.filter((r) => r.id !== row.id))
-                        }
-                        className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <div className="sm:col-span-4">
-                    <Input
-                      placeholder="Title / Merchant"
-                      value={row.title}
-                      onChange={(e) =>
-                        setBulkRows((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, title: e.target.value } : r))
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <Input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="₹ Amount"
-                      value={row.amount}
-                      onChange={(e) =>
-                        setBulkRows((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, amount: e.target.value } : r))
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <Select
-                      value={row.category}
-                      onChange={(e) =>
-                        setBulkRows((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, category: e.target.value } : r))
-                        )
-                      }
-                      options={EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c }))}
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <Input
-                      type="date"
-                      value={row.date}
-                      onChange={(e) =>
-                        setBulkRows((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, date: e.target.value } : r))
-                        )
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              icon={<Plus size={12} />}
-              onClick={() =>
-                setBulkRows((prev) => [
-                  ...prev,
-                  {
-                    id: `row-${Date.now()}`,
-                    title: "",
-                    amount: "",
-                    category: EXPENSE_CATEGORIES[0],
-                    date: getLocalDateString(new Date(), "Asia/Kolkata"),
-                    notes: "",
-                  },
-                ])
-              }
-            >
-              Add Row
-            </Button>
-
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-mono text-[var(--app-muted)]">
-                Total:{" "}
-                <strong className="text-[var(--app-fg)]">
-                  {formatINR(
-                    bulkRows.reduce((s, r) => s + (Number(r.amount) || 0), 0)
-                  )}
-                </strong>
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setIsBulkOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary" size="sm" loading={bulkSubmitting}>
-                Save All
-              </Button>
-            </div>
-          </div>
-        </form>
       </Modal>
     </div>
   );

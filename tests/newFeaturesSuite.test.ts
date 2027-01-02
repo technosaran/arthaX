@@ -16,14 +16,6 @@ vi.mock("@/utils/supabase/admin", () => ({
   },
 }));
 
-vi.mock("@/utils/transfers", () => ({
-  reconcileInternalTransfers: vi.fn().mockResolvedValue({
-    transfersReconciled: 2,
-    expensesCleaned: 2,
-    incomeCleaned: 2,
-  }),
-}));
-
 vi.mock("@/lib/backend/cacheInvalidation", () => ({
   invalidateUserCaches: vi.fn().mockResolvedValue(true),
 }));

@@ -9,23 +9,11 @@ import { getLocalDateString } from "@/utils/monthUtils";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 import { deduplicateAttachmentJobRows } from "@/utils/gmail/attachmentJobSettlement";
 
-const SUPPORTED_STATEMENT_BANKS = [
-  "State Bank of India (SBI)",
-  "HDFC Bank",
-  "ICICI Bank",
-  "Axis Bank",
-  "Kotak Mahindra Bank",
-  "Indian Bank",
-  "Punjab National Bank (PNB)",
-  "Bank of Baroda",
-  "Canara Bank",
-  "Union Bank of India",
-  "IDFC FIRST Bank",
-  "IndusInd Bank",
-  "Federal Bank",
-  "Standard Chartered Bank",
-  "Generic Bank CSV",
-  "Universal Bank PDF & OCR",
+const SUPPORTED_STATEMENT_SOURCES = [
+  "CAMS / KFintech CAS",
+  "NSDL / CDSL eCAS",
+  "Zerodha / Groww / Broker CSV & XLSX",
+  "Gmail Transaction Alert Emails",
 ] as const;
 
 type RedisCacheHelpers = {
@@ -80,7 +68,6 @@ export const GET = createApiRoute({
 
       // Single-.eq() queries for clean multi-tenant isolation & fast parallel execution
       const [
-        statementsRes,
         txRes,
         zerodhaRes,
         gmailRes,
@@ -90,10 +77,6 @@ export const GET = createApiRoute({
         investmentStatementsRes,
         binanceRes,
       ] = await Promise.all([
-        supabaseAdmin
-          .from("bank_statements")
-          .select("id, bank_name, reconciliation_status, created_at, statement_source, transaction_count, file_hash")
-          .eq("user_id", userId!),
         supabaseAdmin
           .from("canonical_transactions")
           .select("id, is_transfer, classification_confidence", { count: "exact" })
@@ -130,7 +113,7 @@ export const GET = createApiRoute({
           .limit(100),
         supabaseAdmin
           .from("investment_statements")
-          .select("id, source_type, file_name, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, raw_metadata, created_at")
+          .select("id, source_type, file_name, file_hash, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, raw_metadata, created_at")
           .eq("user_id", userId!)
           .order("created_at", { ascending: false })
           .limit(20),
@@ -142,7 +125,6 @@ export const GET = createApiRoute({
       ]);
 
       const queryFailures = [
-        ["bank_statements", statementsRes.error],
         ["canonical_transactions", txRes.error],
         ["zerodha_integrations", zerodhaRes.error],
         ["gmail_integrations", gmailRes.error],
@@ -159,24 +141,21 @@ export const GET = createApiRoute({
         });
       }
 
-      if (statementsRes.error && txRes.error && recurringRes.error) {
+      if (txRes.error && recurringRes.error && attachmentsRes.error) {
         return null;
       }
 
-      const statements = statementsRes.data || [];
-      const totalStatements = statements.length;
-      const reconciledStatements = statements.filter((s) => s.reconciliation_status === "RECONCILED").length;
-      const discrepantStatements = statements.filter((s) => s.reconciliation_status === "DISCREPANCY").length;
-      const reconciledStatementHashes = new Set<string>(
-        statements
-          .filter(
-            (s) =>
-              String(s.reconciliation_status || "").toUpperCase() === "RECONCILED" &&
-              typeof (s as { file_hash?: unknown }).file_hash === "string" &&
-              String((s as { file_hash?: string }).file_hash).trim().length > 0
-          )
-          .map((s) => String((s as { file_hash?: string }).file_hash).trim())
-      );
+      const invStatements = (investmentStatementsRes?.data || []) as Array<Record<string, unknown>>;
+      const totalStatements = invStatements.length;
+      const reconciledStatements = invStatements.filter(
+        (s) => String(s.import_status || s.reconciliation_status || "").toUpperCase() === "IMPORTED" ||
+               String(s.reconciliation_status || "").toUpperCase() === "RECONCILED"
+      ).length;
+      const discrepantStatements = invStatements.filter((s) =>
+        ["QUARANTINED", "FAILED", "DISCREPANCY"].includes(
+          String(s.import_status || s.reconciliation_status || "").toUpperCase()
+        )
+      ).length;
 
       const txSample = txRes.data || [];
       const txCount = typeof txRes.count === "number" ? txRes.count : txSample.length;
@@ -200,8 +179,8 @@ export const GET = createApiRoute({
       const isCasAttachmentJob = (a: Record<string, unknown>): boolean => {
         const meta = (a.metadata && typeof a.metadata === "object" ? a.metadata : {}) as Record<string, unknown>;
         if (meta.is_cas === true) return true;
-        const bank = String(a.bank_name || "").toUpperCase();
-        const fn = String(a.filename || "").toUpperCase();
+        const bank = String(a.bank_name || a.detected_bank || "").toUpperCase();
+        const fn = String(a.filename || a.file_name || "").toUpperCase();
         return (
           bank.includes("CAS") ||
           bank.includes("NSDL") ||
@@ -216,6 +195,21 @@ export const GET = createApiRoute({
           fn.endsWith("-TXN.PDF")
         );
       };
+
+      const reconciledCasHashes = new Set<string>(
+        invStatements
+          .filter((s) => {
+            const st = String(s.import_status || s.reconciliation_status || "").toUpperCase();
+            return st === "IMPORTED" || st === "RECONCILED";
+          })
+          .map((s) => {
+            const meta = s.raw_metadata && typeof s.raw_metadata === "object"
+              ? (s.raw_metadata as Record<string, unknown>)
+              : null;
+            return String(s.file_hash || meta?.file_hash || "").trim();
+          })
+          .filter(Boolean)
+      );
 
       const resolveSourceLabel = (j: Record<string, unknown>): string => {
         const raw = String(j.bank_name || j.detected_bank || "BANK").trim();
@@ -239,12 +233,15 @@ export const GET = createApiRoute({
         (attachmentsRes.data || []) as Array<Record<string, unknown>>
       );
       const pendingAttachments = attachmentList.filter((a) => {
+        if (!isCasAttachmentJob(a)) {
+          return false;
+        }
         const status = String(a.status || "").toUpperCase();
         if (status === "RECONCILED" || status === "COMPLETED" || status === "IMPORTED" || status === "PARSED") {
           return false;
         }
-        const fileHash = typeof a.file_hash === "string" ? a.file_hash.trim() : "";
-        if (fileHash && reconciledStatementHashes.has(fileHash)) {
+        const hash = String(a.file_hash || "").trim();
+        if (hash && reconciledCasHashes.has(hash)) {
           return false;
         }
         const meta = (a.metadata && typeof a.metadata === "object" ? a.metadata : {}) as Record<string, unknown>;
@@ -259,21 +256,18 @@ export const GET = createApiRoute({
       });
       const passwordRequiredJobs = pendingAttachments.filter(
         (a) =>
-          a.error_code === "PASSWORD_REQUIRED" ||
-          a.error_code === "PASSWORD_INCORRECT" ||
-          a.status === "PASSWORD_REQUIRED"
+          (a.error_code === "PASSWORD_REQUIRED" ||
+            a.error_code === "PASSWORD_INCORRECT" ||
+            a.status === "PASSWORD_REQUIRED") &&
+          isCasAttachmentJob(a)
       );
-      const casPasswordJobs = passwordRequiredJobs.filter(isCasAttachmentJob);
-      const bankPasswordJobs = passwordRequiredJobs.filter((j) => !isCasAttachmentJob(j));
+      const casPasswordJobs = passwordRequiredJobs;
 
       const banksRequiringPassword = Array.from(
         new Set(passwordRequiredJobs.map(resolveSourceLabel).filter(Boolean))
       );
       const casSourcesRequiringPassword = Array.from(
         new Set(casPasswordJobs.map(resolveSourceLabel).filter(Boolean))
-      );
-      const bankSourcesRequiringPassword = Array.from(
-        new Set(bankPasswordJobs.map(resolveSourceLabel).filter(Boolean))
       );
 
       const passwordHints: Record<string, string> = {};
@@ -296,7 +290,10 @@ export const GET = createApiRoute({
           };
         });
 
-      const formattedPendingItems = pendingAttachments.slice(0, 10).map((item) => ({
+      const formattedPendingItems = [...pendingAttachments]
+        .sort((a, b) => Number(isCasAttachmentJob(b)) - Number(isCasAttachmentJob(a)))
+        .slice(0, 10)
+        .map((item) => ({
         id: item.id,
         filename: item.filename,
         bank_name: item.bank_name,
@@ -327,7 +324,7 @@ export const GET = createApiRoute({
             discrepancies: discrepantStatements,
             reconciliationPassRate:
               totalStatements > 0 ? ((reconciledStatements / totalStatements) * 100).toFixed(1) : "N/A",
-            supportedBanks: [...SUPPORTED_STATEMENT_BANKS],
+            supportedBanks: [...SUPPORTED_STATEMENT_SOURCES],
           },
           transactions: {
             totalCanonical: txCount,
@@ -357,8 +354,6 @@ export const GET = createApiRoute({
             banksRequiringPassword,
             casPasswordRequiredCount: casPasswordJobs.length,
             casSourcesRequiringPassword,
-            bankPasswordRequiredCount: bankPasswordJobs.length,
-            bankSourcesRequiringPassword,
             passwordHints,
             items: formattedPendingItems,
             quarantinedInvestments,

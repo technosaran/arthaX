@@ -16,7 +16,6 @@ import {
   type EnrichableTransaction,
 } from "../src/utils/statementEnricher";
 import { parseExpenseMessage } from "../src/utils/expenseParser";
-import { syncCanonicalRowsToLedger } from "../src/utils/canonicalLedgerSync";
 
 describe("expenseClassifierHelpers", () => {
   it("flags Other Expense, Person-to-Person, and Other & Contingency as needing review", () => {
@@ -270,47 +269,6 @@ describe("parser and sync bug fixes", () => {
     expect(parsed.amount).toBe(500);
     expect(parsed.title.toLowerCase()).toContain("ramesh");
     expect(parsed.accountQuery).toBe("HDFC Savings");
-  });
-
-  it("normalizes legacy Python category names and uses counterparty_name fallback in syncCanonicalRowsToLedger", async () => {
-    const insertedExpenses: Array<Record<string, unknown>> = [];
-    const mockSupabase = {
-      from: vi.fn((table: string) => {
-        const b: Record<string, unknown> = {
-          select: vi.fn(() => b),
-          eq: vi.fn(() => b),
-          in: vi.fn(async () => ({ data: [], error: null })),
-          insert: vi.fn(async (rows: Array<Record<string, unknown>>) => {
-            if (table === "expenses") insertedExpenses.push(...rows);
-            return { error: null };
-          }),
-        };
-        return b;
-      }),
-    } as unknown as Parameters<typeof syncCanonicalRowsToLedger>[0]["supabaseAdmin"];
-
-    await syncCanonicalRowsToLedger({
-      supabaseAdmin: mockSupabase,
-      userId: "u-1",
-      accountId: "acc-1",
-      dedupToCanonicalIdMap: new Map([["h1", "ct-1"]]),
-      canonicalRows: [
-        {
-          amount: 320,
-          category: "Groceries",
-          transaction_date: "2026-12-01",
-          direction: "DEBIT",
-          normalized_narration: "UPI/P2M/123456789012/BALAJI STORE/q1@ybl",
-          counterparty_name: "Balaji Store",
-          is_transfer: false,
-          dedup_hash: "h1",
-        },
-      ],
-    });
-
-    expect(insertedExpenses).toHaveLength(1);
-    expect(insertedExpenses[0].category).toBe("Groceries & Essentials");
-    expect(insertedExpenses[0].title).toBe("Balaji Store");
   });
 
   it("extracts matchable raw narration rule pattern for statement-imported income inflows", () => {

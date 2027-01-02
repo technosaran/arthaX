@@ -201,7 +201,7 @@ export function resolveArthaxEnv(env: EnvSource = process.env): ArthaxEnv {
     return "staging";
   }
   if (nodeEnv === "production") {
-    if (env.RENDER || env.RENDER_SERVICE_ID || env.NEXT_PHASE === "phase-production-build") {
+    if (env.NEXT_PHASE === "phase-production-build") {
       return "production";
     }
     throw new Error(

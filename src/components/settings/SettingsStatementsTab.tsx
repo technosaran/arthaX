@@ -18,26 +18,14 @@ export interface SettingsDatasetRow {
   csvTarget: string;
 }
 
-export interface ImportedStatementRow {
-  id: string;
-  file_name?: string | null;
-  bank_name?: string | null;
-  account_number_last4?: string | null;
-  transactions_count?: number | null;
-  status?: string | null;
-}
-
 export interface SettingsStatementsTabProps {
   loadingCounts: boolean;
   totalCount: number;
   exportingTarget: string | null;
   datasetRows: SettingsDatasetRow[];
-  importedStatements: ImportedStatementRow[];
-  rollingBackStmtId: string | null;
   onExportMasterPDF: () => void;
   onExportAllCSVs: () => void;
   onExportAllJSON: () => void;
-  onRollbackStatement: (statementId: string) => void;
 }
 
 export function SettingsStatementsTab({
@@ -45,12 +33,9 @@ export function SettingsStatementsTab({
   totalCount,
   exportingTarget,
   datasetRows,
-  importedStatements,
-  rollingBackStmtId,
   onExportMasterPDF,
   onExportAllCSVs,
   onExportAllJSON,
-  onRollbackStatement,
 }: SettingsStatementsTabProps) {
   const headerButtonClass =
     "h-6 px-2 text-[10px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]";
@@ -193,41 +178,6 @@ export function SettingsStatementsTab({
             );
           })}
         </div>
-      </Card>
-
-      <Card className="p-4 sm:p-5 space-y-3 mt-4">
-        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--app-border-subtle)]">
-          <div>
-            <h3 className="text-xs font-bold text-[var(--app-fg)]">Imported Statements History &amp; Rollback</h3>
-            <p className="text-[11px] text-[var(--app-muted)]">Audit ingested bank statements or roll back an import safely</p>
-          </div>
-          <Badge variant="neutral" size="xs">{importedStatements.length} files</Badge>
-        </div>
-        {importedStatements.length === 0 ? (
-          <div className="text-xs text-[var(--app-muted)] py-2">No imported statements recorded yet.</div>
-        ) : (
-          <div className="divide-y divide-[var(--app-border-subtle)]">
-            {importedStatements.slice(0, 12).map((st) => (
-              <div key={st.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <div className="font-semibold text-[var(--app-fg)] truncate">{st.file_name || st.bank_name || "Statement"}</div>
-                  <div className="text-[11px] text-[var(--app-muted)] font-mono">
-                    {st.bank_name || "Bank"} {st.account_number_last4 ? `••••${st.account_number_last4}` : ""} • {st.transactions_count ?? 0} txns • {st.status || "IMPORTED"}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  loading={rollingBackStmtId === st.id}
-                  onClick={() => void onRollbackStatement(st.id)}
-                >
-                  Rollback
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
       </Card>
     </div>
   );

@@ -7,7 +7,7 @@ from calculation_engine.audit import calculation_logger as logger_module
 
 
 def test_health_endpoints_use_memory_rate_limiter_without_upstash_io(monkeypatch):
-    """Render/keepalive health probes must never call Upstash Redis REST commands."""
+    """Health probes must never call Upstash Redis REST commands."""
     calls = []
 
     def _forbidden_redis(*args, **kwargs):

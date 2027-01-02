@@ -9,7 +9,7 @@
 
 ArthaX is operated as a cohesive modular monolith split cleanly across three runtime planes without unnecessary microservices:
 - **Web Frontend & API BFF (Next.js 16.5.3 / React 19 / TypeScript ~6.0.3 on Vercel):** Serves App Router pages (`src/app/error.tsx` root fallback + `SectionErrorBoundary` per tab) and `90` REST route handlers under `/api/*`, handling auth session verification (`getAuthenticatedUser()`), CSRF/content-type/rate-limiting (`createApiRoute()`), PostgreSQL persistence, Upstash Redis cache-aside, operational alert telemetry (`evaluateOperationalAlerts` on admin `GET /api/health`), and opt-in brokerage/Gmail sync orchestration.
-- **Authoritative Computation & Ingestion Service (Python 3.12 / FastAPI):** Mounted on Vercel Serverless under `/api/py/*` (`api/index.py` + `calculation_engine/`) and container-packaged via `Dockerfile` / `python_service/main.py` for Render (adding Tesseract OCR support). Executes `decimal.Decimal` calculations and deterministic/OCR bank & CAS statement parsing.
+- **Authoritative Computation & Ingestion Service (Python 3.12 / FastAPI):** Mounted on Vercel Serverless under `/api/py/*` (`api/index.py` + `calculation_engine/`); local dev runs it via `python_service/main.py`. Executes `decimal.Decimal` calculations and deterministic bank & CAS statement parsing (no Tesseract OCR on Vercel).
 - **Mobile Companion Client (Expo / React Native in `mobile/`):** Shares Supabase auth (via hardware-backed `expo-secure-store` chunked adapter with `AsyncStorage` fallback) and deterministic integer-paise offline math (`mobile/src/engine/afceCore.ts`).
 - **System of Record & Durable Queueing (Supabase PostgreSQL 17):** Stores all user-owned financial state with strict Row-Level Security (`(select auth.uid())::text = user_id`), atomic `SECURITY DEFINER` RPCs (`SET search_path = public, pg_temp`), transactional `job_outbox`, `idempotency_keys`, and `cron_execution_locks`.
 
@@ -32,7 +32,6 @@ flowchart TB
     end
 
     subgraph ExternalCompute["Container & Scheduled Jobs"]
-        RenderPy["Render Docker Service (python_service/main.py + Tesseract OCR)"]
         GHActions["GitHub Actions (CI, Migrations, Smoke, AES-256 Backups)"]
     end
 
@@ -52,7 +51,6 @@ flowchart TB
     Mobile --> NextAPI
     BotHooks --> NextAPI
     NextAPI --> PyVercel
-    NextAPI -. "OCR / Long-Running Fallback" .-> RenderPy
     NextAPI --> Redis
     NextAPI --> SupaProd
     NextAPI --> Providers

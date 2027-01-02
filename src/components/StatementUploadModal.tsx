@@ -11,17 +11,14 @@ interface StatementUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
-  defaultStatementKind?: "bank" | "investment";
 }
 
 export default function StatementUploadModal({
   isOpen,
   onClose,
   onSuccess,
-  defaultStatementKind = "bank",
 }: StatementUploadModalProps) {
   const { showToast } = useToast();
-  const [kind, setKind] = useState<"bank" | "investment">(defaultStatementKind);
   const [file, setFile] = useState<File | null>(null);
   const [password, setPassword] = useState("");
   const [confirmImportChecked, setConfirmImportChecked] = useState(true);
@@ -49,8 +46,7 @@ export default function StatementUploadModal({
         formData.append("password", password.trim());
       }
 
-      const endpoint =
-        kind === "bank" ? "/api/v1/statements/upload" : "/api/v1/investments/statements/upload";
+      const endpoint = "/api/v1/investments/statements/upload";
       const res = await fetch(endpoint, {
         method: "POST",
         body: formData,
@@ -100,34 +96,13 @@ export default function StatementUploadModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Upload Financial Statement"
-      description="Import Bank, Credit Card, CAS (CAMS/KFintech/NSDL/CDSL), or Broker statements (.pdf, .csv, .xlsx)."
+      title="Upload Investment Statement"
+      description="Import CAS (CAMS/KFintech/NSDL/CDSL) or Broker investment statements (.pdf, .csv, .xlsx)."
       size="md"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => setKind("bank")}
-            className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-              kind === "bank"
-                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                : "border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-            }`}
-          >
-            Bank / Credit Card
-          </button>
-          <button
-            type="button"
-            onClick={() => setKind("investment")}
-            className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-              kind === "investment"
-                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                : "border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-            }`}
-          >
-            CAS / Broker (PDF, CSV, XLSX)
-          </button>
+        <div className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-600 dark:text-emerald-400 text-center">
+          CAS / Broker Investment Statement (.pdf, .csv, .xlsx)
         </div>
 
         <label className="block p-5 rounded-2xl border-2 border-dashed border-[var(--app-border)] hover:border-emerald-500/50 transition-colors cursor-pointer text-center space-y-2">
@@ -158,7 +133,7 @@ export default function StatementUploadModal({
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Only required for encrypted bank/CAS PDFs"
+            placeholder="Only required for encrypted CAS / broker PDFs"
             className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs text-[var(--app-fg)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           />
         </div>
@@ -168,7 +143,7 @@ export default function StatementUploadModal({
             <div className="font-semibold text-[var(--app-fg)]">Pre-Import Verification &amp; Quarantine Policy</div>
             <div className="text-[var(--app-muted)]">
               File: <span className="font-mono text-[var(--app-fg)]">{file.name}</span> ({(file.size / 1024).toFixed(1)} KB) • Mode:{" "}
-              <span className="font-semibold">{kind === "bank" ? "Bank / Credit Card" : "CAS / Broker Investment"}</span>. Low-confidence or mismatched balances are quarantined for review and never silently overwrite existing ledger entries.
+              <span className="font-semibold">CAS / Broker Investment</span>. Low-confidence or mismatched balances are quarantined for review and never silently overwrite existing ledger entries.
             </div>
             <label className="flex items-center gap-2 cursor-pointer text-[var(--app-fg)]">
               <input

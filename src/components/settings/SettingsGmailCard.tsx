@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   KeyRound,
-  Landmark,
   Loader2,
   Lock,
   Mail,
@@ -111,8 +110,8 @@ export function SettingsGmailCard({
     <CompactIntegrationCard
       icon={<Mail size={15} className="text-rose-500" />}
       iconClassName="bg-rose-500/10 text-rose-500 border-rose-500/25"
-      title="Gmail Statements"
-      subtitle="Auto-discover monthly bank & investment e-statements."
+      title="Gmail Integration"
+      subtitle="Auto-discover transaction alert emails and CAS / broker investment statements."
       badge={
         loadingGmail ? (
           <Badge variant="neutral" size="xs" className="animate-pulse flex items-center gap-1">
@@ -162,7 +161,7 @@ export function SettingsGmailCard({
             <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between flex-wrap gap-2.5 shadow-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <AlertTriangle size={15} className="flex-shrink-0 text-amber-700 dark:text-amber-400" />
-                <span>Google OAuth session expired. Re-authenticate to renew bank statement scanning authorization.</span>
+                <span>Google OAuth session expired. Re-authenticate to renew CAS &amp; alert email scanning authorization.</span>
               </div>
               <Button
                 variant="outline"
@@ -192,7 +191,7 @@ export function SettingsGmailCard({
                     const validCheckpointMs = Number.isFinite(checkpointMs) && checkpointMs > 0 ? checkpointMs : 0;
                     const validJobMs = Number.isFinite(latestJobMs) && latestJobMs > 0 ? latestJobMs : 0;
                     const effectiveMs = Math.max(validCheckpointMs, validJobMs);
-                    if (effectiveMs <= 0) return "Ready for statement discovery sync";
+                    if (effectiveMs <= 0) return "Ready for Gmail sync";
 
                     const formattedEffective = new Date(effectiveMs).toLocaleString([], {
                       dateStyle: "medium",
@@ -210,7 +209,7 @@ export function SettingsGmailCard({
 
               <div className="flex items-center flex-wrap gap-2">
                 <select
-                  aria-label="Gmail statement scan window"
+                  aria-label="Gmail sync scan window"
                   value={gmailLookbackDays}
                   onChange={(e) => setGmailLookbackDays(Number(e.target.value))}
                   disabled={syncingGmail}
@@ -242,7 +241,7 @@ export function SettingsGmailCard({
                   className="gap-1.5 shadow-sm font-semibold"
                 >
                   <RefreshCw size={12} className={syncingGmail ? "animate-spin" : ""} />
-                  <span>{syncingGmail ? "Scanning Statements..." : "Sync Bank Statements Now"}</span>
+                  <span>{syncingGmail ? "Scanning Emails..." : "Sync Gmail Now"}</span>
                 </Button>
                 <Button
                   variant="outline"
@@ -310,12 +309,11 @@ export function SettingsGmailCard({
                   {"messagesScanned" in displayResult && displayResult.messagesScanned !== undefined && (
                     <div>Messages matched in Gmail: <strong>{displayResult.messagesScanned}</strong></div>
                   )}
-                  <div>
-                    Found and processed: <strong>{displayResult.statementsCount}</strong> bank statement(s)
-                    {"casStatementsCount" in displayResult && (displayResult.casStatementsCount || 0) > 0 ? (
-                      <> &amp; <strong>{displayResult.casStatementsCount}</strong> CAS / investment statement(s)</>
-                    ) : null}
-                  </div>
+                  {"casStatementsCount" in displayResult && (displayResult.casStatementsCount || 0) > 0 && (
+                    <div>
+                      CAS / investment statement(s) processed: <strong>{displayResult.casStatementsCount}</strong>
+                    </div>
+                  )}
                   {(displayResult.failedCount || 0) > 0 && (
                     <div className="text-amber-800 dark:text-amber-400 font-medium">
                       Failed to parse: <strong>{displayResult.failedCount}</strong> statement(s)
@@ -328,7 +326,7 @@ export function SettingsGmailCard({
                     </div>
                   )}
                   <div>
-                    Extracted: <strong>{displayResult.transactionsExtracted}</strong> transaction(s){" "}
+                    Alert transactions synced: <strong>{displayResult.transactionsExtracted}</strong>{" "}
                     {displayResult.transactionsImported !== undefined && (
                       <span className="text-[var(--app-fg-muted)] font-normal">
                         ({displayResult.transactionsImported} new imported
@@ -336,21 +334,6 @@ export function SettingsGmailCard({
                       </span>
                     )}
                   </div>
-                  {displayResult.accountsCreated && displayResult.accountsCreated.length > 0 && (
-                    <div className="text-emerald-800 dark:text-emerald-300 font-semibold flex items-center flex-wrap gap-1.5 mt-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
-                      <Landmark size={14} className="text-emerald-700 dark:text-emerald-400 flex-shrink-0" />
-                      <span>Auto-created account cards:</span>
-                      {displayResult.accountsCreated.map((accName: string) => (
-                        <span
-                          key={accName}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px]"
-                        >
-                          <BankLogo name={accName} size={14} />
-                          <span>{accName}</span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
                 </div>
               </div>
             );
@@ -423,14 +406,7 @@ export function SettingsGmailCard({
       ) : (
         <div className="flex items-center justify-between flex-wrap gap-2.5 text-xs">
           <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center gap-2 flex-wrap">
-            <div className="flex items-center -space-x-1.5">
-              {["SBI", "HDFC", "ICICI", "Axis", "Kotak", "Indian Bank"].map((bankName) => (
-                <div key={bankName} className="ring-1 ring-[var(--app-card)] rounded-md">
-                  <BankLogo name={bankName} size={16} />
-                </div>
-              ))}
-            </div>
-            <span>Supports SBI, HDFC, ICICI, Axis, Kotak, PNB &amp; more</span>
+            <span>Auto-syncs CAS / investment statements &amp; real-time transaction alert emails</span>
           </div>
           <Button
             variant="primary"

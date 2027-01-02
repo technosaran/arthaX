@@ -1,37 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { syncCanonicalTransactionToLedger, reconcileInternalTransfers } from "@/utils/transfers";
-import { supabaseAdmin } from "@/utils/supabase/admin";
+import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
 
-vi.mock("@/utils/supabase/admin", () => {
-  const mockFrom = vi.fn();
-  const mockRpc = vi.fn();
-  return {
-    supabaseAdmin: {
-      from: mockFrom,
-      rpc: mockRpc,
-    },
-  };
-});
-
-type RpcReturn = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
-
-function postgrestMock<T>(data: T, error: { message: string; code?: string } | null = null): RpcReturn {
-  return {
-    data,
-    error,
-    count: null,
-    status: error ? 400 : 200,
-    statusText: error ? "Bad Request" : "OK",
-  } as unknown as RpcReturn;
-}
-
 describe("SQL Function Security & Authorization Suite", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   const migrationPath = path.join(
     process.cwd(),
     "supabase/migrations/20261125000000_secure_ledger_and_transfer_reconciliation.sql"
@@ -43,97 +14,6 @@ describe("SQL Function Security & Authorization Suite", () => {
   } catch {
     migrationSql = "";
   }
-
-  describe("Functional Authorization & Privilege Verification", () => {
-    it("rejects unauthorized anonymous RPC execution with 42501 Unauthorized", async () => {
-      // Simulate PostgreSQL rejecting anonymous caller
-      vi.mocked(supabaseAdmin.rpc).mockResolvedValueOnce(
-        postgrestMock(null, {
-          code: "42501",
-          message: "Unauthorized: Anonymous callers are barred from executing ledger synchronization",
-        })
-      );
-
-      const res = await syncCanonicalTransactionToLedger({
-        userId: "anon-caller",
-        accountId: "acc-1",
-        direction: "DEBIT",
-        amount: 500,
-        transactionDate: "2026-03-10",
-        title: "Test",
-      });
-
-      expect(res.success).toBe(false);
-      expect(res.error).toContain("Unauthorized: Anonymous callers are barred");
-    });
-
-    it("rejects cross-tenant RPC execution when caller does not match p_user_id", async () => {
-      // Simulate PostgreSQL detecting v_calling_user <> p_user_id
-      vi.mocked(supabaseAdmin.rpc).mockResolvedValueOnce(
-        postgrestMock(null, {
-          code: "42501",
-          message: "Forbidden: Authenticated user (user-A) cannot sync financial records for user (user-B)",
-        })
-      );
-
-      const res = await syncCanonicalTransactionToLedger({
-        userId: "user-B",
-        accountId: "acc-b",
-        direction: "CREDIT",
-        amount: 2500,
-        transactionDate: "2026-03-10",
-        title: "Cross-tenant attempt",
-      });
-
-      expect(res.success).toBe(false);
-      expect(res.error).toContain("Forbidden: Authenticated user");
-    });
-
-    it("strictly rejects transfer when destination account is missing and NEVER falls through to expense/income", async () => {
-      const res = await syncCanonicalTransactionToLedger({
-        userId: "user-123",
-        accountId: "acc-src",
-        direction: "DEBIT",
-        amount: 1500,
-        transactionDate: "2026-03-10",
-        title: "Malformed transfer",
-        isTransfer: true,
-        transferToAccountId: undefined, // Missing destination
-      });
-
-      expect(res.success).toBe(false);
-      expect(res.error).toContain("Destination transfer account must be provided");
-      // Confirm expenses table was NOT touched
-      expect(supabaseAdmin.from).not.toHaveBeenCalledWith("expenses");
-      expect(supabaseAdmin.from).not.toHaveBeenCalledWith("income");
-    });
-
-    it("strictly rejects transfer when source and destination accounts are identical (self-transfer)", async () => {
-      const res = await syncCanonicalTransactionToLedger({
-        userId: "user-123",
-        accountId: "acc-same",
-        direction: "DEBIT",
-        amount: 1500,
-        transactionDate: "2026-03-10",
-        title: "Self transfer",
-        isTransfer: true,
-        transferToAccountId: "acc-same", // Identical
-      });
-
-      expect(res.success).toBe(false);
-      expect(res.error).toContain("Transfer source account and destination account must be distinct");
-    });
-
-    it("rejects transfer reconciliation for empty or invalid user ID", async () => {
-      const res1 = await reconcileInternalTransfers("");
-      expect(res1.success).toBe(false);
-      expect(res1.error).toContain("Invalid user ID");
-
-      const res2 = await reconcileInternalTransfers("default_user");
-      expect(res2.success).toBe(false);
-      expect(res2.error).toContain("Invalid user ID");
-    });
-  });
 
   describe("DDL & Security Policy Invariants", () => {
     it("enforces safe search_path = public, pg_temp on both SECURITY DEFINER functions", () => {

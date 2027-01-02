@@ -220,7 +220,7 @@ describe("Financial Parser & Automation Overhaul Suite", () => {
                       table === "recurring_rules"
                         ? [{ id: "r1", title: "Rent", amount: 25000, frequency: "monthly", next_run_date: "2026-12-01", is_active: true }]
                         : table === "statement_attachment_jobs"
-                        ? [{ id: "j1", file_name: "hdfc.pdf", detected_bank: "HDFC", status: "FAILED", error_code: "PASSWORD_REQUIRED" }]
+                        ? [{ id: "j1", filename: "cams_cas.pdf", bank_name: "CAMS_CAS", status: "FAILED", error_code: "PASSWORD_REQUIRED" }]
                         : [],
                     count: 0,
                     error: null,
@@ -240,11 +240,11 @@ describe("Financial Parser & Automation Overhaul Suite", () => {
       expect(res.status).toBe(200);
 
       const json = await res.json();
-      expect(json.automation.statements.supportedBanks).toContain("HDFC Bank");
-      expect(json.automation.statements.supportedBanks).toContain("Kotak Mahindra Bank");
+      expect(json.automation.statements.supportedBanks).toContain("CAMS / KFintech CAS");
+      expect(json.automation.statements.supportedBanks).toContain("NSDL / CDSL eCAS");
       expect(json.automation.recurring.activeCount).toBe(1);
       expect(json.automation.pendingAttachments.passwordRequiredCount).toBe(1);
-      expect(json.automation.pendingAttachments.banksRequiringPassword).toContain("HDFC");
+      expect(json.automation.pendingAttachments.banksRequiringPassword).toContain("CAMS_CAS");
     });
   });
 });

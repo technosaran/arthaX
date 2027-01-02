@@ -366,7 +366,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
       noticeMessage:
         scope === "investments"
           ? "Encrypted CAS statement(s) were detected in your email. Enter the decryption password below to unlock and parse your holdings."
-          : "Encrypted bank statement(s) were detected in your email. Enter the decryption password below to unlock and import transactions.",
+          : "Encrypted statement(s) were detected in your email. Enter the decryption password below to unlock and import.",
     });
   }, [state.passwordRequiredJobs, state.passwordHints, scope]);
 
@@ -384,7 +384,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
           setShowConnectPrompt(true);
           showToast(
             "Connect Gmail First",
-            "Connect your Gmail account to auto-discover and parse CAS, broker CSV, and bank statements.",
+            "Connect Gmail to sync transaction alert emails and auto-discover CAS & broker investment statements.",
             "info"
           );
         }
@@ -542,7 +542,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
               "success"
             );
           } else if (!isSilent) {
-            showToast("Email Scan Complete", "No new bank statements or transaction alerts found in your Gmail.", "info");
+            showToast("Email Scan Complete", "No new CAS statements or transaction alerts found in your Gmail.", "info");
           }
         }
       } catch (err) {
@@ -774,7 +774,11 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
   const hasQuarantinedBanner =
     scope === "investments" && quarantinedInvestments.length > 0 && !snoozed.quarantined;
   const hasOtherPending = otherPendingJobs.length > 0 && !snoozed.pending_error;
-  const isExpired = gmailConnected && gmailSyncStatus === "EXPIRED" && !snoozed.expired;
+  const isExpired = scope === "investments" && gmailConnected && gmailSyncStatus === "EXPIRED" && !snoozed.expired;
+
+  if (scope !== "investments") {
+    return null;
+  }
 
   if (!hasPasswordBanner && !hasQuarantinedBanner && !hasOtherPending && !isExpired && !showConnectPrompt) {
     return <StatementPasswordModal {...passwordModalProps} />;
@@ -1039,10 +1043,10 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
           <div className="space-y-1">
             <div className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
               <ShieldCheck size={14} />
-              <span>Connect Gmail for Automatic Statement Parsing</span>
+              <span>Connect Gmail for Automatic CAS &amp; Broker Sync</span>
             </div>
             <p className="text-xs text-[var(--app-muted)]">
-              Statements (NSDL/CDSL e-CAS, CAMS/KFintech CAS, Zerodha/Groww CSV, and bank e-statements) are discovered and parsed automatically from your email — no manual upload required.
+              Investment statements (NSDL/CDSL e-CAS, CAMS/KFintech CAS, Zerodha/Groww CSV) and transaction alerts sync from your email automatically.
             </p>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">

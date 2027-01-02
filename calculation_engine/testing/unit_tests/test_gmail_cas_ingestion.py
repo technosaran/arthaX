@@ -5,7 +5,7 @@ Unit tests for Gmail CAS auto-sync discovery, routing, and family PAN guard.
 from unittest.mock import patch
 import pymupdf
 
-from calculation_engine.bank_ingestion.gmail_service import (
+from calculation_engine.gmail_ingestion.gmail_service import (
     GmailStatementIngestor,
     evaluate_pan_match,
     pan_matches_masked,
@@ -239,7 +239,7 @@ def test_sync_statements_reports_detected_cas_password_required():
 
 
 def test_is_investment_cas_email_routes_broker_csv_and_skips_funds_pdf():
-    from calculation_engine.bank_ingestion.gmail_service import is_investment_cas_email
+    from calculation_engine.gmail_ingestion.gmail_service import is_investment_cas_email
 
     assert is_investment_cas_email("reportsmailer@zerodha.net", "Tradebook report", "tradebook-eq.csv") is True
     assert is_investment_cas_email("noreply@groww.in", "Holdings Statement", "holdings.csv") is True

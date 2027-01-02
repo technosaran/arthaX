@@ -17,6 +17,7 @@ import {
   Pencil,
   Trash2,
   TrendingUp,
+  Plus,
 } from "lucide-react";
 
 const REFERENCE_BENCHMARKS = [
@@ -896,6 +897,15 @@ export default function MutualFundsSection() {
         icon={<Coins className="text-[#387ED1]" size={26} />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={() => setMfTradeModalOpen(true)}
+              title="Record manual MF Purchase, Redemption, Switch or Dividend"
+            >
+              Record Order
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -2145,6 +2155,7 @@ export default function MutualFundsSection() {
           </div>
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border)]">
             <Button variant="ghost" size="sm" type="button" onClick={() => setMfTradeModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" type="submit" loading={savingMfTrade}>Record Order</Button>
           </div>
         </form>
       </Modal>

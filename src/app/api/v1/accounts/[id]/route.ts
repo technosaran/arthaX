@@ -67,7 +67,6 @@ interface AccountInspection {
     last_four: string | null;
   };
   linkedTransfersCount: number;
-  linkedStatementsCount: number;
 }
 
 async function inspectAccountAndLinks(
@@ -122,36 +121,17 @@ async function inspectAccountAndLinks(
     };
   }
 
-  const [transfersCountRes, statementsCountRes] = await Promise.all([
-    supabaseAdmin
-      .from("transfers")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .or(`from_account_id.eq.${accountId},to_account_id.eq.${accountId}`),
-    supabaseAdmin
-      .from("bank_statements")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .eq("account_id", accountId),
-  ]);
+  const transfersCountRes = await supabaseAdmin
+    .from("transfers")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", userId)
+    .or(`from_account_id.eq.${accountId},to_account_id.eq.${accountId}`);
 
   if (transfersCountRes.error) {
     logger.error("Failed to check linked transfers", "AccountByIdAPI", { error: transfersCountRes.error.message });
     return {
       errorResponse: apiError(
         "Failed to check linked transfers.",
-        "DATABASE_ERROR",
-        500,
-        undefined,
-        req
-      ),
-    };
-  }
-  if (statementsCountRes.error) {
-    logger.error("Failed to check linked statements", "AccountByIdAPI", { error: statementsCountRes.error.message });
-    return {
-      errorResponse: apiError(
-        "Failed to check linked statements.",
         "DATABASE_ERROR",
         500,
         undefined,
@@ -170,7 +150,6 @@ async function inspectAccountAndLinks(
         last_four: account.last_four ?? null,
       },
       linkedTransfersCount: transfersCountRes.count ?? 0,
-      linkedStatementsCount: statementsCountRes.count ?? 0,
     },
   };
 }
@@ -182,13 +161,12 @@ export const GET = createApiRoute<unknown, { id: string }>({
     const inspected = await inspectAccountAndLinks(userId!, params?.id, req, requestId);
     if (inspected.errorResponse) return inspected.errorResponse;
 
-    const { account, linkedTransfersCount, linkedStatementsCount } = inspected.data!;
+    const { account, linkedTransfersCount } = inspected.data!;
     return apiSuccess(
       {
         accountId: account.id,
         accountName: account.name,
         linkedTransfersCount,
-        linkedStatementsCount,
       },
       undefined,
       200,
@@ -204,32 +182,19 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
     const inspected = await inspectAccountAndLinks(userId!, params?.id, req, requestId);
     if (inspected.errorResponse) return inspected.errorResponse;
 
-    const { account, linkedTransfersCount, linkedStatementsCount } = inspected.data!;
+    const { account, linkedTransfersCount } = inspected.data!;
     const accountId = account.id;
     const force = query.get("force") === "true";
 
-    if ((linkedTransfersCount > 0 || linkedStatementsCount > 0) && !force) {
-      const parts: string[] = [];
-      if (linkedTransfersCount > 0) {
-        parts.push(
-          `${linkedTransfersCount} internal transfer ${linkedTransfersCount === 1 ? "record" : "records"}`
-        );
-      }
-      if (linkedStatementsCount > 0) {
-        parts.push(
-          `${linkedStatementsCount} imported bank ${linkedStatementsCount === 1 ? "statement" : "statements"}`
-        );
-      }
-
+    if (linkedTransfersCount > 0 && !force) {
       return apiError(
-        `Cannot remove "${account.name}" without confirmation because it is linked to ${parts.join(" and ")}.`,
+        `Cannot remove "${account.name}" without confirmation because it is linked to ${linkedTransfersCount} internal transfer ${linkedTransfersCount === 1 ? "record" : "records"}.`,
         "LINKED_RECORDS_EXIST",
         409,
         {
           accountId,
           accountName: account.name,
           linkedTransfersCount,
-          linkedStatementsCount,
         },
         req
       );
@@ -237,7 +202,6 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
 
     // 4. Attempt single-transaction atomic deletion via PostgreSQL RPC
     let clearedTransfers = linkedTransfersCount;
-    let clearedStatements = linkedStatementsCount;
     let deletedViaRpc = false;
 
     try {
@@ -253,7 +217,6 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
       if (!rpcError && rpcData?.success) {
         deletedViaRpc = true;
         clearedTransfers = Number(rpcData.cleared_transfers ?? linkedTransfersCount);
-        clearedStatements = Number(rpcData.cleared_statements ?? linkedStatementsCount);
       } else if (rpcError && !isMissingRpcError(rpcError)) {
         logger.error("Atomic account deletion RPC failed", "AccountsAPI", rpcError, {
           userId,
@@ -354,7 +317,6 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
             type: account.type,
             balance: account.balance,
             cleared_transfers: clearedTransfers,
-            cascaded_statements: clearedStatements,
           },
           performed_by: userId!,
         });
@@ -384,7 +346,6 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
         deletedAccountId: accountId,
         accountName: account.name,
         clearedTransfers,
-        clearedStatements,
       },
       undefined,
       200,

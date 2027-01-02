@@ -6,7 +6,7 @@ Verification suite for ArthaX 2027 Product Evolution:
 - WealthModulesEngine (Real Estate, Insurance HLV, Retirement EPF/PPF/NPS)
 - CreditCardStatementAdapter & pure-Python XLSX reader + formula sanitization
 - Security & calculation consistency fixes (PortfolioEngine undated/DRIP, RiskAllocationEngine sleeve detection,
-  TaxEngine post-setoff 87A, extract_client_ip Render XFF precedence, StatementMetadata.account_holder_name)
+  TaxEngine post-setoff 87A, extract_client_ip trusted-proxy XFF precedence, StatementMetadata.account_holder_name)
 """
 
 import io
@@ -18,9 +18,6 @@ from starlette.requests import Request
 from api.index import app
 from calculation_engine.api.auth import create_service_delegation_token
 from calculation_engine.api.rate_limit import extract_client_ip
-from calculation_engine.bank_ingestion import parser_registry
-from calculation_engine.bank_ingestion.credit_card_adapter import CreditCardStatementAdapter
-from calculation_engine.bank_ingestion.models import StatementMetadata
 from calculation_engine.modules.fixed_income_engine import FixedIncomeEngine, calculate_accrued_interest, solve_bond_ytm
 from calculation_engine.modules.health_score_engine import HealthScoreEngine
 from calculation_engine.modules.portfolio_engine import PortfolioEngine
@@ -253,39 +250,19 @@ def test_wealth_modules_real_estate_insurance_retirement():
     assert len(ret_res["drawdown_schedule"]) == 27
 
 
-def test_xlsx_statement_ingestion_and_credit_card_adapter():
-    # 1. XLSX workbook with serial date (46023 = 2026-01-01) and CSV formula injection string
-    xlsx_bytes = _build_minimal_xlsx([
-        ["HDFC Bank Statement", "", "", "", ""],
-        ["Opening Balance: 10000.00", "", "", "", ""],
-        ["Date", "Narration", "Debit", "Credit", "Balance"],
-        ["46023", "=CMD|calc", "1000.00", "", "9000.00"],
-        ["46024", "Salary Credit", "", "5000.00", "14000.00"],
-    ])
-    parsed = parser_registry.parse_statement(xlsx_bytes, "hdfc_jan2026.xlsx")
-    assert parsed.success is True
-    assert len(parsed.transactions) == 2
-    assert not parsed.transactions[0].original_narration.startswith("=")  # formula injection stripped/sanitized
-    assert "CMD|calc" in parsed.transactions[0].original_narration
+def test_xlsx_reader_sanitizes_formula_injection_and_serial_dates():
+    from calculation_engine.investment_ingestion.xlsx_reader import convert_xlsx_to_csv_bytes
 
-    # 2. Credit Card CSV adapter with TAD/MAD liability equation
-    cc_csv = (
-        "HDFC Credit Card Statement\n"
-        "Previous Balance: 5000.00\n"
-        "Total Amount Due: 8500.00\n"
-        "Minimum Amount Due: 425.00\n"
-        "Payment Due Date: 2026-02-15\n"
-        "Date,Description,Amount,Type\n"
-        "2026-01-05,Amazon India,4500.00,DR\n"
-        "2026-01-10,Bill Payment Thank You,1000.00,CR\n"
-    ).encode("utf-8")
-    cc_adapter = CreditCardStatementAdapter()
-    assert cc_adapter.can_parse(cc_csv, "hdfc_credit_card.csv") is True
-    cc_res = cc_adapter.parse(cc_csv, "hdfc_credit_card.csv")
-    assert cc_res.success is True
-    assert cc_res.metadata.account_type == "CREDIT_CARD"
-    assert cc_res.validation.calculated_closing_balance == Decimal("8500.00")
-    assert cc_res.raw_metadata["minimum_amount_due"] == "425.00"
+    xlsx_bytes = _build_minimal_xlsx([
+        ["Date", "Symbol", "ISIN", "Qty", "Price"],
+        ["46023", "=CMD|calc", "INE009A01021", "10", "1500.00"],
+    ])
+    csv_bytes, meta = convert_xlsx_to_csv_bytes(xlsx_bytes)
+    csv_text = csv_bytes.decode("utf-8")
+    assert meta["rows_parsed"] == 2
+    assert "2026-01-01" in csv_text
+    assert "=CMD|calc" not in csv_text
+    assert "CMD|calc" in csv_text
 
 
 def test_calculation_and_security_consistency_fixes(monkeypatch):
@@ -322,19 +299,8 @@ def test_calculation_and_security_consistency_fixes(monkeypatch):
     # +20000 LTCG offset by -20000 LTCL -> net 0 LTCG, 87A rebate remains intact on normal tax
     assert t_res["regimeComparison"]["newRegime"]["taxAfterRebate"] == 0.0
 
-    # 4. StatementMetadata has account_holder_name attribute
-    meta = StatementMetadata(
-        bank_name="HDFC",
-        statement_period_start="2026-01-01",
-        statement_period_end="2026-01-31",
-        opening_balance=Decimal("1000.00"),
-        closing_balance=Decimal("1000.00"),
-        account_holder_name="Aarav Sharma",
-    )
-    assert meta.account_holder_name == "Aarav Sharma"
-
-    # 5. Render extract_client_ip prefers XFF public hop over spoofed x-real-ip
-    monkeypatch.setenv("RENDER", "true")
+    # 4. Trusted-proxy extract_client_ip prefers XFF public hop over spoofed x-real-ip
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
     scope = {
         "type": "http",
         "headers": [

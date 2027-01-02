@@ -6,7 +6,6 @@ import * as authHelper from "@/utils/auth";
 import * as recurringRoute from "@/app/api/v1/recurring/route";
 import * as transfersRoute from "@/app/api/v1/transfers/route";
 import * as transactionsRoute from "@/app/api/v1/transactions/route";
-import * as statementsRoute from "@/app/api/v1/statements/route";
 import { formatIndianCurrency } from "../mobile/src/engine/currency";
 import {
   createFinancialService,
@@ -287,51 +286,6 @@ describe("new REST endpoints (/recurring, /transfers, /transactions PATCH, /stat
       p_transfer_id: "44444444-4444-4444-8444-444444444444",
       p_user_id: userId,
     });
-  });
-
-  it("deletes a statement record via DELETE /api/v1/statements", async () => {
-    vi.spyOn(authHelper, "getAuthenticatedUser").mockResolvedValueOnce({
-      user: { id: userId } as never,
-      userId,
-      error: null,
-    });
-
-    const stmtId = "55555555-5555-4555-8555-555555555555";
-    const selectChain: Record<string, unknown> = {
-      select: vi.fn().mockReturnThis(),
-      eq: vi.fn().mockReturnThis(),
-      maybeSingle: vi.fn().mockResolvedValueOnce({
-        data: { id: stmtId, file_name: "hdfc.pdf", account_id: null },
-        error: null,
-      }),
-    };
-    const deleteChain: Record<string, unknown> = {
-      delete: vi.fn().mockReturnThis(),
-      eq: vi.fn().mockReturnThis(),
-    };
-    let eqCount = 0;
-    (deleteChain.eq as ReturnType<typeof vi.fn>).mockImplementation(() => {
-      eqCount += 1;
-      if (eqCount >= 2) return Promise.resolve({ error: null });
-      return deleteChain;
-    });
-
-    vi.spyOn(getSupabaseAdmin(), "from")
-      .mockReturnValueOnce(selectChain as never)
-      .mockReturnValueOnce(deleteChain as never);
-    vi.spyOn(getSupabaseAdmin(), "rpc").mockResolvedValueOnce({
-      data: null,
-      error: { code: "PGRST202", message: "Could not find the function fn_delete_bank_statement_atomic" },
-    } as never);
-
-    const req = new NextRequest(`http://localhost:3000/api/v1/statements?id=${stmtId}`, {
-      method: "DELETE",
-    });
-    const res = await statementsRoute.DELETE(req);
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.success).toBe(true);
-    expect(json.data.deletedStatementId).toBe(stmtId);
   });
 });
 

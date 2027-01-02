@@ -145,7 +145,7 @@ describe("Account Card Protection & Deletion Suite", () => {
       expect(body.success).toBe(true);
       expect(body.data.accountId).toBe(ICICI_ID);
       expect(body.data.linkedTransfersCount).toBe(2);
-      expect(body.data.linkedStatementsCount).toBe(0);
+      expect(body.data.linkedStatementsCount).toBeUndefined();
       expect(mockedSupabase.rpc).not.toHaveBeenCalled();
     });
   });
@@ -269,7 +269,7 @@ describe("Account Card Protection & Deletion Suite", () => {
       expect(body.success).toBe(false);
       expect(body.error.code).toBe("LINKED_RECORDS_EXIST");
       expect(body.error.details.linkedTransfersCount).toBe(2);
-      expect(body.error.details.linkedStatementsCount).toBe(0);
+      expect(body.error.details.linkedStatementsCount).toBeUndefined();
       expect(mockedSupabase.rpc).not.toHaveBeenCalled();
     });
 

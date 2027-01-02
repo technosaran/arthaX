@@ -12,7 +12,6 @@ from calculation_engine.intelligence.ml_classifier import ml_classifier
 from calculation_engine.intelligence.models import TransactionClassificationInput
 from calculation_engine.intelligence.recurring_predictor import predict_recurring_subscriptions
 from calculation_engine.modules.portfolio_engine import PortfolioEngine
-from calculation_engine.bank_ingestion.gemini_pdf_fallback import try_gemini_pdf_fallback
 from api.index import calculate_runway_logic, detect_anomalies_logic
 
 
@@ -198,51 +197,6 @@ def test_portfolio_engine_emits_allocation_concentration_and_tax_harvesting_sign
     assert Decimal(harvest["ltcg_unrealized_gains"]) == Decimal("30000.00")
     assert Decimal(harvest["ltcg_125k_exemption_harvestable"]) == Decimal("30000.00")
     assert Decimal(harvest["stcl_harvestable_losses"]) == Decimal("3000.00")
-
-
-def test_gemini_pdf_fallback_validates_math_and_blocks_discrepancy():
-    import pymupdf
-
-    pdf = pymupdf.open()
-    page = pdf.new_page()
-    page.insert_text((72, 72), "Scanned Statement Mock")
-    pdf_bytes = pdf.tobytes()
-    pdf.close()
-
-    mock_json_valid = {
-        "bank_name": "HDFC",
-        "period_start": "2026-11-01",
-        "period_end": "2026-11-30",
-        "opening_balance": 10000.0,
-        "closing_balance": 9550.0,
-        "transactions": [
-            {"date": "2026-11-05", "direction": "DEBIT", "amount": 450.0, "narration": "UPI SWIGGY", "reference": "123"}
-        ],
-    }
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.json.return_value = {
-        "candidates": [{"content": {"parts": [{"text": __import__("json").dumps(mock_json_valid)}]}}]
-    }
-
-    with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}), patch("httpx.Client") as mock_client:
-        mock_client.return_value.__enter__.return_value.post.return_value = mock_resp
-        res_ok = try_gemini_pdf_fallback(pdf_bytes, "scan.pdf", "hash1")
-        assert res_ok is not None
-        assert res_ok.validation_passed is True
-        assert res_ok.import_eligible is True
-        assert res_ok.reconciliation_status == "RECONCILED"
-
-        # Now corrupt closing balance to verify strict mathematical gating rejects silent import
-        mock_json_bad = dict(mock_json_valid, closing_balance=9999.0)
-        mock_resp.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": __import__("json").dumps(mock_json_bad)}]}}]
-        }
-        res_bad = try_gemini_pdf_fallback(pdf_bytes, "scan.pdf", "hash2")
-        assert res_bad is not None
-        assert res_bad.validation_passed is False
-        assert res_bad.import_eligible is False
-        assert res_bad.reconciliation_status == "REVIEW_REQUIRED"
 
 
 def test_ml_classifier_abstains_on_personal_p2p_names_and_predicts_insurance_emi():

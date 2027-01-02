@@ -518,7 +518,7 @@ export default memo(function WealthIntelligencePanel({
           icon={<Upload size={13} />}
           onClick={() => setUploadOpen(true)}
         >
-          Upload Statement
+          Upload CAS / Broker
         </Button>
       </div>
 

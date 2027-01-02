@@ -34,15 +34,6 @@ vi.mock("@/utils/redis", () => ({
   },
 }));
 
-vi.mock("@/utils/transfers", () => ({
-  reconcileInternalTransfers: vi.fn().mockResolvedValue({
-    success: true,
-    transfersReconciled: 0,
-    expensesCleaned: 0,
-    incomeCleaned: 0,
-  }),
-}));
-
 vi.mock("@/utils/rateLimit", () => ({
   rateLimit: vi.fn().mockResolvedValue({ success: true }),
 }));
@@ -339,13 +330,23 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
               updated_at: "2026-12-13T04:00:00Z",
             },
             {
-              id: "33333333-3333-4333-8333-333333333333",
-              filename: "mystery.pdf",
-              bank_name: "HDFC",
+              id: "job-legacy-bank",
+              filename: "Email_Statement.pdf",
+              bank_name: "SBI",
               status: "FAILED",
               error_code: "UNSUPPORTED_FORMAT",
               error_message: "Unsupported format",
               metadata: {},
+              updated_at: "2026-12-13T03:30:00Z",
+            },
+            {
+              id: "33333333-3333-4333-8333-333333333333",
+              filename: "cdsl_cas_failed.pdf",
+              bank_name: "CDSL e-CAS",
+              status: "FAILED",
+              error_code: "UNSUPPORTED_FORMAT",
+              error_message: "Unsupported format",
+              metadata: { is_cas: true },
               updated_at: "2026-12-13T03:00:00Z",
             },
           ],

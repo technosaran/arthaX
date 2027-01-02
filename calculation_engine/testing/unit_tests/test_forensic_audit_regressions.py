@@ -27,19 +27,6 @@ from calculation_engine.investment_ingestion.broker_csv_adapter import _parse_is
 from calculation_engine.intelligence.upi_parser import parse_upi_narration
 from calculation_engine.intelligence.classifier import TransactionClassifier, TransactionClassificationInput
 from calculation_engine.intelligence.transfer_matcher import evaluate_transfer_evidence
-from calculation_engine.bank_ingestion.base_adapter import BaseBankAdapter, ParsedTransactionItem
-from calculation_engine.bank_ingestion.generic_pdf_adapter import GenericPdfBankAdapter
-
-
-class _DummyBankAdapter(BaseBankAdapter):
-    BANK_NAME = "TEST"
-    PARSER_VERSION = "1.0.0"
-
-    def can_parse(self, content: bytes, filename: str) -> bool:
-        return True
-
-    def parse(self, content: bytes, filename: str, passwords=None):
-        raise NotImplementedError
 
 
 def test_currency_and_strict_decimal_validation():
@@ -209,38 +196,3 @@ def test_ingestion_classification_and_transfer_matcher_fixes():
     )
     assert is_match is False
     assert "Mismatched" in reason
-
-
-def test_base_adapter_blocks_unverified_row0_guess_and_generic_2_token_line():
-    adapter = _DummyBankAdapter()
-    tx1 = ParsedTransactionItem(
-        transaction_date=date(2026, 12, 1),
-        value_date=date(2026, 12, 1),
-        amount=Decimal("500.00"),
-        direction="DEBIT",
-        original_narration="TRANSFER SOMETHING",
-        normalized_narration="TRANSFER SOMETHING",
-        balance_after_transaction=Decimal("1000.00"),
-        direction_confidence=0.80,
-        requires_review=False,
-    )
-    tx2 = ParsedTransactionItem(
-        transaction_date=date(2026, 12, 2),
-        value_date=date(2026, 12, 2),
-        amount=Decimal("200.00"),
-        direction="DEBIT",
-        original_narration="UPI/DR/123456789012/STORE/store@ybl",
-        normalized_narration="UPI/DR/123456789012/STORE/store@ybl",
-        balance_after_transaction=Decimal("800.00"),
-        direction_confidence=1.0,
-        requires_review=False,
-    )
-    res = adapter.finalize_statement_parse(filename="s.pdf", file_hash="h1", transactions=[tx1, tx2])
-    assert res.validation.opening_balance_source == "UNVERIFIED"
-    assert res.validation.reconciliation_tier == "REVIEW_REQUIRED"
-
-    g = GenericPdfBankAdapter()
-    item = g._finalize_generic_tx({"date": date(2026, 12, 1), "raw_idx": 1, "has_leading_date": False, "lines": ["SALARY 5000.00"]})
-    assert item is not None
-    assert item.normalized_narration == "SALARY"
-    assert item.direction == "CREDIT"

@@ -39,7 +39,7 @@ import { callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 import { resolvePythonExecutable } from "@/utils/pythonService";
 import { rateLimit, checkAndSetIdempotencyStrict, resetRateLimitRedisCooldownForTest } from "@/utils/rateLimit";
 import { invalidateUserL1Cache, getTenantVersionedCache } from "@/utils/tenantCache";
-import { POST as postFamilyReconcile } from "@/app/api/v1/family/reconcile/route";
+import { GET as getFamily } from "@/app/api/v1/family/route";
 
 vi.mock("@/utils/auth", () => ({
   getAuthenticatedUser: mocks.getAuthenticatedUser,
@@ -185,6 +185,7 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
         return {
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockReturnThis(),
+          order: vi.fn().mockReturnThis(),
           then: (resolve: (v: unknown) => void) =>
             Promise.resolve({ data: [{ id: "m1", name: "Spouse", phone: "9876543210" }], error: null }).then(resolve),
         };
@@ -192,6 +193,9 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
       return {
         select: vi.fn().mockReturnThis(),
         eq: vi.fn().mockReturnThis(),
+        or: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        range: vi.fn().mockReturnThis(),
         limit: vi.fn().mockReturnThis(),
         in: vi.fn().mockReturnThis(),
         maybeSingle: vi.fn().mockResolvedValue({ data: null, error: { message: "db error" } }),
@@ -209,12 +213,10 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     });
     expect(idem).toBe("unavailable");
 
-    const req = new NextRequest("http://localhost:3000/api/v1/family/reconcile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
-      body: JSON.stringify({}),
+    const req = new NextRequest("http://localhost:3000/api/v1/family", {
+      method: "GET",
     });
-    const res = await postFamilyReconcile(req);
+    const res = await getFamily(req);
     expect(res.status).toBe(500);
   });
 

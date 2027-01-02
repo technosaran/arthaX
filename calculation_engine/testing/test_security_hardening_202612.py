@@ -38,11 +38,6 @@ from calculation_engine.api.rate_limit import (
     reset_rate_limiter_for_testing,
 )
 from calculation_engine.audit import calculation_logger
-from calculation_engine.bank_ingestion import generic_csv_adapter
-from calculation_engine.bank_ingestion.generic_csv_adapter import (
-    GenericCsvBankAdapter,
-    MAX_CSV_ROWS,
-)
 import python_service.main as py_main
 
 
@@ -185,7 +180,6 @@ def test_preauth_ip_rate_limit_middleware_offloads_redis_off_event_loop(monkeypa
 
 
 def test_fastapi_rate_limiting_across_expensive_and_calculation_routes(monkeypatch):
-    monkeypatch.setenv("ARTHAX_RATE_LIMIT_STATEMENTS_PARSE_MAX", "2")
     monkeypatch.setenv("ARTHAX_RATE_LIMIT_INVESTMENTS_PARSE_MAX", "2")
     monkeypatch.setenv("ARTHAX_RATE_LIMIT_GMAIL_SYNC_MAX", "2")
     monkeypatch.setenv("ARTHAX_RATE_LIMIT_GOALS_MAX", "2")
@@ -193,11 +187,11 @@ def test_fastapi_rate_limiting_across_expensive_and_calculation_routes(monkeypat
 
     client = TestClient(app)
 
-    # 1. /statements/parse shares bucket across /api and /api/py prefixes
+    # 1. /investments/parse-statement shares bucket across /api and /api/py prefixes
     bad_b64_payload = {"filename": "stmt.csv", "content_base64": "not-valid-base64!!!"}
-    r1 = client.post("/api/statements/parse", json=bad_b64_payload)
-    r2 = client.post("/api/py/statements/parse", json=bad_b64_payload)
-    r3 = client.post("/api/statements/parse", json=bad_b64_payload)
+    r1 = client.post("/api/investments/parse-statement", json=bad_b64_payload)
+    r2 = client.post("/api/py/investments/parse-statement", json=bad_b64_payload)
+    r3 = client.post("/api/investments/parse-statement", json=bad_b64_payload)
     assert r1.status_code == 400
     assert r2.status_code == 400
     assert r3.status_code == 429
@@ -205,12 +199,7 @@ def test_fastapi_rate_limiting_across_expensive_and_calculation_routes(monkeypat
     assert r3.headers["X-RateLimit-Limit"] == "2"
     assert r3.headers["X-RateLimit-Remaining"] == "0"
 
-    # 2. /investments/parse-statement is throttled
-    assert client.post("/api/investments/parse-statement", json=bad_b64_payload).status_code == 400
-    assert client.post("/api/py/investments/parse-statement", json=bad_b64_payload).status_code == 400
-    assert client.post("/api/investments/parse-statement", json=bad_b64_payload).status_code == 429
-
-    # 3. /statements/gmail/sync is throttled (ValueError on empty/invalid token -> 400, then 429)
+    # 2. /statements/gmail/sync is throttled (ValueError on empty/invalid token -> 400, then 429)
     gmail_payload = {"access_token": ""}
     assert client.post("/api/statements/gmail/sync", json=gmail_payload).status_code in (400, 500)
     assert client.post("/api/statements/gmail/sync", json=gmail_payload).status_code in (400, 500)
@@ -313,8 +302,6 @@ def test_python_service_reload_defaults_false_in_prod(monkeypatch):
 
 
 def test_python_service_host_and_port_ignore_nextjs_dev_port(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
-    monkeypatch.delenv("RENDER_SERVICE_ID", raising=False)
     monkeypatch.delenv("PYTHON_SERVICE_HOST", raising=False)
     monkeypatch.delenv("PYTHON_SERVICE_PORT", raising=False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
@@ -332,59 +319,25 @@ def test_python_service_host_and_port_ignore_nextjs_dev_port(monkeypatch):
     monkeypatch.setenv("PYTHON_SERVICE_PORT", "8123")
     assert py_main.resolve_service_port() == 8123
 
-    # Render/production still honors platform PORT and 0.0.0.0
+    # Production still honors platform PORT and 0.0.0.0
     monkeypatch.delenv("PYTHON_SERVICE_PORT", raising=False)
-    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("ARTHAX_ENV", "production")
+    monkeypatch.setenv("NODE_ENV", "production")
     monkeypatch.setenv("PORT", "10000")
     assert py_main.resolve_service_host() == "0.0.0.0"
     assert py_main.resolve_service_port() == 10000
 
 
 # ---------------------------------------------------------------------------
-# 4. GenericCsvBankAdapter Row Cap & Formula Neutralization
+# 4. XLSX Cell Sanitization & Audit Spool
 # ---------------------------------------------------------------------------
-def test_generic_csv_adapter_neutralizes_formula_injection_prefixes():
-    csv_payload = (
-        "Opening Balance: 10000.00\n"
-        "Txn Date,Narration,Reference,Debit,Credit,Balance\n"
-        "01/11/2026,=CMD|'/C calc'!A0,=HYPERLINK(\"http://evil\"),500.00,,9500.00\n"
-        "02/11/2026,+SUM(1+1),+cmd|calc,100.00,,9400.00\n"
-        "03/11/2026,-2+3+cmd,-REF100,,1000.00,10400.00\n"
-        "04/11/2026,@SUM(A1:A2),@REF200,200.00,,10200.00\n"
-        '05/11/2026,\t=1+1,"\r=2+2",200.00,,10000.00\n'
-    ).encode("utf-8")
+def test_xlsx_cell_sanitizer_neutralizes_formula_injection_prefixes():
+    from calculation_engine.investment_ingestion.xlsx_reader import _sanitize_csv_cell
 
-    res = GenericCsvBankAdapter().parse(csv_payload, "generic_formulas.csv")
-    assert res.parsing_success is True
-    assert len(res.transactions) == 5
-
-    dangerous_prefixes = ("=", "+", "-", "@", "\t", "\r")
-    for tx in res.transactions:
-        assert not tx.original_narration.startswith(dangerous_prefixes)
-        assert not tx.normalized_narration.startswith(dangerous_prefixes)
-        if tx.transaction_reference:
-            assert not tx.transaction_reference.startswith(dangerous_prefixes)
-        for raw_cell in tx.raw_metadata["raw_row"]:
-            assert not str(raw_cell).startswith(dangerous_prefixes)
-
-    assert res.transactions[0].amount == Decimal("500.00")
-    assert res.transactions[0].original_narration.startswith("CMD")
-
-
-def test_generic_csv_adapter_enforces_max_row_count_cap(monkeypatch):
-    assert MAX_CSV_ROWS == 50_000
-    monkeypatch.setattr(generic_csv_adapter, "MAX_CSV_ROWS", 5)
-
-    rows = ["Txn Date,Narration,Debit,Credit,Balance"]
-    for i in range(6):
-        rows.append(f"0{i + 1}/11/2026,Coffee {i + 1},100.00,,{9900 - i * 100}.00")
-    csv_bytes = ("\n".join(rows)).encode("utf-8")
-
-    res = GenericCsvBankAdapter().parse(csv_bytes, "too_many_rows.csv")
-    assert res.success is False
-    assert res.transactions == []
-    assert "ROW_LIMIT_EXCEEDED" in res.errors
-    assert any("maximum allowed limit" in err for err in res.errors)
+    for dangerous in ("=CMD|'/C calc'!A0", "+SUM(1+1)", "@SUM(A1:A2)", "\t=1+1", "\r=2+2"):
+        cleaned = _sanitize_csv_cell(dangerous)
+        assert not cleaned.startswith(("=", "+", "-", "@", "\t", "\r"))
+    assert _sanitize_csv_cell("-125.50") == "-125.50"
 
 
 # ---------------------------------------------------------------------------
@@ -660,7 +613,7 @@ def test_sensitive_rate_limit_policies_fail_closed_when_redis_errors(monkeypatch
     from calculation_engine.api import rate_limit as rl_mod
 
     gmail_policy = rl_mod.resolve_rate_limit_policy("/api/py/statements/gmail/sync")
-    parse_policy = rl_mod.resolve_rate_limit_policy("/api/py/statements/parse")
+    parse_policy = rl_mod.resolve_rate_limit_policy("/api/py/investments/parse-statement")
     calc_policy = rl_mod.resolve_rate_limit_policy("/api/py/calculations/expenses")
     assert gmail_policy.fail_closed_when_redis_unavailable is True
     assert parse_policy.fail_closed_when_redis_unavailable is True
@@ -863,8 +816,8 @@ def test_distributed_rate_limiter_prod_fail_closed_recovery_and_proxy_ip_hardeni
 
     # 4. Spoofed forwarding headers cannot override real client IP
     monkeypatch.delenv("VERCEL", raising=False)
-    monkeypatch.setenv("RENDER", "true")
-    req_render_spoof = StarletteRequest(
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+    req_proxy_spoof = StarletteRequest(
         {
             "type": "http",
             "method": "POST",
@@ -875,10 +828,10 @@ def test_distributed_rate_limiter_prod_fail_closed_recovery_and_proxy_ip_hardeni
             "client": ("10.0.0.5", 443),
         }
     )
-    assert rl_mod.extract_client_ip(req_render_spoof) == "203.0.113.55"
+    assert rl_mod.extract_client_ip(req_proxy_spoof) == "203.0.113.55"
 
     # Vercel must ignore spoofed X-Forwarded-For when x-vercel-forwarded-for is absent
-    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
     monkeypatch.setenv("VERCEL", "1")
     req_vercel_spoof = StarletteRequest(
         {
@@ -895,13 +848,8 @@ def test_distributed_rate_limiter_prod_fail_closed_recovery_and_proxy_ip_hardeni
 # ---------------------------------------------------------------------------
 # 10. Phase 8A Ingestion Hardening Regression Tests
 # ---------------------------------------------------------------------------
-def test_phase8a_ingestion_csv_row_caps_xxe_ifsc_and_cutoff(monkeypatch):
-    from calculation_engine.bank_ingestion import base_adapter as ba_mod
-    from calculation_engine.bank_ingestion.axis_adapter import AxisBankAdapter
-    from calculation_engine.bank_ingestion.hdfc_adapter import HdfcBankAdapter
-    from calculation_engine.bank_ingestion.icici_adapter import IciciBankAdapter
-    from calculation_engine.bank_ingestion.kotak_adapter import KotakBankAdapter
-    from calculation_engine.bank_ingestion.xlsx_reader import _parse_xml_safe
+def test_phase8a_ingestion_csv_row_caps_xxe_and_cutoff(monkeypatch):
+    from calculation_engine.investment_ingestion.xlsx_reader import _parse_xml_safe
     from calculation_engine.investment_ingestion.broker_csv_adapter import BrokerCsvAdapter
     from calculation_engine.utils.launch_cutoff import enforce_query_after_cutoff
 
@@ -910,48 +858,10 @@ def test_phase8a_ingestion_csv_row_caps_xxe_ifsc_and_cutoff(monkeypatch):
     with pytest.raises(ValueError, match="DOCTYPE"):
         _parse_xml_safe(padded_xml)
 
-    # 2. Missing IFSC is never fabricated in HDFC/ICICI/Axis/Kotak CSV parsing
-    hdfc_csv = (
-        "Date,Narration,Chq/Ref No,Value Dt,Withdrawal Amt,Deposit Amt,Closing Balance\n"
-        "01/11/2026,UPI COFFEE,REF1,01/11/2026,100.00,,9900.00\n"
-    ).encode("utf-8")
-    res_hdfc = HdfcBankAdapter().parse(hdfc_csv, "hdfc_no_ifsc.csv")
-    assert res_hdfc.metadata.ifsc_code is None
-
-    icici_csv = (
-        "Transaction Date,Value Date,Cheque Number,Transaction Remarks,Withdrawal Amount (INR ),Deposit Amount (INR ),Balance (INR )\n"
-        "01/11/2026,01/11/2026,REF1,UPI COFFEE,100.00,,9900.00\n"
-    ).encode("utf-8")
-    res_icici = IciciBankAdapter().parse(icici_csv, "icici_no_ifsc.csv")
-    assert res_icici.metadata.ifsc_code is None
-
-    # 3. Row limit cap enforced across bank & broker CSV adapters
-    monkeypatch.setattr(ba_mod, "MAX_CSV_ROWS", 3)
-    for mod_attr in (
-        "calculation_engine.bank_ingestion.icici_adapter",
-        "calculation_engine.bank_ingestion.axis_adapter",
-        "calculation_engine.bank_ingestion.kotak_adapter",
-        "calculation_engine.investment_ingestion.broker_csv_adapter",
-    ):
-        import importlib
-        mod = importlib.import_module(mod_attr)
-        monkeypatch.setattr(mod, "MAX_CSV_ROWS", 3)
-
-    big_axis = (
-        "Tran Date,Value Date,Transaction Particulars,Chq No,Debit,Credit,Balance\n"
-        + "\n".join(f"0{i}/11/2026,0{i}/11/2026,TX {i},R{i},10.00,,{1000 - i * 10}.00" for i in range(1, 5))
-    ).encode("utf-8")
-    res_axis_big = AxisBankAdapter().parse(big_axis, "axis_big.csv")
-    assert res_axis_big.success is False
-    assert "ROW_LIMIT_EXCEEDED" in res_axis_big.errors
-
-    big_kotak = (
-        "Date,Description,Chq / Ref No,Debit,Credit,Balance\n"
-        + "\n".join(f"0{i}/11/2026,TX {i},R{i},10.00,,{1000 - i * 10}.00" for i in range(1, 5))
-    ).encode("utf-8")
-    res_kotak_big = KotakBankAdapter().parse(big_kotak, "kotak_big.csv")
-    assert res_kotak_big.success is False
-    assert "ROW_LIMIT_EXCEEDED" in res_kotak_big.errors
+    # 2. Row limit cap enforced on broker CSV adapter
+    import importlib
+    mod = importlib.import_module("calculation_engine.investment_ingestion.broker_csv_adapter")
+    monkeypatch.setattr(mod, "MAX_CSV_ROWS", 3)
 
     big_broker = (
         "Instrument,Qty.,Avg. cost,LTP,Cur. val,P&L\n"
@@ -961,9 +871,9 @@ def test_phase8a_ingestion_csv_row_caps_xxe_ifsc_and_cutoff(monkeypatch):
     assert res_broker_big.parsing_success is False
     assert any("maximum allowed limit" in e for e in res_broker_big.errors)
 
-    # 4. launch_cutoff strips older_than:/before: lookback bypass operators
+    # 3. launch_cutoff strips older_than:/before: lookback bypass operators
     monkeypatch.setenv("ENFORCE_LAUNCH_CUTOFF", "1")
-    q = enforce_query_after_cutoff("bank statement older_than:2y before:2025/01/01 newer_than:3y")
+    q = enforce_query_after_cutoff("cas statement older_than:2y before:2025/01/01 newer_than:3y")
     assert "older_than:" not in q.lower()
     assert "before:" not in q.lower()
     assert "newer_than:" not in q.lower()

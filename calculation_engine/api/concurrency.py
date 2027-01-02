@@ -25,7 +25,6 @@ _HEALTH_BYPASS_PATHS: Set[str] = {
 
 _LONG_RUNNING_PATHS: Set[str] = {
     "/api/py/statements/gmail/sync",
-    "/api/py/statements/parse",
     "/api/py/investments/statements/parse",
 }
 

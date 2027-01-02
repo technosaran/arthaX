@@ -13,7 +13,6 @@ import {
   Clock,
   TrendingUp,
   TrendingDown,
-  FileCheck,
   Sparkles,
   RefreshCw,
   Mail,
@@ -40,7 +39,6 @@ export const HubScreen = () => {
     cashFlow,
     budgetPacing,
     taxHarvesting,
-    reconciliation,
     reconciliationIssues,
     notifications,
     unreadNotificationCount,
@@ -139,7 +137,7 @@ export const HubScreen = () => {
         return;
       }
       await refreshData();
-      Alert.alert('Gmail Sync Complete', res.data?.message || 'Statements and bank alerts synced.');
+      Alert.alert('Gmail Sync Complete', res.data?.message || 'CAS statements and transaction alerts synced.');
       return;
     }
 
@@ -351,60 +349,11 @@ export const HubScreen = () => {
           )}
         </Card>
 
-        {/* 3. Bank Statement Balance Reconciliation Checksum */}
-        <Card style={{ marginBottom: 20, padding: 18, borderColor: reconciliation.source === 'UNAVAILABLE' ? 'rgba(245, 158, 11, 0.35)' : reconciliation.isBalanced ? 'rgba(59, 130, 246, 0.3)' : 'rgba(239, 68, 68, 0.5)', borderWidth: 1.5 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <FileCheck size={18} color="#3b82f6" />
-              <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
-                Statement Reconciliation
-              </Text>
-            </View>
-            <Badge
-              label={
-                reconciliation.source === 'UNAVAILABLE'
-                  ? 'Unavailable'
-                  : reconciliation.isBalanced
-                    ? 'Checksum Verified ✓'
-                    : reconciliation.variance !== null && !isPrivacyMasked
-                      ? `Variance ₹${reconciliation.variance}`
-                      : reconciliation.reconciliationStatus || 'Discrepancy'
-              }
-              variant={reconciliation.source === 'UNAVAILABLE' ? 'warning' : reconciliation.isBalanced ? 'credit' : 'debit'}
-              size="sm"
-            />
-          </View>
-
-          <View style={{ backgroundColor: colors.background, borderRadius: 14, padding: 12, borderWidth: 1, borderColor: colors.border }}>
-            {reconciliation.source === 'UNAVAILABLE' ? (
-              <Text style={{ fontSize: 12, color: colors.textSecondary, lineHeight: 18 }}>
-                No server statement reconciliation synced yet. Upload or sync a bank statement to verify balance checksums.
-              </Text>
-            ) : reconciliation.source === 'DEMO' ? (
-              <Text style={{ fontSize: 12, fontFamily: MONO_FONT, color: colors.textSecondary, lineHeight: 20 }}>
-                Opening Balance: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.openingBalance.toLocaleString('en-IN')}`}{'\n'}
-                + Total Credits: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalCredits.toLocaleString('en-IN')}`}{'\n'}
-                - Total Debits:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalDebits.toLocaleString('en-IN')}`}{'\n'}
-                = Calculated:    {isPrivacyMasked ? '₹••••••' : reconciliation.expectedClosing !== null ? `₹${reconciliation.expectedClosing.toLocaleString('en-IN')}` : 'Unavailable'}{'\n'}
-                Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`} ({reconciliation.isBalanced ? 'Balanced 0.00' : isPrivacyMasked ? 'Delta Hidden' : reconciliation.variance !== null ? `Delta: ${reconciliation.variance}` : 'Delta Unavailable'})
-              </Text>
-            ) : (
-              <Text style={{ fontSize: 12, fontFamily: MONO_FONT, color: colors.textSecondary, lineHeight: 20 }}>
-                Opening Balance: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.openingBalance.toLocaleString('en-IN')}`}{'\n'}
-                + Total Credits: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalCredits.toLocaleString('en-IN')}`}{'\n'}
-                - Total Debits:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalDebits.toLocaleString('en-IN')}`}{'\n'}
-                = Calculated:    {isPrivacyMasked ? '₹••••••' : reconciliation.expectedClosing !== null ? `₹${reconciliation.expectedClosing.toLocaleString('en-IN')}` : 'Unavailable (server summary omitted)'}{'\n'}
-                Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`}{'\n'}
-                Variance:        {isPrivacyMasked ? '₹••••••' : reconciliation.variance !== null ? `₹${reconciliation.variance.toLocaleString('en-IN')}` : 'Unavailable'}{'\n'}
-                Server Status:   {reconciliation.reconciliationStatus || 'RECONCILED'}
-                {reconciliation.reconciliationError ? `\nNote: ${reconciliation.reconciliationError}` : ''}
-              </Text>
-            )}
-          </View>
-
-          {reconciliationIssues.filter((iss) => iss.status === 'OPEN').length > 0 && (
-            <View style={{ marginTop: 12, gap: 8 }}>
-              <Text style={{ fontSize: 12, fontWeight: '700', color: colors.text }}>
+        {/* 3. Open Reconciliation Issues */}
+        {reconciliationIssues.filter((iss) => iss.status === 'OPEN').length > 0 && (
+          <Card style={{ marginBottom: 20, padding: 18 }}>
+            <View style={{ gap: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>
                 Open Reconciliation Issues ({reconciliationIssues.filter((iss) => iss.status === 'OPEN').length})
               </Text>
               {reconciliationIssues.filter((iss) => iss.status === 'OPEN').slice(0, 4).map((iss) => (
@@ -438,8 +387,8 @@ export const HubScreen = () => {
                 </View>
               ))}
             </View>
-          )}
-        </Card>
+          </Card>
+        )}
 
         {/* 3B. 1/3/5/10-Year Net Worth Forecast (Assumptions vs Observed) */}
         <Card style={{ marginBottom: 20, padding: 18 }}>

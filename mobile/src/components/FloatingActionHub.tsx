@@ -208,7 +208,7 @@ export const FloatingActionHub: React.FC = () => {
                   ? 'Record Income'
                   : activeAction === 'TRANSFER'
                   ? 'Account Transfer'
-                  : 'Ingest Bank Statement'}
+                  : 'Sync Investment Statements'}
               </Text>
               <TouchableOpacity
                 onPress={handleClose}
@@ -303,8 +303,8 @@ export const FloatingActionHub: React.FC = () => {
                     <FileUp size={22} color="#3b82f6" />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>Ingest Statement (PDF/CSV)</Text>
-                    <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>Automatic password decryption & parsing</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>CAS / Broker Statement (PDF/CSV)</Text>
+                    <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>Sync CAS &amp; investment ledger updates</Text>
                   </View>
                 </TouchableOpacity>
               </View>
@@ -454,7 +454,7 @@ export const FloatingActionHub: React.FC = () => {
               <View>
                 <View style={{ backgroundColor: 'rgba(59, 130, 246, 0.1)', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(59, 130, 246, 0.25)', marginBottom: 20 }}>
                   <Text style={{ fontSize: 13, color: '#93c5fd', lineHeight: 19 }}>
-                    ArthaX enforces mathematical balance checksum validation (Opening + Credits - Debits = Closing). Upload encrypted bank or CAS PDFs in the ArthaX Web Vault; synced statement rows appear here immediately.
+                    Upload CAS (CAMS/KFintech/NSDL/CDSL) or broker investment files in ArthaX Web, or record expenses, income, and transfers directly here.
                   </Text>
                 </View>
 

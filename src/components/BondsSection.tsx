@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
-import { formatDisplayDate } from "@/utils/monthUtils";
+import { formatDisplayDate, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   ShieldCheck,
@@ -13,6 +13,7 @@ import {
   BarChart3,
   Calendar,
   Wallet,
+  Receipt,
   BadgePercent,
   Copy,
   CalendarClock,
@@ -219,7 +220,15 @@ export default function BondsSection() {
     return () => clearInterval(id);
   }, []);
 
-  // Edit Bond Holding Modal
+  // Optional Record Coupon Modal
+  const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
+  const [selectedHoldingForCoupon, setSelectedHoldingForCoupon] = useState<BondHolding | null>(null);
+  const [couponPayoutAmount, setCouponPayoutAmount] = useState<string>("0");
+  const [couponPayoutDate, setCouponPayoutDate] = useState<string>(() => getLocalDateString(new Date(), "Asia/Kolkata"));
+  const [autoAdvanceCoupon, setAutoAdvanceCoupon] = useState(true);
+  const [savingTransaction, setSavingTransaction] = useState(false);
+
+  // Add / Edit Bond Holding Modal
   const [isBondModalOpen, setIsBondModalOpen] = useState(false);
   const [editingBond, setEditingBond] = useState<BondHolding | null>(null);
   const [savingBond, setSavingBond] = useState(false);
@@ -429,9 +438,81 @@ export default function BondsSection() {
     setIsBondModalOpen(true);
   };
 
+  // Open Record Coupon Modal
+  const handleOpenCouponModal = (bond: BondHolding) => {
+    setSelectedHoldingForCoupon(bond);
+    const qty = Number(bond.quantity) || 0;
+    const faceVal = Number(bond.face_value) || 1000;
+    const rate = Number(bond.coupon_rate) || 0;
+    let multiplier = 1;
+    if (bond.coupon_frequency === "MONTHLY") multiplier = 1 / 12;
+    else if (bond.coupon_frequency === "QUARTERLY") multiplier = 1 / 4;
+    else if (bond.coupon_frequency === "SEMI_ANNUAL") multiplier = 1 / 2;
+
+    const est = Math.round(((qty * faceVal * rate) / 100) * multiplier * 100) / 100;
+    setCouponPayoutAmount(String(est > 0 ? est : ""));
+    setCouponPayoutDate(bond.next_coupon_date || getLocalDateString(new Date(), "Asia/Kolkata"));
+    setIsCouponModalOpen(true);
+  };
+
+  // Submit Coupon Payout
+  const handleSaveCouponPayout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedHoldingForCoupon || savingTransaction) return;
+    const qty = Number(selectedHoldingForCoupon.quantity) || 0;
+    const payoutAmt = Number(couponPayoutAmount);
+    if (qty <= 0) {
+      showToast("Exited Holding", "Cannot record a coupon payout for a bond with 0 units.", "warning");
+      return;
+    }
+    if (!Number.isFinite(payoutAmt) || payoutAmt <= 0) {
+      showToast("Invalid Payout Amount", "Interest received must be greater than ₹0.", "warning");
+      return;
+    }
+    try {
+      setSavingTransaction(true);
+      const accessToken = await getFreshAccessToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
+      }
+
+      const res = await fetch("/api/v1/bonds/transactions", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          holding_id: selectedHoldingForCoupon.id,
+          type: "COUPON_PAYOUT",
+          quantity: qty,
+          price: 0,
+          amount: payoutAmt,
+          platform: selectedHoldingForCoupon.platform,
+          demat_account_id: selectedHoldingForCoupon.demat_account_id,
+          transaction_date: couponPayoutDate,
+          notes: `Coupon interest received for ${selectedHoldingForCoupon.name}`,
+          auto_advance_next_coupon: autoAdvanceCoupon,
+        }),
+      });
+
+      if (res.ok) {
+        showToast("Interest Credited", `Recorded ${formatINR(payoutAmt)} coupon payout!`, "success");
+        setIsCouponModalOpen(false);
+        await invalidateAllFinancialCache(user?.id);
+        await fetchData();
+      } else {
+        const j = await readJsonSafe(res);
+        showToast("Error", extractApiErrorMessage(j, "Failed to record transaction"), "error");
+      }
+    } catch {
+      showToast("Error", "Failed to record coupon payout", "error");
+    } finally {
+      setSavingTransaction(false);
+    }
+  };
+
   const handleSaveBond = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingBond || !editingBond) return;
+    if (savingBond) return;
     const qty = Number(bondQuantity);
     const avgPrice = Number(bondAvgPrice);
     const faceVal = Number(bondFaceValue);
@@ -442,8 +523,8 @@ export default function BondsSection() {
       showToast("Invalid Bond Details", "Valid ISIN (min 8 chars), name, issuer, and maturity date are required.", "warning");
       return;
     }
-    if (!Number.isFinite(qty) || qty < 0) {
-      showToast("Invalid Quantity", "Quantity cannot be negative.", "warning");
+    if (!Number.isFinite(qty) || (editingBond ? qty < 0 : qty <= 0)) {
+      showToast("Invalid Quantity", editingBond ? "Quantity cannot be negative." : "Quantity must be positive.", "warning");
       return;
     }
     if (!Number.isFinite(faceVal) || faceVal <= 0 || !Number.isFinite(avgPrice) || avgPrice < 0 || !Number.isFinite(rate) || rate < 0) {
@@ -465,7 +546,7 @@ export default function BondsSection() {
       if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const payload = {
-        id: editingBond.id,
+        ...(editingBond ? { id: editingBond.id } : { isin: bondIsin.trim().toUpperCase() }),
         name: bondName.trim(),
         issuer_name: bondIssuer.trim(),
         bond_type: bondType,
@@ -487,7 +568,7 @@ export default function BondsSection() {
       };
 
       const res = await fetch("/api/v1/bonds/holdings", {
-        method: "PUT",
+        method: editingBond ? "PUT" : "POST",
         headers,
         body: JSON.stringify(payload),
       });
@@ -496,7 +577,7 @@ export default function BondsSection() {
         throw new Error(extractApiErrorMessage(json, "Failed to save bond holding"));
       }
 
-      showToast("Bond Updated", `${bondName.trim()} saved.`, "success");
+      showToast(editingBond ? "Bond Updated" : "Bond Added", `${bondName.trim()} saved.`, "success");
       setIsBondModalOpen(false);
       await invalidateAllFinancialCache(user?.id);
       await fetchData();
@@ -857,6 +938,38 @@ export default function BondsSection() {
               className="text-xs font-semibold"
             >
               Refresh
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setEditingBond(null);
+                setBondIsin("");
+                setBondName("");
+                setBondIssuer("");
+                setBondType("CORPORATE");
+                setBondPlatform("INDIABONDS");
+                setBondBroker("ZERODHA");
+                setBondFaceValue("1000");
+                setBondQuantity("");
+                setBondAvgPrice("");
+                setBondCurPrice("");
+                setBondCouponRate("");
+                setBondYtm("");
+                setBondFrequency("ANNUAL");
+                setBondNextDate("");
+                setBondMaturityDate("");
+                setBondRating("CRISIL AAA");
+                setBondSeniority("SENIOR_SECURED");
+                setBondTaxStatus("TAXABLE");
+                setBondNotes("");
+                setIsBondModalOpen(true);
+              }}
+              leftIcon={<Plus size={14} />}
+              className="text-xs font-semibold"
+            >
+              Add Bond / SGB
             </Button>
 
             <Button
@@ -1319,9 +1432,19 @@ export default function BondsSection() {
                             </div>
                           </td>
 
-                          {/* 8. Actions (Edit, Delete) */}
+                          {/* 8. Actions (Coupon Payout, Edit, Delete) */}
                           <td className="py-3.5 px-4 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleOpenCouponModal(b)}
+                                className="text-xs text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 px-2 py-1 h-auto"
+                                title="Record interest credit"
+                              >
+                                <Receipt size={13} className="mr-1" />
+                                Log Payout
+                              </Button>
                               <button
                                 type="button"
                                 onClick={() => openEditBondModal(b)}
@@ -1432,6 +1555,14 @@ export default function BondsSection() {
                       </div>
 
                       <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenCouponModal(b)}
+                          className="text-xs text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 px-2 py-1 h-auto"
+                        >
+                          Log Payout
+                        </Button>
                         <button
                           type="button"
                           onClick={() => openEditBondModal(b)}
@@ -1565,6 +1696,19 @@ export default function BondsSection() {
                             {!validDate ? "Scheduled" : daysLeft === 0 ? "Due Today" : `In ${daysLeft} days`}
                           </span>
                         </div>
+
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            const b = holdings.find((h) => h.id === c.id);
+                            if (b) handleOpenCouponModal(b);
+                          }}
+                          leftIcon={<Receipt size={13} />}
+                          className="text-xs text-emerald-400 border-emerald-500/30"
+                        >
+                          Mark Credited
+                        </Button>
                       </div>
                     </div>
                   );
@@ -1821,12 +1965,83 @@ export default function BondsSection() {
         </div>
       )}
 
-      {/* MODAL: EDIT BOND HOLDING */}
+      {/* LIGHTWEIGHT MODAL: LOG COUPON INTEREST CREDITED */}
+      <Modal
+        isOpen={isCouponModalOpen}
+        onClose={() => !savingTransaction && setIsCouponModalOpen(false)}
+        title="Record Interest Received"
+        description="Log coupon payment credited to your bank account or Zerodha balance."
+        size="md"
+      >
+        {selectedHoldingForCoupon && (
+          <form onSubmit={handleSaveCouponPayout} className="space-y-2.5">
+            <div className="p-2.5 rounded-xl bg-[var(--app-card-elevated)] border border-[var(--app-border)] space-y-0.5">
+              <span className="font-semibold text-xs text-[var(--app-fg)]">
+                {selectedHoldingForCoupon.name}
+              </span>
+              <div className="text-[11px] text-[var(--app-muted)] flex items-center gap-1.5">
+                <span>Coupon: {selectedHoldingForCoupon.coupon_rate}% p.a.</span>
+                <span>•</span>
+                <span>{selectedHoldingForCoupon.coupon_frequency}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Input
+                label="Interest Received (₹) *"
+                type="number"
+                step="any"
+                min="0.01"
+                value={couponPayoutAmount}
+                onChange={(e) => setCouponPayoutAmount(e.target.value)}
+                required
+                autoFocus
+              />
+
+              <Input
+                label="Payout Credit Date *"
+                type="date"
+                value={couponPayoutDate}
+                onChange={(e) => setCouponPayoutDate(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-0.5">
+              <input
+                type="checkbox"
+                id="advanceCoupon"
+                checked={autoAdvanceCoupon}
+                onChange={(e) => setAutoAdvanceCoupon(e.target.checked)}
+                className="rounded accent-[var(--app-accent)]"
+              />
+              <label htmlFor="advanceCoupon" className="text-xs text-[var(--app-fg)] cursor-pointer">
+                Automatically advance next coupon date ({selectedHoldingForCoupon.coupon_frequency})
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
+              <Button type="button" variant="outline" size="sm" disabled={savingTransaction} onClick={() => setIsCouponModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={savingTransaction}>
+                {savingTransaction ? "Recording..." : "Confirm & Save"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* MODAL: ADD / EDIT BOND HOLDING */}
       <Modal
         isOpen={isBondModalOpen}
         onClose={() => !savingBond && setIsBondModalOpen(false)}
-        title={`Edit Bond (${editingBond?.isin || bondIsin})`}
-        description="Update coupon terms, valuation price, custody broker, or notes."
+        title={editingBond ? `Edit Bond (${editingBond.isin})` : "Add Bond / SGB Holding"}
+        description={
+          editingBond
+            ? "Update coupon terms, valuation price, custody broker, or notes."
+            : "Add a corporate bond, NCD, SGB, or sovereign G-Sec manually."
+        }
         size="lg"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -1834,7 +2049,7 @@ export default function BondsSection() {
               Cancel
             </Button>
             <Button type="submit" form="bond-edit-form" variant="primary" size="sm" disabled={savingBond}>
-              {savingBond ? "Saving..." : "Save Changes"}
+              {savingBond ? "Saving..." : editingBond ? "Save Changes" : "Add Bond Holding"}
             </Button>
           </div>
         }
@@ -1846,7 +2061,7 @@ export default function BondsSection() {
               placeholder="e.g. INE134E08KJ9"
               value={bondIsin}
               onChange={(e) => setBondIsin(e.target.value.toUpperCase())}
-              disabled
+              disabled={Boolean(editingBond)}
               required
             />
             <Input
@@ -1870,7 +2085,7 @@ export default function BondsSection() {
               label="Quantity *"
               type="number"
               step="any"
-              min="0"
+              min={editingBond ? "0" : "0.0001"}
               value={bondQuantity}
               onChange={(e) => setBondQuantity(e.target.value)}
               required

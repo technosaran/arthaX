@@ -9,8 +9,6 @@ from decimal import Decimal
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from calculation_engine.bank_ingestion.models import ParsedTransactionItem, StatementMetadata
-from calculation_engine.bank_ingestion.statement_validator import validate_statement_math
 from calculation_engine.modules.expense_engine import ExpenseEngine
 from calculation_engine.modules.networth_engine import NetWorthEngine
 from calculation_engine.modules.reconciliation_engine import ReconciliationEngine
@@ -25,52 +23,6 @@ _money_amt = st.integers(min_value=1, max_value=100_000_000).map(
 _balance = st.integers(min_value=-50_000_000, max_value=500_000_000).map(
     lambda paise: Decimal(paise) / Decimal("100")
 )
-
-
-@given(
-    opening=_balance,
-    entries=st.lists(
-        st.tuples(st.sampled_from(["CREDIT", "DEBIT"]), _money_amt),
-        min_size=1,
-        max_size=20,
-    ),
-)
-@settings(max_examples=50, suppress_health_check=[HealthCheck.too_slow], deadline=None)
-def test_invariant_statement_opening_plus_credits_minus_debits_equals_closing(opening, entries):
-    txs = []
-    credits = Decimal("0.00")
-    debits = Decimal("0.00")
-    running = opening
-    for idx, (direction, amt) in enumerate(entries):
-        if direction == "CREDIT":
-            credits += amt
-            running += amt
-        else:
-            debits += amt
-            running -= amt
-        txs.append(
-            ParsedTransactionItem(
-                transaction_date=date(2026, 11, min(28, idx + 1)),
-                amount=amt,
-                direction=direction,
-                original_narration=f"TX {idx} {direction}",
-                normalized_narration=f"TX {idx} {direction}",
-                balance_after_transaction=running,
-                raw_row_index=idx + 1,
-            )
-        )
-
-    meta = StatementMetadata(
-        bank_name="SBI",
-        statement_period_start=date(2026, 11, 1),
-        statement_period_end=date(2026, 11, 30),
-        opening_balance=opening,
-        closing_balance=running,
-    )
-    res = validate_statement_math(meta, txs)
-    assert res.is_valid is True
-    assert res.discrepancy_amount == Decimal("0.00")
-    assert res.calculated_closing_balance == opening + credits - debits
 
 
 @given(

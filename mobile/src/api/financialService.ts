@@ -45,5 +45,4 @@ export const {
   fetchBudgetsWithSpend,
   fetchFamilyMembersCount,
   fetchNetWorthSnapshots,
-  fetchLatestStatementSummary,
 } = service;

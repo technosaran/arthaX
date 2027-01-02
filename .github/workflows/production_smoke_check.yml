@@ -27,11 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check /api/health (public + authenticated), /api/py/health (Vercel), and Render OCR
+      - name: Check /api/health (public + authenticated) and /api/py/health (Vercel)
         env:
           BASE_URL: ${{ github.event.inputs.base_url || 'https://arthax.vercel.app' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          RENDER_PYTHON_URL: ${{ secrets.PYTHON_BACKEND_URL || vars.PYTHON_BACKEND_URL || 'https://arthax-python-engine.onrender.com' }}
           ALLOW_PUBLIC_ONLY: ${{ github.event.inputs.allow_public_only || 'false' }}
         run: |
           python - <<'EOF'
@@ -43,7 +42,6 @@ jobs:
 
           base = os.environ["BASE_URL"].rstrip("/")
           cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
-          render_url = (os.environ.get("RENDER_PYTHON_URL") or "").strip().rstrip("/")
           allow_public_only = (os.environ.get("ALLOW_PUBLIC_ONLY") or "false").strip().lower() == "true"
 
           def fetch_json(full_url: str, headers=None, timeout=20):
@@ -92,20 +90,10 @@ jobs:
           if not py_health.get("numpy_accelerated"):
               print("ERROR: numpy_accelerated is false in Vercel Python runtime", file=sys.stderr)
               sys.exit(1)
-          # Expected architecture: Vercel serverless Python lacks Tesseract OCR; Render container provides OCR.
+          # Vercel serverless Python has no Tesseract OCR binary; scanned PDFs use the Gemini fallback or fail cleanly.
           print(
               f"Vercel Python runtime={py_health.get('runtime')}, ocr_available={py_health.get('ocr_available')}"
           )
-
-          if render_url:
-              status_render, render_health = fetch_json(f"{render_url}/api/py/health", timeout=45)
-              print("Render /api/py/health:", json.dumps(render_health))
-              if status_render != 200 or render_health.get("status") != "healthy" or not render_health.get("ready"):
-                  print("ERROR: Render Python OCR service is not healthy/ready", file=sys.stderr)
-                  sys.exit(1)
-              if render_health.get("ocr_available") is not True:
-                  print("ERROR: Render Python service reported ocr_available != true", file=sys.stderr)
-                  sys.exit(1)
 
           # Fail-closed auth verification on sensitive web APIs and Python AFCE calculation endpoints
           def assert_unauth_blocked(path: str, method: str = "GET", body=None, expected_statuses=(401,)):
@@ -138,7 +126,7 @@ jobs:
               expected_statuses=(401, 403),
           )
 
-          print("Production smoke check passed (Web, DB, CalcEngine, Auth Fail-Closed, Vercel Python & Render OCR verified).")
+          print("Production smoke check passed (Web, DB, CalcEngine, Auth Fail-Closed & Vercel Python verified).")
           EOF
 
       - name: Checkout backup health monitor script

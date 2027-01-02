@@ -64,7 +64,7 @@ describe("Auth, Public Pages, Accessibility & Health Audit Fixes (2026-12-15)", 
     expect(landing).toContain("AES-256-GCM");
 
     const privacy = readRel("src/app/privacy/page.tsx");
-    expect(privacy).toContain("Render");
+    expect(privacy).toContain("Vercel Python");
     expect(privacy).toContain("Sentry");
     expect(privacy).toContain("Supabase");
     expect(privacy).toContain("Vercel");

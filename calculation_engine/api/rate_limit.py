@@ -409,13 +409,6 @@ def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
             window_seconds=window,
             fail_closed_when_redis_unavailable=True,
         )
-    if norm == "/statements/parse":
-        return RateLimitPolicy(
-            bucket="statements_parse",
-            limit=_env_int("ARTHAX_RATE_LIMIT_STATEMENTS_PARSE_MAX", 15),
-            window_seconds=window,
-            fail_closed_when_redis_unavailable=True,
-        )
     if norm == "/investments/parse-statement":
         return RateLimitPolicy(
             bucket="investments_parse",
@@ -523,11 +516,7 @@ def extract_client_ip(request: Request) -> str:
                 return parsed_client
         return "unknown"
 
-    if (
-        os.getenv("RENDER")
-        or os.getenv("RENDER_SERVICE_ID")
-        or os.getenv("TRUST_PROXY_HEADERS") == "1"
-    ):
+    if os.getenv("TRUST_PROXY_HEADERS") == "1":
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
             parts = [p.strip() for p in xff.split(",") if p.strip()]
@@ -763,7 +752,7 @@ async def rate_limit_health_memory_dependency(
     request: Request,
     response: Response,
 ) -> None:
-    """In-memory per-IP rate limiter for health checks so Render/keepalive probes never burn Upstash quota."""
+    """In-memory per-IP rate limiter for health checks so health probes never burn Upstash quota."""
     if not is_rate_limiting_enabled():
         return
     if getattr(request.state, "_rate_limit_checked", False):

@@ -66,7 +66,7 @@ export const POST = createApiRoute({
       }
 
       // Vercel Serverless Functions enforce a ~4.5MB request body limit before the handler runs
-      // regardless of whether PYTHON_BACKEND_URL is offloaded to Render; cap multipart uploads honestly at 3.2MB on Vercel.
+      // so cap multipart uploads honestly at 3.2MB on Vercel.
       if (isVercelRuntime() && file.size > VERCEL_SAFE_MULTIPART_MAX_BYTES) {
         return apiError(
           "File exceeds the 3.2MB web upload limit (Vercel 4.5MB request body cap). Please upload a smaller or split statement.",

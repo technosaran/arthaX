@@ -9,10 +9,33 @@ so ambiguous or coincidental transactions are left unmatched.
 from decimal import Decimal
 import re
 from typing import List, Dict, Any, Optional, Set, Tuple
-from ..bank_ingestion.base_adapter import extract_transaction_reference
 from ..core.precision import to_decimal
 from ..core.validators import parse_iso_date
 from .models import TransferMatchResult
+
+
+def extract_transaction_reference(text: Optional[str]) -> Optional[str]:
+    """Unified transaction reference (UTR / RRN / NEFT / IMPS / Cheque) extractor."""
+    if not text:
+        return None
+    s = str(text)
+    m_upi = re.search(r"UPI/(?:(?:P2M|P2P|P2A|DR|CR)/)?(\d{9,16})\b", s, re.IGNORECASE)
+    if m_upi:
+        return m_upi.group(1)
+    m_12 = re.search(r"\b(\d{12})\b", s)
+    if m_12:
+        return m_12.group(1)
+    m_tagged = re.search(
+        r"(?:IMPS/|NEFT/|RTGS/|CMS/|UTR[:\s/-]*|RRN[:\s/-]*|CHQ[:\s/-]*)([A-Za-z0-9]{8,25})",
+        s,
+        re.IGNORECASE,
+    )
+    if m_tagged:
+        return m_tagged.group(1)
+    m_neft = re.search(r"\b(NEFT[A-Z0-9]{6,22}|IMPS/\d+|UPI/\d+)\b", s)
+    if m_neft:
+        return m_neft.group(1)
+    return None
 
 
 TOLERANCE = Decimal("0.01")

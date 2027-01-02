@@ -157,15 +157,12 @@ describe("2026-12-31 Full-Stack Enhancements", () => {
     expect(convertForexAmount(100, "CHF", "INR", quotes)).toBeNull();
   });
 
-  it("emits mirror double-entry ledger journals from secondary family and statement purge paths", async () => {
+  it("emits mirror double-entry ledger journals from secondary family transfer paths", async () => {
     const userId = "11111111-1111-4111-8111-111111111111";
     const memberId = "22222222-2222-4222-8222-222222222222";
-    const stmtId = "33333333-3333-4333-8333-333333333333";
     const expId = "44444444-4444-4444-8444-444444444444";
-    const incId = "55555555-5555-4555-8555-555555555555";
 
     const postExpenseJournalMock = vi.fn().mockResolvedValue({ posted: true, journalId: "j-exp" });
-    const postReversalMock = vi.fn().mockResolvedValue({ posted: true, journalId: "j-rev" });
 
     vi.doMock("@/utils/auth", () => ({
       getAuthenticatedUser: vi.fn().mockResolvedValue({
@@ -189,7 +186,7 @@ describe("2026-12-31 Full-Stack Enhancements", () => {
       postExpenseJournal: postExpenseJournalMock,
       postIncomeJournal: vi.fn().mockResolvedValue({ posted: true }),
       postTransferJournal: vi.fn().mockResolvedValue({ posted: true }),
-      postReversalJournalForSource: postReversalMock,
+      postReversalJournalForSource: vi.fn().mockResolvedValue({ posted: true }),
     }));
     vi.doMock("@/utils/supabase/admin", () => ({
       supabaseAdmin: {
@@ -208,20 +205,6 @@ describe("2026-12-31 Full-Stack Enhancements", () => {
               })),
             };
           }
-          if (table === "bank_statements") {
-            return {
-              select: vi.fn(() => ({
-                eq: vi.fn(() => ({
-                  eq: vi.fn(() => ({
-                    maybeSingle: vi.fn().mockResolvedValue({
-                      data: { id: stmtId, file_name: "hdfc.pdf", account_id: null },
-                      error: null,
-                    }),
-                  })),
-                })),
-              })),
-            };
-          }
           if (table === "expenses") {
             return {
               select: vi.fn(() => ({
@@ -233,25 +216,11 @@ describe("2026-12-31 Full-Stack Enhancements", () => {
               })),
             };
           }
-          if (table === "income") {
-            return {
-              select: vi.fn(() => ({
-                eq: vi.fn(() => ({
-                  eq: vi.fn(() => ({
-                    limit: vi.fn().mockResolvedValue({ data: [{ id: incId }], error: null }),
-                  })),
-                })),
-              })),
-            };
-          }
           return {};
         }),
         rpc: vi.fn(async (fn: string) => {
           if (fn === "fn_record_expense_atomic") {
             return { data: { expense_id: expId }, error: null };
-          }
-          if (fn === "fn_delete_bank_statement_atomic") {
-            return { data: { purged_expenses: 1, purged_income: 1, purged_canonical: 2 }, error: null };
           }
           return { data: null, error: null };
         }),
@@ -282,22 +251,6 @@ describe("2026-12-31 Full-Stack Enhancements", () => {
         amount: 1500,
         category: "Family & Child Care",
       })
-    );
-
-    const { DELETE: stmtDelete } = await import("@/app/api/v1/statements/route");
-    const stmtRes = await stmtDelete(
-      new NextRequest(`https://arthax.vercel.app/api/v1/statements?id=${stmtId}&purge_transactions=true`, {
-        method: "DELETE",
-        headers: { origin: "https://arthax.vercel.app" },
-      })
-    );
-    expect(stmtRes.status).toBe(200);
-    expect(postReversalMock).toHaveBeenCalledTimes(2);
-    expect(postReversalMock).toHaveBeenCalledWith(
-      expect.objectContaining({ userId, sourceTable: "expenses", sourceId: expId })
-    );
-    expect(postReversalMock).toHaveBeenCalledWith(
-      expect.objectContaining({ userId, sourceTable: "income", sourceId: incId })
     );
   });
 

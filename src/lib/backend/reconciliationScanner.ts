@@ -36,7 +36,6 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
   const issues: DetectedReconciliationIssue[] = [];
 
   const [
-    stmtRes,
     invStmtRes,
     stocksRes,
     stockTxRes,
@@ -51,12 +50,6 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
     canonRes,
     forexRes,
   ] = await Promise.all([
-    supabaseAdmin
-      .from("bank_statements")
-      .select("id, bank_name, file_name, account_id, opening_balance, closing_balance, reconciliation_status, reconciliation_error, created_at")
-      .eq("user_id", userId)
-      .order("created_at", { ascending: false })
-      .limit(100),
     supabaseAdmin
       .from("investment_statements")
       .select("id, source_type, file_name, status, import_status, completeness_status, reconciliation_status, created_at")
@@ -132,31 +125,7 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
       .limit(500),
   ]);
 
-  // 1. Bank statement discrepancies or failures
-  for (const s of stmtRes.data || []) {
-    const recStatus = String(s.reconciliation_status || "").toUpperCase();
-    if (s.reconciliation_error || ["DISCREPANCY", "FAILED", "REVIEW_REQUIRED", "BLOCKED"].includes(recStatus)) {
-      issues.push({
-        issue_fingerprint: makeFingerprint(["bank_stmt", s.id]),
-        issue_type: recStatus === "FAILED" ? "IMPORT_FAILURE" : "BALANCE_MISMATCH",
-        severity: recStatus === "FAILED" || Boolean(s.reconciliation_error) ? "HIGH" : "MEDIUM",
-        source_module: "bank_ingestion",
-        title: `${s.bank_name || "Bank"} statement requires review (${s.file_name})`,
-        description:
-          s.reconciliation_error ||
-          (recStatus === "FAILED"
-            ? `Statement import failed or could not be reconciled.`
-            : `Statement reconciliation status is ${recStatus || "REVIEW_REQUIRED"}.`),
-        affected_records: [{ table: "bank_statements", id: s.id, file_name: s.file_name, status: s.reconciliation_status }],
-        suggested_resolution: "Review extracted transactions or re-upload the full statement period CSV/PDF.",
-        confidence_score: recStatus === "FAILED" ? 0.99 : 0.92,
-        suggested_correction: { action: "REUPLOAD_OR_REVIEW_STATEMENT", statementId: s.id },
-        source_document: s.file_name || null,
-      });
-    }
-  }
-
-  // 2. Quarantined or failed investment statements
+  // 1. Quarantined or failed investment statements
   for (const inv of invStmtRes.data || []) {
     const stStatus = String(inv.import_status || inv.status || "").toUpperCase();
     if (["REVIEW_REQUIRED", "FAILED", "QUARANTINED", "BLOCKED"].includes(stStatus)) {

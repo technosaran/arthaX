@@ -18,9 +18,6 @@ from decimal import Decimal
 import math
 import pymupdf
 
-from calculation_engine.bank_ingestion.parser_registry import parser_registry
-from calculation_engine.intelligence.classifier import classifier
-from calculation_engine.intelligence.models import TransactionClassificationInput
 from calculation_engine.modules.fno_engine import FnoQuantEngine
 from calculation_engine.modules.investment_engine import InvestmentEngine
 from calculation_engine.modules.networth_engine import NetWorthEngine
@@ -299,63 +296,6 @@ def test_audit_tax_engine_regime_crossover_boundary():
     assert Decimal(str(over_limit["newRegime"]["totalTax"])) > Decimal("0.00")
 
 
-def test_audit_realistic_hdfc_multipage_statement_balance_and_classifications():
-    """Verify multi-page HDFC statement parsing, math reconciliation, channel extraction, and classification."""
-    pdf_bytes = _build_pdf([
-        [
-            "HDFC BANK LIMITED",
-            "Statement of Account From : 01/11/2026 To : 30/11/2026",
-            "Account No : 50100234567890 IFSC : HDFC0000240",
-            "Opening Balance : 75,000.00",
-            "Date Narration Chq./Ref.No. Value Dt Withdrawal Amt. Deposit Amt. Closing Balance",
-            "01/11/2026 NEFT CR-ICIC000001-ACME CORP SAL NEFT101 01/11/2026 0.00 1,25,000.00 2,00,000.00",
-            "03/11/2026 UPI-SWIGGY-SWIGGYUPI@ICICI-631221445511 631221445511 03/11/2026 645.00 0.00 1,99,355.00",
-            "05/11/2026 IMPS-9911223344-SELF TRANSFER OWN A/C IMPS102 05/11/2026 25,000.00 0.00 1,74,355.00",
-        ],
-        [
-            "HDFC BANK LIMITED Page 2 of 2",
-            "Date Narration Chq./Ref.No. Value Dt Withdrawal Amt. Deposit Amt. Closing Balance",
-            "08/11/2026 POS 4321XXXXXXXX9876 BIGBASKET BENGALURU POS103 08/11/2026 2,355.00 0.00 1,72,000.00",
-            "12/11/2026 REFUND-SWIGGY ORDER CANCELLED REF104 12/11/2026 0.00 645.00 1,72,645.00",
-            "20/11/2026 SMS INSTA ALERT CHARGES QTR SMS105 20/11/2026 17.70 0.00 1,72,627.30",
-            "Closing Balance : 1,72,627.30",
-        ],
-    ])
-    res = parser_registry.parse_statement(pdf_bytes, "hdfc_nov2026_audit.pdf", bank_hint="HDFC")
-    assert res.success is True
-    assert res.import_eligible is True
-    assert res.bank_name == "HDFC"
-    assert len(res.transactions) == 6
-    assert res.metadata.opening_balance == Decimal("75000.00")
-    assert res.metadata.closing_balance == Decimal("172627.30")
-    assert res.validation.total_credits == Decimal("125645.00")
-    assert res.validation.total_debits == Decimal("28017.70")
-    assert res.validation.reconciliation_tier == "RECONCILED"
-
-    # Verify self-transfer & refund classifications never produce fake spending
-    self_tx = [t for t in res.transactions if "SELF TRANSFER" in t.original_narration.upper()][0]
-    cls_self = classifier.classify(
-        TransactionClassificationInput(
-            original_narration=self_tx.original_narration,
-            transaction_date=self_tx.transaction_date,
-            amount=self_tx.amount,
-            direction=self_tx.direction,
-        )
-    )
-    assert cls_self.is_transfer is True
-
-    refund_tx = [t for t in res.transactions if "REFUND" in t.original_narration.upper()][0]
-    cls_refund = classifier.classify(
-        TransactionClassificationInput(
-            original_narration=refund_tx.original_narration,
-            transaction_date=refund_tx.transaction_date,
-            amount=refund_tx.amount,
-            direction=refund_tx.direction,
-        )
-    )
-    assert cls_refund.transaction_type.upper() == "REFUND"
-
-
 def test_audit_fifo_stock_split_twr_analytical_xirr_and_currency_precision():
     """Verify 1:5 stock split cost preservation, geometric TWR, analytical XIRR root NPV=0, ISO currency rounding, and missing-price status."""
     import pytest
@@ -464,63 +404,3 @@ def test_audit_fifo_stock_split_twr_analytical_xirr_and_currency_precision():
     })
     assert stale_port["calculation_status"] == CalculationStatus.STALE_MARKET_DATA
     assert stale_port["absolute_return_percent_defined"] is None
-
-
-def test_audit_axis_csv_upi_classification_duplicates_bad_dates_and_corrupt_binary():
-    """Verify Axis CSV with repeated header noise, UPI P2M vs P2P, same-day ref distinction, and corrupt/invalid statement quarantine."""
-    axis_csv = (
-        "AXIS BANK STATEMENT\n"
-        "Account No: 917010012345678\n"
-        "Opening Balance: 50,000.00\n"
-        "Tran Date,Value Date,Transaction Particulars,Chq No,Amount,DR/CR,Balance\n"
-        "01/11/2026,01/11/2026,UPI/P2M/412345678901/SWIGGY/swiggyupi@icici,UTR101,500.00,DR,49500.00\n"
-        "01/11/2026,01/11/2026,UPI/P2M/412345678902/ZOMATO/zomatoupi@hdfcbank,UTR102,500.00,DR,49000.00\n"
-        "02/11/2026,02/11/2026,UPI/P2P/412345678903/RAHUL VERMA/9876543210@ybl,UTR103,1200.00,DR,47800.00\n"
-        "03/11/2026,03/11/2026,NEFT/CR/ACME CORP SALARY,UTR104,45000.00,CR,92800.00\n"
-    ).encode("utf-8")
-
-    res = parser_registry.parse_statement(axis_csv, "axis_audit_nov2026.csv", bank_hint="AXIS")
-    assert res.success is True
-    assert res.import_eligible is True
-    # Two same-day ₹500 transactions with different UTRs must NOT falsely deduplicate
-    assert len(res.transactions) == 4
-    assert res.metadata.opening_balance == Decimal("50000.00")
-    assert res.metadata.closing_balance == Decimal("92800.00")
-
-    p2m_tx = [t for t in res.transactions if "SWIGGY" in t.original_narration.upper()][0]
-    p2p_tx = [t for t in res.transactions if "RAHUL VERMA" in t.original_narration.upper()][0]
-    cls_p2m = classifier.classify(
-        TransactionClassificationInput(
-            original_narration=p2m_tx.original_narration,
-            transaction_date=p2m_tx.transaction_date,
-            amount=p2m_tx.amount,
-            direction=p2m_tx.direction,
-        )
-    )
-    cls_p2p = classifier.classify(
-        TransactionClassificationInput(
-            original_narration=p2p_tx.original_narration,
-            transaction_date=p2p_tx.transaction_date,
-            amount=p2p_tx.amount,
-            direction=p2p_tx.direction,
-        )
-    )
-    assert cls_p2m.is_transfer is False
-    assert cls_p2p.transaction_type is not None
-
-    # Corrupt binary PDF must fail closed cleanly
-    corrupt_res = parser_registry.parse_statement(b"%PDF-1.4\n%%TRUNCATED_CORRUPT_BODY", "corrupt_stmt.pdf", bank_hint="HDFC")
-    assert corrupt_res.success is False
-    assert corrupt_res.import_eligible is False
-
-    # Zero/negative amount or unparseable date rows in CSV must never fabricate valid statement reconciliation
-    bad_csv = (
-        "AXIS BANK STATEMENT\n"
-        "Opening Balance: 1000.00\n"
-        "Tran Date,Value Date,Transaction Particulars,Chq No,Amount,DR/CR,Balance\n"
-        "32/13/2026,32/13/2026,INVALID DATE ROW,R1,-500.00,DR,1500.00\n"
-        "05/11/2026,05/11/2026,ZERO AMOUNT ROW,R2,0.00,DR,1500.00\n"
-    ).encode("utf-8")
-    bad_res = parser_registry.parse_statement(bad_csv, "axis_malformed.csv", bank_hint="AXIS")
-    assert bad_res.success is False
-    assert bad_res.import_eligible is False

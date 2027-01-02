@@ -183,9 +183,6 @@ function isTrustedOriginFallback(raw: string): string | null {
  * Resolves the active Python calculation service base URL across dev and Vercel deployments.
  */
 export function getPythonServiceUrl(originFallback?: string): string {
-  const explicit = process.env.PYTHON_BACKEND_URL || process.env.PYTHON_SERVICE_URL;
-  if (explicit) return explicit.replace(/\/+$/, "");
-
   const isProd =
     process.env.NODE_ENV === "production" ||
     Boolean(process.env.VERCEL) ||
@@ -201,13 +198,14 @@ export function getPythonServiceUrl(originFallback?: string): string {
     return fallback.replace(/\/+$/, "");
   }
 
-  return "http://127.0.0.1:8000";
+  const localPort = (process.env.PYTHON_SERVICE_PORT || "").trim();
+  return `http://127.0.0.1:${/^\d+$/.test(localPort) ? localPort : "8000"}`;
 }
 
 /**
- * Returns a trusted Vercel-hosted `/api/py` origin to fall back to when an
- * external `PYTHON_BACKEND_URL` (e.g. Render free tier) is asleep, OOMing, or
- * unreachable. Returns null in local dev or when already targeting Vercel.
+ * Returns a trusted Vercel-hosted `/api/py` origin to fall back to when the
+ * primary Vercel origin is unreachable. Returns null in local dev or when
+ * already targeting that origin.
  */
 export function getVercelPythonFallbackUrl(currentBaseUrl?: string): string | null {
   if (!isProductionRuntime()) return null;

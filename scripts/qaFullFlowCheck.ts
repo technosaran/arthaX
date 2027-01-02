@@ -8,15 +8,6 @@ import assert from "node:assert/strict";
 
 const BASE_URL = (process.env.QA_BASE_URL || "http://127.0.0.1:3005").replace(/\/+$/, "");
 
-function buildHdfcSampleCsv(dateA: string, dateB: string): string {
-  // Format accepted by calculation_engine generic_csv/hdfc parsers with valid running closing balances
-  return [
-    "Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance",
-    `${dateA},UPI-SWIGGY INDIA-SWIGGY@OKICICI-123456789012,123456789012,${dateA},500.00,,49500.00`,
-    `${dateB},NEFT CR-SALARY PAYROLL-998877665544,998877665544,${dateB},,25000.00,74500.00`,
-  ].join("\n");
-}
-
 function getDueDaySoonIST(): number {
   const istToday = getLocalDateString(new Date(), "Asia/Kolkata");
   const [y, m, d] = istToday.split("-").map(Number);
@@ -428,18 +419,6 @@ async function main() {
       });
       assert.equal(aiRes.status, 200);
       assert.ok(String(aiRes.json.data?.answer || "").length > 10);
-
-      console.log(`[QA Flow] Checking /api/v1/statements/upload synthetic CSV ingestion...`);
-      const csvBody = buildHdfcSampleCsv(seeded.todayIso, seeded.todayIso);
-      const fd = new FormData();
-      fd.append("file", new Blob([csvBody], { type: "text/csv" }), "hdfc_qa_statement.csv");
-      fd.append("account_id", seeded.hdfcAccId);
-      const uploadRes = await runApi("/api/v1/statements/upload", token, {
-        method: "POST",
-        body: fd,
-      });
-      console.log(`[QA Flow] Statement upload returned HTTP ${uploadRes.status}`);
-      assert.ok(uploadRes.status < 500, `Statement upload returned server error ${uploadRes.status}`);
     }
 
     if (keepUser) {

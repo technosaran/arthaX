@@ -19,7 +19,6 @@ import {
   CashFlowMetrics,
   BudgetPacingResult,
   TaxHarvestingMetrics,
-  ReconciliationChecksumResult,
 } from '../types';
 import { addMoney, roundMoney, subMoney } from '../engine/money';
 import {
@@ -35,7 +34,6 @@ import {
   fetchBudgetsWithSpend,
   fetchFamilyMembersCount,
   fetchNetWorthSnapshots,
-  fetchLatestStatementSummary,
   fallbackInvestments,
   fallbackInsights,
   addTransaction as apiAddTransaction,
@@ -78,7 +76,6 @@ interface FinancialContextType {
   cashFlow: CashFlowMetrics;
   budgetPacing: BudgetPacingResult;
   taxHarvesting: TaxHarvestingMetrics;
-  reconciliation: ReconciliationChecksumResult;
   reconciliationIssues: MobileReconciliationIssue[];
   notifications: MobileNotificationItem[];
   unreadNotificationCount: number;
@@ -268,16 +265,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [serverRunwayDays, setServerRunwayDays] = useState<number | null>(null);
   const [forexAvailable, setForexAvailable] = useState<boolean>(false);
   const [forexError, setForexError] = useState<string | null>(null);
-  const [statementBounds, setStatementBounds] = useState<{
-    openingBalance: number;
-    closingBalance: number;
-    totalCredits: number;
-    totalDebits: number;
-    expectedClosing?: number | null;
-    variance?: number | null;
-    reconciliationStatus?: string | null;
-    reconciliationError?: string | null;
-  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isPrivacyMasked, setIsPrivacyMasked] = useState(false);
@@ -317,7 +304,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         goalList,
         famCount,
         snapshots,
-        latestStmt,
         taxApiRes,
         analyticsRes,
         reconRes,
@@ -334,7 +320,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         fetchGoals(demo),
         fetchFamilyMembersCount(demo),
         fetchNetWorthSnapshots(demo),
-        fetchLatestStatementSummary(demo),
         demo ? Promise.resolve(null) : fetchAuthoritativeTaxAnalysis().catch(() => null),
         demo ? Promise.resolve(null) : fetchAnalyticsSummary().catch(() => null),
         demo ? Promise.resolve(null) : fetchReconciliationIssues().catch(() => null),
@@ -481,7 +466,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }))
           : snapshots
       );
-      setStatementBounds(latestStmt);
     } finally {
       if (reqSeq === activeReqSeqRef.current) {
         setIsLoading(false);
@@ -528,7 +512,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setBudgets([]);
       setTotalBudgetLimit(0);
       setNetWorthHistory([]);
-      setStatementBounds(null);
       setIsLoading(false);
       return;
     }
@@ -894,63 +877,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [serverTaxAnalysis, demoMode]);
 
-  const reconciliation = useMemo<ReconciliationChecksumResult>(() => {
-    if (demoMode) {
-      const opening = Number(statementBounds?.openingBalance ?? 0);
-      const closing = Number(statementBounds?.closingBalance ?? 0);
-      const credits = Number(statementBounds?.totalCredits ?? 0);
-      const debits = Number(statementBounds?.totalDebits ?? 0);
-      const expected = roundMoney(subMoney(addMoney(opening, credits), debits));
-      const variance = roundMoney(subMoney(closing, expected));
-      return {
-        openingBalance: opening,
-        closingBalance: closing,
-        totalCredits: credits,
-        totalDebits: debits,
-        expectedClosing: expected,
-        variance,
-        isBalanced: Math.abs(variance) <= 0.01,
-        source: 'DEMO',
-        reconciliationStatus: Math.abs(variance) <= 0.01 ? 'RECONCILED' : 'DISCREPANCY',
-        reconciliationError: null,
-      };
-    }
-    if (!statementBounds) {
-      return {
-        openingBalance: 0,
-        closingBalance: 0,
-        totalCredits: 0,
-        totalDebits: 0,
-        expectedClosing: null,
-        variance: null,
-        isBalanced: false,
-        source: 'UNAVAILABLE',
-        reconciliationStatus: 'UNAVAILABLE',
-        reconciliationError: null,
-      };
-    }
-    const serverStatus = String(statementBounds.reconciliationStatus || '').toUpperCase();
-    const serverBalanced = serverStatus === 'RECONCILED' || serverStatus === 'VALIDATED_CHAIN';
-    return {
-      openingBalance: Number(statementBounds.openingBalance ?? 0),
-      closingBalance: Number(statementBounds.closingBalance ?? 0),
-      totalCredits: Number(statementBounds.totalCredits ?? 0),
-      totalDebits: Number(statementBounds.totalDebits ?? 0),
-      expectedClosing:
-        typeof statementBounds.expectedClosing === 'number' && Number.isFinite(statementBounds.expectedClosing)
-          ? statementBounds.expectedClosing
-          : null,
-      variance:
-        typeof statementBounds.variance === 'number' && Number.isFinite(statementBounds.variance)
-          ? statementBounds.variance
-          : null,
-      isBalanced: serverBalanced,
-      source: 'SERVER_STATEMENT',
-      reconciliationStatus: serverStatus || 'UNAVAILABLE',
-      reconciliationError: statementBounds.reconciliationError ?? null,
-    };
-  }, [statementBounds, demoMode]);
-
   const insights = useMemo<FinancialInsight[]>(() => {
     if (demoMode) return fallbackInsights;
     const list: FinancialInsight[] = [];
@@ -1056,7 +982,6 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cashFlow,
         budgetPacing,
         taxHarvesting,
-        reconciliation,
         reconciliationIssues,
         notifications,
         unreadNotificationCount,

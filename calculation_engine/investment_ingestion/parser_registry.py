@@ -7,7 +7,7 @@ import shutil
 from typing import List, Optional
 
 from ..core.text_encoding import decode_csv_bytes
-from ..bank_ingestion.pdf_decryptor import (
+from .pdf_decryptor import (
     compute_file_hash,
     open_pdf_document,
     release_pdf_memory,
@@ -67,7 +67,7 @@ class InvestmentParserRegistry:
         fn_lower = (filename or "").lower()
         if fn_lower.endswith(".xlsx"):
             try:
-                from ..bank_ingestion.xlsx_reader import convert_xlsx_to_csv_bytes
+                from .xlsx_reader import convert_xlsx_to_csv_bytes
                 content, _xlsx_meta = convert_xlsx_to_csv_bytes(content)
                 filename = filename[:-5] + ".csv"
                 fn_lower = filename.lower()

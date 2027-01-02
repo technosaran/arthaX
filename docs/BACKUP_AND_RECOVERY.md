@@ -9,7 +9,7 @@
 ## 1. Recovery Objectives & Schedule
 
 - **RPO:** `<= 24 hours` (nightly scheduled run at `20:30 UTC` / `02:00 AM IST` via `.github/workflows/supabase_backup.yml`, 30-day encrypted artifact retention).
-- **RTO:** `<= 15 minutes` (Vercel / Render rollback); `<= 1 hour` (database restore from verified encrypted dump).
+- **RTO:** `<= 15 minutes` (Vercel rollback); `<= 1 hour` (database restore from verified encrypted dump).
 
 ---
 

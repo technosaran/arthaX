@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from calculation_engine.bank_ingestion.xlsx_reader import (
+from calculation_engine.investment_ingestion.xlsx_reader import (
     _read_zip_member_bounded,
     extract_xlsx_rows,
 )

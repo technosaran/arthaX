@@ -156,7 +156,7 @@ describe("API Route Authorization Coverage & CI Supply-Chain Invariants", () => 
     }
   });
 
-  it("pins all GitHub Actions references to 40-char commit SHAs and restricts Dockerfile trusted proxy CIDRs", () => {
+  it("pins all GitHub Actions references to 40-char commit SHAs", () => {
     const workflowsDir = path.resolve(process.cwd(), ".github/workflows");
     const workflowFiles = fs.readdirSync(workflowsDir).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"));
     const unpinned: string[] = [];
@@ -174,9 +174,5 @@ describe("API Route Authorization Coverage & CI Supply-Chain Invariants", () => 
     }
 
     expect(unpinned).toEqual([]);
-
-    const dockerfile = fs.readFileSync(path.resolve(process.cwd(), "Dockerfile"), "utf8");
-    expect(dockerfile).not.toMatch(/--forwarded-allow-ips=['"]?\*/);
-    expect(dockerfile).toContain("--forwarded-allow-ips=");
   });
 });

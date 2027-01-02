@@ -27,15 +27,6 @@ vi.mock("@/utils/redis", () => ({
   },
 }));
 
-vi.mock("@/utils/transfers", () => ({
-  reconcileInternalTransfers: vi.fn().mockResolvedValue({
-    success: true,
-    transfersReconciled: 0,
-    expensesCleaned: 0,
-    incomeCleaned: 0,
-  }),
-}));
-
 describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
   const userId = "usr-gmail-checkpoint-test";
 
@@ -159,18 +150,20 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        statements: [
+        statements: [],
+        investment_statements: [],
+        failed_statements: [
           {
-            success: true,
-            file_name: "sbi_success.pdf",
-            file_hash: "hash-success-123",
+            success: false,
+            is_cas: true,
+            file_name: "cas_encrypted.pdf",
+            file_hash: "hash-cas-123",
             message_id: "gmail_msg_101",
             attachment_id: "gmail_att_202",
-            bank_name: "SBI",
+            bank_name: "CAMS_CAS",
+            error_code: "PASSWORD_REQUIRED",
+            errors: ["Password required"],
             email_metadata: { message_id: "gmail_msg_101", date: "2026-03-05" },
-            metadata: { opening_balance: 1000, closing_balance: 2000 },
-            validation: { is_valid: true, total_credits: 1000, total_debits: 0, errors: [] },
-            transactions: [],
           },
         ],
       }),
@@ -201,12 +194,12 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
 
     const result = await syncUserGmailStatements(userId);
 
-    expect(result.success).toBe(true);
+    expect(result.passwordRequired).toBe(true);
     expect(recordedAttachmentJobs).toHaveLength(1);
     // Verified: Stable durable message and attachment IDs are preserved
     expect(recordedAttachmentJobs[0].message_id).toBe("gmail_msg_101");
     expect(recordedAttachmentJobs[0].attachment_id).toBe("gmail_att_202");
-    expect(recordedAttachmentJobs[0].status).toBe("RECONCILED");
+    expect(recordedAttachmentJobs[0].status).toBe("FAILED");
   });
 
   it("does not advance last_sync_at past a failed message's timestamp (durable checkpointing)", async () => {
@@ -216,10 +209,13 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        statements: [
+        statements: [],
+        investment_statements: [],
+        failed_statements: [
           {
             success: false,
-            file_name: "corrupt.pdf",
+            is_cas: true,
+            file_name: "corrupt_cas.pdf",
             email_metadata: { message_id: "msg-fail", date: "2026-03-03T10:00:00.000Z" },
             errors: ["Corrupted PDF stream"],
           },
@@ -249,20 +245,24 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     const result = await syncUserGmailStatements(userId);
 
     expect(result.status).toBe("FAILED");
-    // Verified: When all statements fail, last_sync_at is NOT advanced to now, preserving initial checkpoint
-    expect(updatedLastSyncAt).toBe(initialCheckpoint);
+    // Verified: When CAS fails, last_sync_at is NOT advanced past the failed message's timestamp
+    expect(updatedLastSyncAt).not.toBeNull();
+    expect(Date.parse(String(updatedLastSyncAt))).toBeLessThan(Date.parse("2026-03-03T10:00:00.000Z"));
   });
 
   it("does not swallow Supabase write errors when recording statement attachment jobs", async () => {
-    const errorSpy = vi.spyOn(logger, "error");
+    const warnSpy = vi.spyOn(logger, "warn");
 
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        statements: [
+        statements: [],
+        investment_statements: [],
+        failed_statements: [
           {
             success: false,
-            file_name: "statement_write_err.pdf",
+            is_cas: true,
+            file_name: "cas_write_err.pdf",
             message_id: "msg_err_101",
             attachment_id: "att_err_202",
             errors: ["Password required"],
@@ -295,215 +295,12 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
 
     await syncUserGmailStatements(userId);
 
-    // Verified: Error is NOT swallowed; logged with high severity
-    expect(errorSpy).toHaveBeenCalledWith(
-      "Failed to persist failed statement attachment job",
+    // Verified: Error is NOT swallowed; logged
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Failed to persist CAS statement attachment job",
       "GmailService",
-      expect.objectContaining({ message: expect.stringContaining("Database connection failed") }),
-      expect.any(Object)
+      expect.objectContaining({ error: expect.stringContaining("Database connection failed") })
     );
-  });
-
-  it("blocks auto-creating accounts and blocks silent canonical import on DISCREPANCY or REVIEW_REQUIRED", async () => {
-    const insertedAccounts: MockRow[] = [];
-    const upsertedStatements: MockRow[] = [];
-    const upsertedCanonical: MockRow[] = [];
-    const recordedJobs: MockRow[] = [];
-
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        statements: [
-          {
-            success: false,
-            import_eligible: false,
-            reconciliation_status: "DISCREPANCY",
-            file_name: "indian_bank_new_acc.pdf",
-            file_hash: "hash-indbank-2222",
-            message_id: "msg-indbank-2222",
-            attachment_id: "att-indbank-2222",
-            bank_name: "INDIAN_BANK",
-            email_metadata: { message_id: "msg-indbank-2222", date: "2026-11-28T10:00:00.000Z" },
-            metadata: {
-              bank_name: "INDIAN_BANK",
-              account_number_masked: "******2222",
-              statement_period_start: "2026-11-01",
-              statement_period_end: "2026-11-28",
-              opening_balance: 5000,
-              closing_balance: 4500,
-            },
-            validation: {
-              is_valid: false,
-              reconciliation_tier: "DISCREPANCY",
-              total_credits: 0,
-              total_debits: 600,
-              errors: ["Mathematical discrepancy: Difference of 100.00."],
-            },
-            transactions: [
-              {
-                transaction_date: "2026-11-15",
-                value_date: "2026-11-15",
-                amount: 600,
-                direction: "DEBIT",
-                original_narration: "UPI/DR/SWIGGY",
-                normalized_narration: "UPI/DR/SWIGGY",
-                category: "Food & Dining",
-                transaction_type: "EXPENSE",
-                is_transfer: false,
-              },
-            ],
-          },
-        ],
-      }),
-    } as Response);
-
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
-      if (table === "gmail_integrations") {
-        return createChainedMock({
-          maybeSingleData: {
-            id: "int-1",
-            user_id: userId,
-            sync_status: "ACTIVE",
-            access_token_encrypted: "plain-access-token",
-            token_expiry: new Date(Date.now() + 3600000).toISOString(),
-          },
-        });
-      }
-      if (table === "accounts") {
-        const chain = createChainedMock({
-          singleData: { id: "new-acc-2222", name: "Indian Bank Account" },
-        });
-        chain.eq = vi.fn().mockResolvedValue({
-          data: [
-            {
-              id: "existing-acc-1111",
-              name: "Indian Bank Account",
-              type: "Savings Account",
-              last_four: "1111",
-              classification: "asset",
-            },
-          ],
-          error: null,
-        });
-        chain.insert = vi.fn().mockImplementation((payload: MockRow) => {
-          insertedAccounts.push(payload);
-          return chain;
-        });
-        return chain;
-      }
-      if (table === "bank_statements") {
-        return createChainedMock({
-          singleData: { id: "stmt-2222" },
-          onUpsert: (data) => upsertedStatements.push(data),
-        });
-      }
-      if (table === "statement_attachment_jobs") {
-        return createChainedMock({
-          onUpsert: (data) => recordedJobs.push(data),
-        });
-      }
-      if (table === "canonical_transactions") {
-        const chain = createChainedMock({
-          onUpsert: (rows) => upsertedCanonical.push(rows),
-        });
-        chain.select = vi.fn().mockImplementation(() => {
-          const firstRow = (upsertedCanonical[0] as unknown as MockRow[] | undefined)?.[0];
-          return Promise.resolve({
-            data: [{ id: "canon-tx-1", dedup_hash: String(firstRow?.dedup_hash || "h1") }],
-            error: null,
-          });
-        });
-        return chain;
-      }
-      return createChainedMock();
-    });
-
-    const result = await syncUserGmailStatements(userId);
-
-    expect(result.status).toBe("FAILED");
-    expect(insertedAccounts).toHaveLength(0);
-    expect(upsertedStatements).toHaveLength(0);
-    expect(upsertedCanonical).toHaveLength(0);
-    expect(recordedJobs).toHaveLength(1);
-    expect(recordedJobs[0].status).toBe("FAILED");
-    expect(recordedJobs[0].error_code).toBe("DISCREPANCY");
-  });
-
-  it("does not silently mark sync COMPLETED when account auto-creation fails or when a generic 'Account' card exists", async () => {
-    const recordedFailedJobs: MockRow[] = [];
-
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        statements: [
-          {
-            success: true,
-            file_name: "Statement_for_Account_XXXXXXX333.pdf",
-            file_hash: "hash-indbank-err",
-            message_id: "msg-indbank-err",
-            attachment_id: "att-indbank-err",
-            bank_name: "INDIAN_BANK",
-            email_metadata: { message_id: "msg-indbank-err", date: "2026-11-29T07:00:00.000Z" },
-            metadata: {
-              bank_name: "INDIAN_BANK",
-              account_number_masked: "******333",
-              statement_period_start: "2026-11-01",
-              statement_period_end: "2026-11-29",
-              opening_balance: 1000,
-              closing_balance: 1500,
-            },
-            validation: { is_valid: true, total_credits: 500, total_debits: 0, errors: [] },
-            transactions: [
-              {
-                transaction_date: "2026-11-15",
-                amount: 500,
-                direction: "CREDIT",
-                original_narration: "NEFT CR",
-                normalized_narration: "NEFT CR",
-              },
-            ],
-          },
-        ],
-      }),
-    } as Response);
-
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
-      if (table === "gmail_integrations") {
-        return createChainedMock({
-          maybeSingleData: {
-            id: "int-1",
-            user_id: userId,
-            sync_status: "ACTIVE",
-            access_token_encrypted: "plain-access-token",
-            token_expiry: new Date(Date.now() + 3600000).toISOString(),
-          },
-        });
-      }
-      if (table === "accounts") {
-        const chain = createChainedMock({
-          errorMap: { single: { message: "RLS or constraint violation creating account" } },
-        });
-        // Even if user has a generic account named "Account", it should NOT match "Indian Bank Account"
-        chain.eq = vi.fn().mockResolvedValue({
-          data: [{ id: "generic-1", name: "Account", type: "Savings Account", last_four: null, classification: "asset" }],
-          error: null,
-        });
-        return chain;
-      }
-      if (table === "statement_attachment_jobs") {
-        return createChainedMock({
-          onUpsert: (data) => recordedFailedJobs.push(data),
-        });
-      }
-      return createChainedMock();
-    });
-
-    const result = await syncUserGmailStatements(userId);
-
-    expect(result.success).toBe(false);
-    expect(result.status).toBe("FAILED");
-    expect(result.failedCount).toBe(1);
-    expect(result.accountsCreated).toEqual([]);
   });
 
   it("passes processed skip_message_ids from statement_attachment_jobs and enforces quota cooldown after 429", async () => {
@@ -685,131 +482,6 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     );
   });
 
-  it("never auto-creates a generic Bank Account card or hijacks existing bank cards for unidentified BANK statements", async () => {
-    const genericUserId = "usr-generic-bank-guard";
-    resetGmailSyncGuardsForTests();
-
-    const insertedAccounts: Array<Record<string, unknown>> = [];
-    const upsertedStatements: Array<Record<string, unknown>> = [];
-    const recordedJobs: Array<Record<string, unknown>> = [];
-
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        statements: [
-          {
-            success: true,
-            import_eligible: true,
-            reconciliation_status: "RECONCILED",
-            file_name: "unknown_doc_7346.pdf",
-            file_hash: "hash-unknown-7346",
-            message_id: "msg_unknown_7346",
-            attachment_id: "att_unknown_7346",
-            bank_name: "BANK",
-            detected_bank: "GENERIC",
-            email_metadata: { message_id: "msg_unknown_7346", date: "2026-12-11T05:45:00.000Z" },
-            metadata: {
-              bank_name: "BANK",
-              account_number_masked: "******7346",
-              statement_period_start: "2026-10-01",
-              statement_period_end: "2026-10-31",
-              opening_balance: 0,
-              closing_balance: 0,
-            },
-            validation: {
-              is_valid: true,
-              reconciliation_tier: "RECONCILED",
-              ambiguous_rows_count: 0,
-              total_credits: 25,
-              total_debits: 25,
-              errors: [],
-            },
-            transactions: [
-              {
-                transaction_date: "2026-10-22",
-                value_date: "2026-10-22",
-                amount: 25,
-                direction: "CREDIT",
-                original_narration: "IPO 1208160146717346",
-                normalized_narration: "IPO 1208160146717346",
-                category: "Other Inflow",
-                transaction_type: "INCOME",
-                is_transfer: false,
-              },
-            ],
-          },
-        ],
-        investment_statements: [],
-        alert_transactions: [],
-        failed_statements: [],
-      }),
-    } as Response);
-
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
-      if (table === "gmail_integrations") {
-        return createChainedMock({
-          maybeSingleData: {
-            id: "int-generic-1",
-            user_id: genericUserId,
-            sync_status: "ACTIVE",
-            access_token_encrypted: "plain-access-token",
-            token_expiry: new Date(Date.now() + 3600000).toISOString(),
-          },
-        });
-      }
-      if (table === "accounts") {
-        const chain = createChainedMock({
-          singleData: { id: "should-not-create", name: "BANK Account" },
-        });
-        chain.eq = vi.fn().mockResolvedValue({
-          data: [
-            {
-              id: "acc-indian-4333",
-              name: "Indian Bank Account",
-              type: "Savings Account",
-              last_four: "4333",
-              classification: "asset",
-            },
-          ],
-          error: null,
-        });
-        chain.insert = vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-          insertedAccounts.push(payload);
-          return chain;
-        });
-        return chain;
-      }
-      if (table === "bank_statements") {
-        return createChainedMock({
-          onUpsert: (data) => upsertedStatements.push(data),
-        });
-      }
-      if (table === "statement_attachment_jobs") {
-        return createChainedMock({
-          onUpsert: (data) => recordedJobs.push(data),
-        });
-      }
-      return createChainedMock();
-    });
-
-    const result = await syncUserGmailStatements(genericUserId);
-
-    expect(result.accountsCreated).toHaveLength(0);
-    expect(insertedAccounts).toHaveLength(0);
-    expect(upsertedStatements).toHaveLength(0);
-    expect(recordedJobs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          user_id: genericUserId,
-          message_id: "msg_unknown_7346",
-          attachment_id: "att_unknown_7346",
-          status: "FAILED",
-          error_code: "BANK_UNIDENTIFIED",
-        }),
-      ])
-    );
-  });
-
   it("does not mark Gmail integration EXPIRED on transient 503 during OAuth token refresh", async () => {
     resetGmailSyncGuardsForTests();
     const transientUserId = "usr-gmail-transient-503";
@@ -891,113 +563,16 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(pyCalls).toBe(2);
   });
 
-  it("marks attachment job FAILED instead of RECONCILED when canonical_transactions upsert fails", async () => {
-    resetGmailSyncGuardsForTests();
-    const txFailUserId = "usr-gmail-tx-fail";
-    const recordedJobs: Array<Record<string, unknown>> = [];
-
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        statements: [
-          {
-            success: true,
-            file_name: "hdfc_stmt.pdf",
-            file_hash: "hash-hdfc-txfail",
-            message_id: "msg_txfail_1",
-            attachment_id: "att_txfail_1",
-            bank_name: "HDFC",
-            email_metadata: { message_id: "msg_txfail_1", date: "2026-10-05T10:00:00Z" },
-            metadata: { opening_balance: 1000, closing_balance: 900, account_number_masked: "XXXX1234" },
-            validation: { is_valid: true, total_credits: 0, total_debits: 100, errors: [] },
-            transactions: [
-              {
-                transaction_date: "2026-10-04",
-                amount: 100,
-                direction: "DEBIT",
-                original_narration: "UPI-SWIGGY",
-                normalized_narration: "Swiggy",
-              },
-            ],
-          },
-        ],
-      }),
-    } as Response);
-
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
-      if (table === "gmail_integrations") {
-        return createChainedMock({
-          maybeSingleData: {
-            id: "int-txfail",
-            user_id: txFailUserId,
-            sync_status: "ACTIVE",
-            access_token_encrypted: "plain-access-token",
-            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
-          },
-        });
-      }
-      if (table === "accounts") {
-        const chain = createChainedMock();
-        chain.eq = vi.fn().mockResolvedValue({
-          data: [{ id: "acc-hdfc-1", name: "HDFC Bank Account", type: "Savings Account", last_four: "1234" }],
-          error: null,
-        });
-        return chain;
-      }
-      if (table === "canonical_transactions") {
-        return {
-          upsert: vi.fn().mockReturnValue({
-            select: vi.fn().mockResolvedValue({ data: null, error: { message: "canonical db write failed" } }),
-          }),
-        } as unknown as SupabaseFromReturn;
-      }
-      if (table === "statement_attachment_jobs") {
-        return createChainedMock({
-          onUpsert: (data) => recordedJobs.push(data),
-        });
-      }
-      return createChainedMock();
-    });
-
-    const result = await syncUserGmailStatements(txFailUserId);
-    expect(result.duplicatesSkipped).toBe(0);
-    expect(result.transactionsImported).toBe(0);
-    expect(recordedJobs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          message_id: "msg_txfail_1",
-          status: "FAILED",
-          error_code: "CANONICAL_TX_SAVE_FAILED",
-        }),
-      ])
-    );
-  });
-
   it("enforces retry cap + exponential backoff per parser_version on failed statement jobs", async () => {
     resetGmailSyncGuardsForTests();
     const retryUserId = "usr-gmail-retry-cap";
-    const recordedJobs: Array<Record<string, unknown>> = [];
 
     const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        statements: [
-          {
-            success: false,
-            import_eligible: false,
-            reconciliation_status: "DISCREPANCY",
-            parser_version: "2.2.0",
-            file_name: "sbi_retry_upgrade.pdf",
-            file_hash: "hash-sbi-retry-upgrade",
-            message_id: "gmail_sbi_old_parser",
-            attachment_id: "att_sbi_old_parser",
-            bank_name: "SBI",
-            email_metadata: { message_id: "gmail_sbi_old_parser", date: "2026-12-10T10:00:00Z" },
-            metadata: { opening_balance: 1000, closing_balance: 1500 },
-            validation: { is_valid: false, errors: ["Math discrepancy"] },
-            transactions: [{ transaction_date: "2026-12-05", amount: 100, direction: "DEBIT", original_narration: "TEST", normalized_narration: "TEST" }],
-          },
-        ],
+        statements: [],
+        investment_statements: [],
+        failed_statements: [],
       }),
     } as Response);
 
@@ -1016,7 +591,6 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       if (table === "statement_attachment_jobs") {
         return createChainedMock({
           queryData: [
-            // 1. Capped at 3 retries on current parser_version (2.0.0 for HDFC) -> MUST be skipped
             {
               message_id: "gmail_hdfc_capped",
               attachment_id: "att_hdfc_capped",
@@ -1027,7 +601,6 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
               updated_at: new Date(Date.now() - 48 * 3600_000).toISOString(),
               metadata: { parser_version: "2.0.0" },
             },
-            // 2. In backoff window (<1h since retry 1 on 2.2.0 for SBI) -> MUST be skipped
             {
               message_id: "gmail_sbi_backoff",
               attachment_id: "att_sbi_backoff",
@@ -1038,7 +611,6 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
               updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
               metadata: { parser_version: "2.2.0" },
             },
-            // 3. Previously capped on old SBI parser 2.1.0, now 2.2.0 -> MUST NOT be skipped!
             {
               message_id: "gmail_sbi_old_parser",
               attachment_id: "att_sbi_old_parser",
@@ -1050,7 +622,6 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
               metadata: { parser_version: "2.1.0" },
             },
           ],
-          onUpsert: (data) => recordedJobs.push(data),
         });
       }
       return createChainedMock();
@@ -1062,17 +633,6 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(sentBody.skip_message_ids).toContain("gmail_hdfc_capped");
     expect(sentBody.skip_message_ids).toContain("gmail_sbi_backoff");
     expect(sentBody.skip_message_ids).not.toContain("gmail_sbi_old_parser");
-
-    // Failed retry on new parser version 2.2.0 resets retry_count to 1 and records parser_version
-    expect(recordedJobs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          message_id: "gmail_sbi_old_parser",
-          retry_count: 1,
-          metadata: expect.objectContaining({ parser_version: "2.2.0" }),
-        }),
-      ])
-    );
   });
 
   it("deduplicates attachment skip history by (message_id, filename) when attachment_id rotates and skips reclassify on 0 imports", async () => {
@@ -1403,7 +963,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
 
     try {
       const bridgeRes = await postPythonStatementRequest({
-        endpointPath: "/api/py/statements/parse",
+        endpointPath: "/api/py/investments/parse-statement",
         userId: "usr-bridge-retry",
         payload: { test: true },
         timeoutMs: 5000,

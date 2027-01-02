@@ -126,28 +126,38 @@ describe("Statement Unlock Banner & Attachment Job Deduplication", () => {
     expect(pending.items).toEqual([]);
   });
 
-  it("hides PASSWORD_REQUIRED attachment jobs when bank_statements already has a RECONCILED statement with the same file_hash", async () => {
+  it("hides legacy bank PASSWORD_REQUIRED attachment jobs and excludes them when investment_statements already reconciled CAS imports", async () => {
     vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
-      if (table === "bank_statements") {
+      if (table === "investment_statements") {
         return makeQueryChain([
           {
-            id: "stmt-manual-1",
-            bank_name: "INDIAN_BANK",
-            reconciliation_status: "RECONCILED",
+            id: "inv-cas-1",
+            source_type: "NSDL_ECAS",
+            import_status: "IMPORTED",
             created_at: "2027-01-01T13:00:00.000Z",
-            statement_source: "MANUAL_UPLOAD",
-            transaction_count: 14,
-            file_hash: "hash-uploaded-manually",
+            file_hash: "hash-cas-uploaded",
           },
         ]) as never;
       }
       if (table === "statement_attachment_jobs") {
         return makeQueryChain([
           {
-            id: "job-stale-manual",
+            id: "job-stale-cas",
+            message_id: "msg-cas-1",
+            filename: "NSDL_eCAS_Jan2027.pdf",
+            file_hash: "hash-cas-uploaded",
+            bank_name: "NSDL_ECAS",
+            status: "FAILED",
+            error_code: "PASSWORD_REQUIRED",
+            error_message: "CAS PDF is password-protected.",
+            metadata: {},
+            updated_at: "2027-01-01T08:00:00.000Z",
+          },
+          {
+            id: "job-legacy-bank",
             message_id: "msg-bank-manual",
             filename: "Statement_for_Account_XXXXXXXX333.pdf",
-            file_hash: "hash-uploaded-manually",
+            file_hash: "hash-legacy-bank",
             bank_name: "INDIAN_BANK",
             status: "FAILED",
             error_code: "PASSWORD_REQUIRED",

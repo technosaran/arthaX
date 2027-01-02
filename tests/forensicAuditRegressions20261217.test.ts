@@ -1,76 +1,17 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import fs from "fs";
 import path from "path";
 import { PGlite } from "@electric-sql/pglite";
-import { evaluateTransferEvidence } from "@/utils/transfers";
 import { inferExpenseCategory, parseExpenseMessage } from "@/utils/expenseParser";
-import { deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
 import { mapPythonFnoPortfolioToCamel } from "@/lib/backend/fnoMapper";
 import { callPythonAfceAsgi, callPythonAfceFn } from "./helpers/pythonAfceTestBridge";
 
 describe("Forensic Audit Regressions (2026-12-17)", () => {
-  it("rejects transfer pairs when both non-empty references disagree", () => {
-    const res = evaluateTransferEvidence(
-      { original_narration: "TRANSFER TO HDFC", transaction_reference: "UTR11111111" },
-      { original_narration: "TRANSFER FROM SBI", transaction_reference: "UTR22222222" }
-    );
-    expect(res.isMatch).toBe(false);
-    expect(res.reason).toContain("Mismatched");
-  });
-
   it("word-boundary anchors category keywords to prevent false substring hits", () => {
     expect(inferExpenseCategory("Paid to Giftson Samuel")).toBe("Other & Contingency");
     expect(inferExpenseCategory("Represented counsel meeting")).toBe("Other & Contingency");
     expect(inferExpenseCategory("Corporate training workshop")).toBe("Other & Contingency");
     expect(parseExpenseMessage("Birthday gift 1200").category).toBe("Gifts & Celebrations");
-  });
-
-  it("does not delete distinct same-day same-amount alerts across different merchants", async () => {
-    const deleteSpy = vi.fn();
-    const mockSupabase = {
-      from: vi.fn(() => {
-        const b: Record<string, unknown> = {
-          select: vi.fn(() => b),
-          eq: vi.fn(() => b),
-          gte: vi.fn(() => b),
-          lte: vi.fn(() => b),
-          is: vi.fn(async () => ({
-            data: [
-              {
-                id: "exp-uber-1",
-                amount: 500,
-                expense_date: "2026-12-12",
-                account_id: "acc-1",
-                title: "Uber India",
-                notes: "Gmail alert import: Uber Trip 500",
-                tags: ["gmail_alert"],
-              },
-            ],
-            error: null,
-          })),
-          delete: deleteSpy,
-        };
-        return b;
-      }),
-    } as unknown as Parameters<typeof deduplicateUnlinkedExpensesAfterStatementImport>[0]["supabaseAdmin"];
-
-    const removed = await deduplicateUnlinkedExpensesAfterStatementImport({
-      supabaseAdmin: mockSupabase,
-      userId: "user-1",
-      accountId: "acc-1",
-      transactions: [
-        {
-          amount: 500,
-          direction: "DEBIT",
-          transaction_date: "2026-12-12",
-          merchant_name: "Swiggy",
-          normalized_narration: "UPI/P2M/123456789012/SWIGGY/swiggy@icici",
-          is_transfer: false,
-        },
-      ],
-    });
-    expect(removed).toBe(0);
-    expect(deleteSpy).not.toHaveBeenCalled();
   });
 
   it("enforces Python AFCE F&O turnover, negative R:R, and break-even closed position fidelity", async () => {

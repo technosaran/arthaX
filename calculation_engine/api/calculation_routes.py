@@ -38,8 +38,7 @@ from ..modules.wealth_forecast_engine import WealthForecastEngine
 from ..modules.fixed_income_engine import FixedIncomeEngine
 from ..modules.wealth_modules_engine import WealthModulesEngine
 from ..modules.forex_engine import ForexEngine
-from ..bank_ingestion import parser_registry
-from ..bank_ingestion.gmail_service import GmailStatementIngestor
+from ..gmail_ingestion.gmail_service import GmailStatementIngestor
 from ..investment_ingestion import investment_parser_registry
 from ..intelligence import classifier, match_internal_transfers, TransactionClassificationInput
 from ..audit.calculation_logger import (
@@ -296,16 +295,6 @@ class ForexCalculationRequest(CalculationBaseRequest):
     positions: Optional[List[Dict[str, Any]]] = Field(None, max_length=5000)
     quotes: Optional[Dict[str, Dict[str, Any]]] = None
     square_off: Optional[Dict[str, Any]] = None
-
-
-class StatementParseRequest(CalculationBaseRequest):
-    filename: str = Field(max_length=255)
-    content_base64: str = Field(..., max_length=14 * 1024 * 1024)
-    passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
-    account_id: Optional[str] = Field(None, max_length=128)
-    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=200)
-    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
-    labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
 
 
 class InvestmentStatementParseRequest(CalculationBaseRequest):
@@ -784,100 +773,8 @@ def get_history(
 
 
 # ---------------------------------------------------------------------------
-# Statement Parsing & Transaction Intelligence Endpoints
+# Transaction Intelligence & Investment Statement Endpoints
 # ---------------------------------------------------------------------------
-@router.post("/statements/parse", dependencies=[Depends(rate_limit_dependency)])
-def parse_bank_statement(
-    payload: StatementParseRequest,
-    x_user_id: Optional[str] = Header(None),
-    auth: dict = Depends(verify_auth_dependency),
-):
-    """
-    Parses bank statement content (PDF or CSV), performs mathematical balance validation,
-    and runs hybrid classification on all extracted transactions.
-    """
-    resolve_user_id(payload.user_id, x_user_id, auth)
-    import base64
-    from fastapi import HTTPException
-    try:
-        content_bytes = base64.b64decode(payload.content_base64, validate=True)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid base64 payload")
-
-    from ..bank_ingestion.pdf_decryptor import MAX_PDF_SIZE_BYTES
-    if len(content_bytes) > MAX_PDF_SIZE_BYTES:
-        raise HTTPException(status_code=413, detail="Statement file exceeds the 10 MiB size limit")
-
-    parse_result = parser_registry.parse_statement(
-        content=content_bytes,
-        filename=payload.filename,
-        passwords=payload.passwords,
-    )
-
-    if not parse_result.parsing_success or not parse_result.transactions:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Bank statement parsing failed",
-                "errors": parse_result.errors,
-                "bank_name": parse_result.bank_name,
-                "file_hash": parse_result.file_hash,
-                "parsing_success": False,
-                "validation_passed": False,
-                "reconciliation_status": parse_result.reconciliation_status or "FAILED",
-                "import_eligible": False,
-                "ocr_available": (parse_result.raw_metadata or {}).get("ocr_available"),
-            },
-        )
-
-    # Enrich each extracted transaction through the Transaction Intelligence Engine
-    classified_txs = []
-    for tx in parse_result.transactions:
-        classification = classifier.classify(
-            TransactionClassificationInput(
-                amount=tx.amount,
-                direction=tx.direction,
-                original_narration=tx.original_narration,
-                transaction_date=tx.transaction_date,
-                transaction_reference=tx.transaction_reference,
-                bank_name=parse_result.bank_name,
-                family_members=payload.family_members or None,
-                user_rules=payload.user_rules or None,
-                labeled_examples=payload.labeled_examples or None,
-            )
-        )
-        tx_dict = tx.model_dump()
-        tx_dict["category"] = classification.category
-        tx_dict["transaction_type"] = classification.transaction_type
-        tx_dict["classification_confidence"] = float(classification.confidence)
-        tx_dict["classification_reason"] = classification.reason
-        tx_dict["merchant_name"] = classification.merchant_name
-        tx_dict["merchant_category"] = classification.merchant_category
-        tx_dict["counterparty_name"] = classification.counterparty_name
-        tx_dict["counterparty_identifier"] = classification.counterparty_identifier
-        tx_dict["counterparty_type"] = classification.counterparty_type
-        tx_dict["channel"] = classification.channel
-        tx_dict["is_refund"] = classification.is_refund
-        tx_dict["is_transfer"] = classification.is_transfer
-        tx_dict["matched_family_member_id"] = classification.matched_family_member_id
-        tx_dict["matched_family_member_name"] = classification.matched_family_member_name
-        if classification.tags:
-            tx_dict["tags"] = classification.tags
-        classified_txs.append(tx_dict)
-
-    res_dict = parse_result.model_dump()
-    res_dict["transactions"] = classified_txs
-    outer_success = bool(parse_result.validation_passed and parse_result.import_eligible)
-    return {
-        "success": outer_success,
-        "parsing_success": bool(parse_result.parsing_success),
-        "validation_passed": bool(parse_result.validation_passed),
-        "reconciliation_status": parse_result.reconciliation_status,
-        "import_eligible": bool(parse_result.import_eligible),
-        "result": res_dict,
-    }
-
-
 @router.post("/transactions/classify", dependencies=[Depends(rate_limit_dependency)])
 def classify_batch_transactions(
     payload: TransactionClassifyBatchRequest,
@@ -984,7 +881,7 @@ def parse_investment_statement(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid base64 payload")
 
-    from ..bank_ingestion.pdf_decryptor import MAX_PDF_SIZE_BYTES
+    from ..investment_ingestion.pdf_decryptor import MAX_PDF_SIZE_BYTES
     if len(content_bytes) > MAX_PDF_SIZE_BYTES:
         raise HTTPException(status_code=413, detail="Statement file exceeds the 10 MiB size limit")
 
@@ -1019,9 +916,7 @@ def sync_gmail_statements(
     auth: dict = Depends(verify_auth_dependency),
 ):
     """
-    Synchronizes bank statements from user's Gmail mailbox using the Gmail REST API,
-    extracts attachments, decrypts password-protected statements, validates balances,
-    and classifies all extracted transactions.
+    Synchronizes CAS/investment statements and transaction alert emails from user's Gmail mailbox.
     """
     resolve_user_id(payload.user_id, x_user_id, auth)
     ingestor = GmailStatementIngestor(access_token=payload.access_token)

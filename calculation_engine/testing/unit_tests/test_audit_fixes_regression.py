@@ -14,13 +14,6 @@ from calculation_engine.modules.budget_engine import BudgetEngine
 from calculation_engine.modules.networth_engine import NetWorthEngine
 from calculation_engine.modules.portfolio_engine import PortfolioEngine
 from calculation_engine.modules.tax_engine import TaxEngine
-from calculation_engine.bank_ingestion.models import ParsedTransactionItem
-from calculation_engine.bank_ingestion.base_adapter import resolve_transaction_directions_and_balances
-from calculation_engine.bank_ingestion.sbi_adapter import SbiBankAdapter
-from calculation_engine.bank_ingestion.hdfc_adapter import HdfcBankAdapter
-from calculation_engine.bank_ingestion.icici_adapter import IciciBankAdapter
-from calculation_engine.bank_ingestion.axis_adapter import AxisBankAdapter
-from calculation_engine.bank_ingestion.kotak_adapter import KotakBankAdapter
 
 
 def _build_pdf_bytes(lines: list[str]) -> bytes:
@@ -228,81 +221,3 @@ def test_fastapi_tax_gain_none_and_runway_zero_std_and_classify_ddmmyyyy():
     )
     assert cls_res.status_code == 200
     assert cls_res.json()["transfers_detected"] == 1
-
-
-def test_bank_adapters_cr_dr_between_amount_and_balance_and_same_date_reverse_order():
-    # 1. Trailing 'DR'/'CR' marker between amount and balance in HDFC/ICICI/Axis/Kotak PDF
-    for bank_header, adapter_cls in [
-        ("HDFC BANK STATEMENT\nAccount Number: 50100412345678 HDFC0000001", HdfcBankAdapter),
-        ("ICICI BANK STATEMENT\nAccount Number: 001105123456 ICIC0000011", IciciBankAdapter),
-        ("AXIS BANK STATEMENT\nAccount Number: 918010012345678 UTIB0000001", AxisBankAdapter),
-        ("KOTAK MAHINDRA BANK STATEMENT\nCRN: 123456789 KKBK0000001", KotakBankAdapter),
-    ]:
-        pdf_bytes = _build_pdf_bytes([
-            bank_header,
-            "Opening Balance: 11,000.00   Closing Balance: 15,550.00",
-            "04/11/2026 UPI AMAZON 450.00 DR 10,550.00 CR",
-            "05/11/2026 SALARY DEPOSIT 5,000.00 CR 15,550.00 CR",
-        ])
-        res = adapter_cls().parse(pdf_bytes, "statement.pdf")
-        assert res.success is True
-        assert res.validation.is_valid is True
-        assert len(res.transactions) == 2
-        assert res.transactions[0].amount == Decimal("450.00")
-        assert res.transactions[0].direction == "DEBIT"
-        assert res.transactions[0].balance_after_transaction == Decimal("10550.00")
-        assert res.transactions[1].amount == Decimal("5000.00")
-        assert res.transactions[1].direction == "CREDIT"
-        assert res.transactions[1].balance_after_transaction == Decimal("15550.00")
-
-    # 2. SBI CSV empty DEBIT cell does not fall back to positional Credit/Balance column
-    # Reordered SBI columns: Branch before Credit before Debit (Credit at col 5!)
-    sbi_reordered = (
-        "Txn Date,Value Date,Description,Ref No./Cheque No.,Branch Code,Credit,Debit,Balance\n"
-        "01/11/2026,01/11/2026,SALARY NOV,REF1,0001,25000.00,,25000.00\n"
-    ).encode("utf-8")
-    res_sbi = SbiBankAdapter().parse(sbi_reordered, "sbi_reordered.csv")
-    assert res_sbi.success is True
-    assert res_sbi.transactions[0].direction == "CREDIT"
-    assert res_sbi.transactions[0].requires_review is False
-
-    # 3. SBI YONO vertical PDF supports Indian Lakh grouping (1,25,430.50)
-    sbi_yono_pdf = _build_pdf_bytes([
-        "STATE BANK OF INDIA",
-        "Account Number: 00000012345678901",
-        "IFSC: SBIN0001234",
-        "01/11/2026",
-        "01/11/2026",
-        "NEFT CREDIT CLIENT",
-        "1,25,430.50",
-        "1,25,430.50",
-    ])
-    res_yono = SbiBankAdapter().parse(sbi_yono_pdf, "yono_lakh.pdf")
-    assert res_yono.success is True
-    assert res_yono.transactions[0].amount == Decimal("125430.50")
-
-    # 4. Same-date reverse-chronological rows detected automatically via running balances
-    tx_newer = ParsedTransactionItem(
-        transaction_date=date(2026, 11, 1),
-        amount=Decimal("200.00"),
-        direction="DEBIT",
-        original_narration="COFFEE",
-        normalized_narration="COFFEE",
-        balance_after_transaction=Decimal("9300.00"),
-    )
-    tx_older = ParsedTransactionItem(
-        transaction_date=date(2026, 11, 1),
-        amount=Decimal("500.00"),
-        direction="DEBIT",
-        original_narration="GROCERIES",
-        normalized_narration="GROCERIES",
-        balance_after_transaction=Decimal("9500.00"),
-    )
-    ordered, ambig, breaks, chain_ok = resolve_transaction_directions_and_balances(
-        [tx_newer, tx_older],
-        explicit_opening_balance=Decimal("10000.00"),
-    )
-    assert [t.original_narration for t in ordered] == ["GROCERIES", "COFFEE"]
-    assert chain_ok is True
-    assert len(breaks) == 0
-    assert len(ambig) == 0

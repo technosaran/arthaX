@@ -476,11 +476,9 @@ describe("POST /api/v1/investments/statements/upload", () => {
     expect(okApproveBody.holdingsAdded).toBe(1);
   });
 
-  it("enforces honest 3.2MB Vercel multipart limit even when PYTHON_BACKEND_URL is set, and reports limits on GET", async () => {
+  it("enforces honest 3.2MB Vercel multipart limit and reports limits on GET", async () => {
     const prevVercel = process.env.VERCEL;
-    const prevBackend = process.env.PYTHON_BACKEND_URL;
     process.env.VERCEL = "1";
-    process.env.PYTHON_BACKEND_URL = "https://arthax-python-engine.onrender.com";
 
     try {
       const capsResp = await getInvestmentUploadCapabilities(
@@ -507,8 +505,6 @@ describe("POST /api/v1/investments/statements/upload", () => {
     } finally {
       if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
       else delete process.env.VERCEL;
-      if (prevBackend !== undefined) process.env.PYTHON_BACKEND_URL = prevBackend;
-      else delete process.env.PYTHON_BACKEND_URL;
     }
   });
 });

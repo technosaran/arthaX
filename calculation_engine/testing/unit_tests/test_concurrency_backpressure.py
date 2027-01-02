@@ -199,7 +199,7 @@ def test_long_running_statement_routes_have_higher_default_timeout(monkeypatch):
     assert ConcurrencyLimiter.request_timeout_seconds() == 45.0
     assert ConcurrencyLimiter.long_request_timeout_seconds() == 105.0
     assert "/api/py/statements/gmail/sync" in _LONG_RUNNING_PATHS
-    assert "/api/py/statements/parse" in _LONG_RUNNING_PATHS
+    assert "/api/py/investments/statements/parse" in _LONG_RUNNING_PATHS
 
     monkeypatch.setenv("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", "12.0")
     assert ConcurrencyLimiter.long_request_timeout_seconds() == 12.0

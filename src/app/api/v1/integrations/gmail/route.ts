@@ -314,8 +314,8 @@ export const POST = createApiRoute({
     await invalidateUserCaches(userId, ["ACCOUNTS", "PORTFOLIO", "LEDGER"]);
 
     const message = isConnected
-      ? "Banking identity and password configuration saved. Bank statements will now decrypt and auto-create accounts automatically."
-      : "Email and banking configuration saved. Please complete Google OAuth authentication to grant statement read access.";
+      ? "Identity and statement password configuration saved. Password-protected CAS statements will decrypt automatically."
+      : "Email and password configuration saved. Please complete Google OAuth authentication to grant Gmail read access.";
 
     return apiSuccess(
       {

@@ -7,7 +7,7 @@ and accurate partial/failed status reporting when statements fail.
 from unittest.mock import MagicMock, patch
 import urllib.error
 
-from calculation_engine.bank_ingestion.gmail_service import GmailStatementIngestor
+from calculation_engine.gmail_ingestion.gmail_service import GmailStatementIngestor
 
 
 def test_search_messages_page_with_token():
@@ -66,36 +66,31 @@ def test_make_api_request_retries_on_http_429():
             assert mock_sleep.call_count == 2
 
 
-def test_sync_statements_reports_partial_failure_when_statement_fails():
+def test_sync_statements_reports_partial_failure_when_cas_statement_fails():
     ingestor = GmailStatementIngestor(access_token="test_token")
 
     with patch.object(ingestor, "search_all_messages", return_value=[{"id": "msg_fail"}]):
         with patch.object(ingestor, "fetch_message_detail", return_value={
             "payload": {
-                "headers": [{"name": "Subject", "value": "SBI Statement"}],
+                "headers": [
+                    {"name": "From", "value": "nsdl-cas@nsdl.co.in"},
+                    {"name": "Subject", "value": "NSDL e-CAS Statement"},
+                ],
                 "parts": [{
-                    "filename": "sbi_protected.pdf",
+                    "filename": "nsdl_cas_protected.pdf",
                     "mimeType": "application/pdf",
                     "body": {"attachmentId": "att_fail_1", "size": 1000},
                 }]
             }
         }):
             with patch.object(ingestor, "download_attachment", return_value=b"mock_pdf_bytes"):
-                # Mock parser_registry to return a password required failure
                 mock_failed_res = MagicMock()
-                mock_failed_res.success = False
+                mock_failed_res.parsing_success = False
+                mock_failed_res.error_code = "PASSWORD_REQUIRED"
                 mock_failed_res.errors = ["PASSWORD_REQUIRED", "Password missing"]
-                mock_failed_res.transactions = []
-                mock_failed_res.model_dump.return_value = {
-                    "success": False,
-                    "bank_name": "SBI",
-                    "errors": ["PASSWORD_REQUIRED", "Password missing"],
-                    "transactions": [],
-                }
 
-                with patch("calculation_engine.bank_ingestion.gmail_service.parser_registry.parse_statement", return_value=mock_failed_res):
+                with patch("calculation_engine.gmail_ingestion.gmail_service.investment_parser_registry.parse_statement", return_value=mock_failed_res):
                     result = ingestor.sync_statements()
-                    # Sync must NOT be marked successful when statement failed!
                     assert result["success"] is False
                     assert result["status"] in ("FAILED", "PARTIAL_FAILURE")
                     assert result["has_failures"] is True
@@ -105,7 +100,7 @@ def test_sync_statements_reports_partial_failure_when_statement_fails():
 
 def test_make_api_request_fails_fast_on_minute_quota_403():
     import pytest
-    from calculation_engine.bank_ingestion.gmail_service import GmailRateLimitError
+    from calculation_engine.gmail_ingestion.gmail_service import GmailRateLimitError
 
     ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
     quota_body = (
@@ -133,14 +128,14 @@ def test_make_api_request_fails_fast_on_minute_quota_403():
 
 
 def test_sync_statements_skips_cached_ids_broker_funds_pdfs_and_halts_on_quota():
-    from calculation_engine.bank_ingestion.gmail_service import GmailRateLimitError
+    from calculation_engine.gmail_ingestion.gmail_service import GmailRateLimitError
 
     ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
 
     def mock_search(max_total_messages=15, query=None):
         if query and "CDSL CAS" in query:
-            return [{"id": "msg_funds"}, {"id": "msg_cached"}]
-        return [{"id": "msg_limit_1"}, {"id": "msg_limit_2"}]
+            return [{"id": "msg_funds"}, {"id": "msg_cached"}, {"id": "msg_limit_1"}, {"id": "msg_limit_2"}]
+        return []
 
     fetched_msgs = []
     downloaded_atts = []
@@ -163,11 +158,11 @@ def test_sync_statements_skips_cached_ids_broker_funds_pdfs_and_halts_on_quota()
         return {
             "payload": {
                 "headers": [
-                    {"name": "From", "value": "alerts@hdfcbank.net"},
-                    {"name": "Subject", "value": "Statement"},
+                    {"name": "From", "value": "nsdl-cas@nsdl.co.in"},
+                    {"name": "Subject", "value": "NSDL e-CAS Statement"},
                 ],
                 "parts": [
-                    {"filename": "hdfc.pdf", "mimeType": "application/pdf", "body": {"attachmentId": f"att_{mid}"}},
+                    {"filename": "nsdl_cas.pdf", "mimeType": "application/pdf", "body": {"attachmentId": f"att_{mid}"}},
                 ],
             }
         }
@@ -240,8 +235,8 @@ def test_sync_statements_honors_time_budget_and_returns_partial():
         return {
             "payload": {
                 "headers": [
-                    {"name": "From", "value": "alerts@hdfcbank.net"},
-                    {"name": "Subject", "value": "Statement"},
+                    {"name": "From", "value": "nsdl-cas@nsdl.co.in"},
+                    {"name": "Subject", "value": "NSDL e-CAS Statement"},
                 ],
                 "parts": [
                     {
@@ -260,10 +255,10 @@ def test_sync_statements_honors_time_budget_and_returns_partial():
         patch.object(ingestor, "search_all_messages", return_value=[{"id": "msg_1"}, {"id": "msg_2"}]),
         patch.object(ingestor, "fetch_message_detail", side_effect=mock_detail),
         patch.object(ingestor, "download_attachment", side_effect=lambda mid, aid: downloaded_atts.append((mid, aid)) or b""),
-        patch("calculation_engine.bank_ingestion.gmail_service.time.monotonic", side_effect=lambda: next(clock_ticks, 10.0)),
+        patch("calculation_engine.gmail_ingestion.gmail_service.time.monotonic", side_effect=lambda: next(clock_ticks, 10.0)),
     ):
         res = ingestor.sync_statements(
-            include_cas=False,
+            include_cas=True,
             include_alerts=False,
             time_budget_seconds=5.0,
         )
@@ -295,10 +290,10 @@ def test_sync_statements_fetches_details_lazily_without_preloading_skipped_messa
     with (
         patch.object(ingestor, "search_all_messages", return_value=[{"id": "msg_1"}, {"id": "msg_2"}, {"id": "msg_3"}]),
         patch.object(ingestor, "fetch_message_detail", side_effect=mock_detail),
-        patch("calculation_engine.bank_ingestion.gmail_service.time.monotonic", side_effect=lambda: next(clock_ticks, 10.0)),
+        patch("calculation_engine.gmail_ingestion.gmail_service.time.monotonic", side_effect=lambda: next(clock_ticks, 10.0)),
     ):
         res = ingestor.sync_statements(
-            include_cas=False,
+            include_cas=True,
             include_alerts=False,
             time_budget_seconds=5.0,
         )

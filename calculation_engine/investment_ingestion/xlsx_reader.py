@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
 
-from .base_adapter import sanitize_csv_cell
+from .base_adapter import sanitize_csv_text_cell
 
 MAX_XLSX_FILE_BYTES = 10 * 1024 * 1024  # 10 MiB compressed upload
 MAX_XLSX_UNCOMPRESSED_BYTES = 35 * 1024 * 1024  # Zip-bomb guard
@@ -22,6 +22,28 @@ MAX_XLSX_COMPRESSION_RATIO = 100
 MAX_XLSX_ROWS = 50_000
 _EXCEL_EPOCH = date(1899, 12, 30)
 _CELL_REF_RE = re.compile(r"^([A-Z]+)(\d+)$")
+_CSV_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(val: Optional[str]) -> str:
+    """Sanitizes text cells against CSV formula injection while preserving valid numeric inputs."""
+    if val is None:
+        return ""
+    raw_str = str(val)
+    has_leading_control = raw_str.startswith(("\t", "\r"))
+    cleaned, _ = sanitize_csv_text_cell(raw_str)
+    if has_leading_control or raw_str.lstrip().startswith(("=", "@")):
+        while cleaned and cleaned[0] in _CSV_FORMULA_TRIGGER_PREFIXES:
+            cleaned = cleaned.lstrip("=+-@\t\r").strip()
+    else:
+        while cleaned and cleaned[0] in ("=", "@", "\t", "\r"):
+            cleaned = cleaned.lstrip("=@\t\r").strip()
+        while cleaned and cleaned[0] in ("+", "-"):
+            next_cleaned, disarmed = sanitize_csv_text_cell(cleaned)
+            if not disarmed:
+                break
+            cleaned = next_cleaned
+    return cleaned
 
 
 def _col_letters_to_index(col_letters: str) -> int:
@@ -68,7 +90,6 @@ def _read_zip_member_bounded(zf: zipfile.ZipFile, name: str, remaining_budget: L
 
 
 def _parse_xml_safe(xml_bytes: bytes) -> ET.Element:
-    # Normalize potential UTF-16 null-padded ASCII declarations before DTD/ENTITY check
     normalized_probe = xml_bytes[:4096].replace(b"\x00", b"")
     if _DTD_OR_ENTITY_RE.search(normalized_probe) or _DTD_OR_ENTITY_RE.search(xml_bytes):
         raise ValueError("XLSX XML contains disallowed DOCTYPE or ENTITY declarations")
@@ -244,7 +265,7 @@ def extract_xlsx_rows(content: bytes, sheet_index: int = 0) -> Tuple[List[List[s
                 else:
                     val_str = v_text
 
-            row_cells[col_idx] = sanitize_csv_cell(val_str.strip())
+            row_cells[col_idx] = _sanitize_csv_cell(val_str.strip())
 
         if max_col >= 0:
             row_list = [row_cells.get(c, "") for c in range(max_col + 1)]

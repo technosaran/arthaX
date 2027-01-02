@@ -156,7 +156,7 @@ def resolve_arthax_env(env: Optional[Mapping[str, str]] = None) -> str:
         return "staging"
     if node_env == "production":
         return "production"
-    if _norm(source.get("RENDER")) or _norm(source.get("RENDER_SERVICE_ID")) or _norm(source.get("VERCEL")):
+    if _norm(source.get("VERCEL")):
         return "production"
     if node_env == "development":
         return "development"

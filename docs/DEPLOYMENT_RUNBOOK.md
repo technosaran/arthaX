@@ -9,11 +9,9 @@
 
 - **Web & BFF Tier (Vercel `bom1` Mumbai — `vercel.json`):**
   - Deployed automatically from `main` to `https://arthax.vercel.app`.
-  - Schedules 5 authenticated cron jobs (`Asia/Kolkata`): `/api/v1/automation/cron` (`09:30`), `/api/v1/integrations/zerodha/cron` (`15:45` Mon-Fri), `/api/v1/jobs/outbox` (`5,20,35,50 6-23`), `/api/v1/jobs/outbox?keepalive=0` (`30 0-5`), and `/api/v1/integrations/gmail/cron` (`0 6-23`).
-  - Fallbacks: `/api/py/(.*)` rewrites to `api/index.py` (`maxDuration: 60`) if `PYTHON_BACKEND_URL` is unset.
-- **Python FastAPI AFCE Tier (Render `singapore` — `render.yaml` & `Dockerfile`):**
-  - Python `3.12.10-slim-bookworm` container with `tesseract-ocr` + `tesseract-ocr-eng` for scanned bank PDF OCR.
-  - Filtered rebuild triggers only on changes under `calculation_engine/**`, `api/**`, `python_service/**`, `requirements.txt`, `Dockerfile`, or `render.yaml`.
+  - Schedules 5 authenticated cron jobs (`Asia/Kolkata`): `/api/v1/automation/cron` (`09:30`), `/api/v1/integrations/zerodha/cron` (`15:45` Mon-Fri), `/api/v1/jobs/outbox` (`5,20,35,50 6-23`), `/api/v1/jobs/outbox` (`30 0-5`), and `/api/v1/integrations/gmail/cron` (`0 6-23`).
+- **Python FastAPI AFCE Tier (Vercel serverless — `api/index.py`):**
+  - `/api/py/(.*)` rewrites to `api/index.py` (`maxDuration: 60`) on Vercel; there is no external Python service. Scanned-PDF Tesseract OCR is unavailable on serverless (Gemini fallback or clean `422`).
   - Health endpoint: `GET /api/py/health` (requires `INTERNAL_SERVICE_KEY` for privileged metadata, safe public heartbeat on `/api/health`; admin `GET /api/health` includes operational alert evaluation via `evaluateOperationalAlerts`).
   - Nightly automated backups run via `.github/workflows/supabase_backup.yml` targeting the unattended `production-backup` GitHub environment and evaluated by `scripts/checkBackupHealth.mjs`.
 - **Database Tier (Supabase PostgreSQL):**
@@ -41,7 +39,7 @@ Run and confirm before any production push/deploy:
 1. **Web / BFF Rollback (Vercel Instant Rollback — `< 2 min`):**
    - In Vercel Dashboard -> **Deployments**, promote the prior verified production deployment (`Promote to Production`) or `git revert <commit>` on `main` if forward fix is needed.
 2. **Python AFCE Rollback (`< 5 min`):**
-   - In Render Dashboard -> **Events / Deploys**, redeploy the previous working commit; OR temporarily unset `PYTHON_BACKEND_URL` in Vercel to fall back to `api/index.py` (CSV/text PDF & all calculations remain active; scanned-PDF Tesseract OCR is temporarily unavailable on serverless fallback).
+   - Python ships with the Vercel deployment: promote the prior verified production deployment in Vercel, or `git revert <commit>` on `main` and redeploy.
 3. **Database Schema Rollback (Forward-Only Compensation):**
    - **Never** edit or delete historical migration files or run `supabase db reset` on Production.
    - Author a compensating forward migration `supabase/migrations/<timestamp>_revert_<name>.sql` validated in local PGlite (`tests/migrationReplay202612.test.ts`) and Staging before Production application.

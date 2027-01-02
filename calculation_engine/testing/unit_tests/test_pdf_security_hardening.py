@@ -7,7 +7,7 @@ and zero plaintext leakage.
 
 import pytest
 import pymupdf
-from calculation_engine.bank_ingestion.pdf_decryptor import (
+from calculation_engine.investment_ingestion.pdf_decryptor import (
     open_pdf_document,
     generate_candidate_passwords,
     prioritize_candidates_by_bank,
@@ -18,7 +18,7 @@ from calculation_engine.bank_ingestion.pdf_decryptor import (
     MAX_PDF_SIZE_BYTES,
     MAX_PDF_PAGES,
 )
-from calculation_engine.bank_ingestion.parser_registry import parser_registry
+from calculation_engine.investment_ingestion.parser_registry import investment_parser_registry
 
 
 def create_mock_pdf_bytes(password: str = None) -> bytes:
@@ -115,18 +115,18 @@ def test_pdf_size_signature_and_page_limits_are_enforced():
         open_pdf_document(large_pdf)
 
 
-def test_parser_registry_surfaces_password_required_error():
-    raw_pdf = create_mock_pdf_bytes(password="SBI_SECRET")
-    result = parser_registry.parse_statement(raw_pdf, "sbi_statement.pdf", passwords=[])
-    assert result.success is False
-    assert "PASSWORD_REQUIRED" in result.errors
+def test_investment_parser_registry_surfaces_password_required_error():
+    raw_pdf = create_mock_pdf_bytes(password="ABCDE1234F")
+    result = investment_parser_registry.parse_statement(raw_pdf, "nsdl_cas.pdf", passwords=[], source_hint="NSDL")
+    assert result.parsing_success is False
+    assert result.error_code == "PASSWORD_REQUIRED"
 
 
-def test_parser_registry_surfaces_password_incorrect_error():
-    raw_pdf = create_mock_pdf_bytes(password="SBI_SECRET")
-    result = parser_registry.parse_statement(raw_pdf, "sbi_statement.pdf", passwords=["WrongPass"])
-    assert result.success is False
-    assert "PASSWORD_INCORRECT" in result.errors
+def test_investment_parser_registry_surfaces_password_incorrect_error():
+    raw_pdf = create_mock_pdf_bytes(password="ABCDE1234F")
+    result = investment_parser_registry.parse_statement(raw_pdf, "nsdl_cas.pdf", passwords=["WrongPass"], source_hint="NSDL")
+    assert result.parsing_success is False
+    assert result.error_code == "PASSWORD_INCORRECT"
 
 
 def test_generate_candidate_passwords_sbi_yono_and_credit_card():
@@ -165,72 +165,61 @@ def test_generate_candidate_passwords_sbi_yono_and_credit_card():
     assert "ABCDE5678" in cands
 
 
-def test_sbi_candidate_prioritization_with_bank_hint():
-    """Validates that candidate passwords matching SBI formulas (@ and 9-digit) are tried first."""
-    yono_password = "1508@4321"
-    raw_pdf = create_mock_pdf_bytes(password=yono_password)
+def test_cas_candidate_prioritization_with_hint():
+    """Validates that PAN-like candidates are tried first for CAS PDFs."""
+    pan_pw = "ABCDE1234F"
+    raw_pdf = create_mock_pdf_bytes(password=pan_pw)
 
-    # Place yono_password after multiple generic candidates
     candidates = [
         "generic_pass_1",
         "random_guess_2",
-        "not_a_bank_pw",
-        "another_try_4",
-        "user_secret_5",
-        yono_password,
+        pan_pw,
     ]
 
-    # Without bank hint, order is preserved
     without_hint = prioritize_candidates_by_bank(list(candidates), None)
     assert without_hint[0] == "generic_pass_1"
 
-    # With SBI bank hint, YONO '@' candidate must be reordered to first
-    with_hint = prioritize_candidates_by_bank(list(candidates), "SBI")
-    assert with_hint[0] == yono_password
+    with_hint = prioritize_candidates_by_bank(list(candidates), "NSDL")
+    assert with_hint[0] == pan_pw
 
-    # open_pdf_document unlocks successfully using prioritized password
-    doc, matched = open_pdf_document(raw_pdf, passwords=candidates, bank_hint="SBI")
+    doc, matched = open_pdf_document(raw_pdf, passwords=candidates, bank_hint="NSDL")
     assert doc is not None
-    assert matched == yono_password
+    assert matched == pan_pw
     doc.close()
 
 
-def test_password_errors_include_bank_name_and_format_hint():
-    """Validates that bank_name and format_hint are attached when errors are raised."""
+def test_password_errors_include_source_name_and_format_hint():
+    """Validates that bank_name/source and format_hint are attached when errors are raised."""
     raw_pdf = create_mock_pdf_bytes(password="Secret@999")
 
-    # PasswordRequiredError with bank hint
     with pytest.raises(PasswordRequiredError) as exc_req:
-        open_pdf_document(raw_pdf, passwords=None, bank_hint="SBI")
-    assert exc_req.value.bank_name == "SBI"
+        open_pdf_document(raw_pdf, passwords=None, bank_hint="NSDL")
+    assert exc_req.value.bank_name == "NSDL"
     assert exc_req.value.format_hint is not None
-    assert "YONO" in exc_req.value.format_hint
+    assert "PAN" in exc_req.value.format_hint
     assert "Expected format:" in str(exc_req.value)
 
-    # PasswordIncorrectError with bank hint
     with pytest.raises(PasswordIncorrectError) as exc_inc:
-        open_pdf_document(raw_pdf, passwords=["wrong1", "wrong2"], bank_hint="HDFC")
-    assert exc_inc.value.bank_name == "HDFC"
+        open_pdf_document(raw_pdf, passwords=["wrong1", "wrong2"], bank_hint="CDSL")
+    assert exc_inc.value.bank_name == "CDSL"
     assert exc_inc.value.format_hint is not None
-    assert "Customer ID" in exc_inc.value.format_hint
+    assert "PAN" in exc_inc.value.format_hint
     assert "Expected format:" in str(exc_inc.value)
 
 
-def test_parser_registry_preserves_bank_hint_on_decryption_failure():
-    """Validates that bank_hint (e.g. INDIAN_BANK) is preserved on failure rather than hardcoding SBI."""
-    raw_pdf = create_mock_pdf_bytes(password="Account123456789")
+def test_investment_parser_registry_preserves_source_hint_on_decryption_failure():
+    raw_pdf = create_mock_pdf_bytes(password="ABCDE1234F")
 
-    result = parser_registry.parse_statement(
+    result = investment_parser_registry.parse_statement(
         content=raw_pdf,
-        filename="IndianBank_Statement.pdf",
+        filename="NSDL_CAS.pdf",
         passwords=["wrong1", "wrong2"],
-        bank_hint="INDIAN_BANK",
+        source_hint="NSDL",
     )
 
-    assert result.success is False
-    assert result.bank_name == "INDIAN_BANK"
-    assert result.metadata.bank_name == "INDIAN_BANK"
-    assert "PASSWORD_INCORRECT" in result.errors
+    assert result.parsing_success is False
+    assert result.detected_source == "NSDL"
+    assert result.error_code == "PASSWORD_INCORRECT"
 
 
 def test_open_pdf_document_does_not_read_page_count_before_authenticate_and_reopens_zero_page(monkeypatch):

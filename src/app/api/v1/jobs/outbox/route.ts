@@ -23,7 +23,6 @@ import {
   buildSkippedCronResponse,
   claimCronExecution,
   finishCronExecution,
-  pingRenderKeepaliveIfDue,
   verifyCronRequestAuth,
 } from "@/utils/cronExecution";
 
@@ -77,35 +76,10 @@ async function handleOutboxCron(req: NextRequest) {
     const { searchParams } = req.nextUrl;
     const rawBatch = Number(searchParams.get("batchSize"));
     const rawMaxPerUser = Number(searchParams.get("maxPerUser"));
-    const keepaliveParam = searchParams.get("keepalive")?.trim().toLowerCase();
-    const keepaliveEnabled = keepaliveParam === "0" || keepaliveParam === "false" ? false : true;
-    const forceKeepalive = keepaliveParam === "1" || keepaliveParam === "true";
-
-    const [summary, keepalive] = await Promise.all([
-      processOutboxBatch({
-        ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: Math.min(50, Math.floor(rawBatch)) } : {}),
-        ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: Math.min(10, Math.floor(rawMaxPerUser)) } : {}),
-      }),
-      pingRenderKeepaliveIfDue({
-        enabled: keepaliveEnabled,
-        activeHoursOnly: !forceKeepalive,
-        force: forceKeepalive,
-        timeoutMs: 25_000,
-      }).catch((err: unknown) => ({
-        attempted: true,
-        skipped: false,
-        healthy: false,
-        status: "unreachable" as const,
-        error: err instanceof Error ? err.message : String(err),
-      })),
-    ]);
-
-    if (keepalive.attempted && !keepalive.healthy) {
-      logger.warn("Consolidated Render keepalive ping failed during outbox tick", "OutboxWorker", {
-        status: keepalive.status,
-        error: keepalive.error,
-      });
-    }
+    const summary = await processOutboxBatch({
+      ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: Math.min(50, Math.floor(rawBatch)) } : {}),
+      ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: Math.min(10, Math.floor(rawMaxPerUser)) } : {}),
+    });
 
     const batchFailed = summary.status === "failed";
     if (
@@ -123,7 +97,6 @@ async function handleOutboxCron(req: NextRequest) {
         claimed: summary.claimed,
         completed: summary.completed,
         failed: summary.failed,
-        keepaliveStatus: keepalive.status,
       },
       ...(batchFailed ? { errorMessage: summary.errors[0] || "Outbox batch failed" } : {}),
     });
@@ -133,7 +106,6 @@ async function handleOutboxCron(req: NextRequest) {
     return NextResponse.json(
       {
         ...summary,
-        keepalive,
         execution: {
           jobName: claim.jobName,
           slot: claim.slot,

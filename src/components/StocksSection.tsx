@@ -10,7 +10,7 @@ import {
 } from "@/utils/investmentLedger";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import { isZerodhaAccount } from "@/utils/accountGuards";
-import { formatLastUpdatedStamp } from "@/utils/monthUtils";
+import { formatLastUpdatedStamp, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   TrendingUp,
@@ -30,6 +30,7 @@ import {
   Download,
   ChevronDown,
   ChevronUp,
+  Plus,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { getFreshAccessToken } from "@/utils/supabase/client";
@@ -191,7 +192,7 @@ export default function StocksSection() {
     onSynced: () => fetchData(),
   });
 
-  // Edit Stock Modal State
+  // Add / Edit Stock Modal State
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [editingStock, setEditingStock] = useState<StockHolding | null>(null);
   const [savingStock, setSavingStock] = useState(false);
@@ -206,7 +207,22 @@ export default function StocksSection() {
   const [formTargetPrice, setFormTargetPrice] = useState("");
   const [formStopLoss, setFormStopLoss] = useState("");
   const [formAccountId, setFormAccountId] = useState("");
+  const [formTransactionDate, setFormTransactionDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [formNotes, setFormNotes] = useState("");
+
+  // Record Trade / Corporate Action Modal State
+  const [tradeActionOpen, setTradeActionOpen] = useState(false);
+  const [taSymbol, setTaSymbol] = useState("");
+  const [taExchange, setTaExchange] = useState<"NSE" | "BSE">("NSE");
+  const [taType, setTaType] = useState<string>("BUY");
+  const [taQty, setTaQty] = useState("");
+  const [taPrice, setTaPrice] = useState("");
+  const [taAmount, setTaAmount] = useState("");
+  const [taSplitRatio, setTaSplitRatio] = useState("");
+  const [taCharges, setTaCharges] = useState("");
+  const [taDate, setTaDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
+  const [taNotes, setTaNotes] = useState("");
+  const [savingTradeAction, setSavingTradeAction] = useState(false);
 
   // Cross-Asset Ledger & Trade Activity Filters
   const [ledgerSearch, setLedgerSearch] = useState("");
@@ -462,6 +478,22 @@ export default function StocksSection() {
     }
   };
 
+  const openAddStockModal = () => {
+    setEditingStock(null);
+    setFormSymbol("");
+    setFormExchange("NSE");
+    setFormCompanyName("");
+    setFormSector("Other");
+    setFormQuantity("");
+    setFormAvgBuyPrice("");
+    setFormTargetPrice("");
+    setFormStopLoss("");
+    setFormAccountId(accounts[0]?.id || "");
+    setFormTransactionDate(getLocalDateString(new Date(), "Asia/Kolkata"));
+    setFormNotes("");
+    setStockModalOpen(true);
+  };
+
   const openEditStockModal = (holding: StockHolding) => {
     setEditingStock(holding);
     setFormSymbol(holding.symbol);
@@ -473,17 +505,22 @@ export default function StocksSection() {
     setFormTargetPrice(holding.target_price ? String(holding.target_price) : "");
     setFormStopLoss(holding.stop_loss ? String(holding.stop_loss) : "");
     setFormAccountId(holding.account_id || "");
+    setFormTransactionDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setFormNotes(holding.notes || "");
     setStockModalOpen(true);
   };
 
   const handleSaveStock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingStock || !editingStock) return;
+    if (savingStock) return;
     const qty = Number(formQuantity);
     const avgPrice = Number(formAvgBuyPrice);
-    if (!Number.isFinite(qty) || qty < 0) {
-      showToast("Invalid Quantity", "Quantity cannot be negative.", "warning");
+    if (!editingStock && !formSymbol.trim()) {
+      showToast("Missing Symbol", "Please enter an NSE or BSE stock ticker symbol.", "warning");
+      return;
+    }
+    if (!Number.isFinite(qty) || (editingStock ? qty < 0 : qty <= 0)) {
+      showToast("Invalid Quantity", editingStock ? "Quantity cannot be negative." : "Quantity must be greater than 0.", "warning");
       return;
     }
     if (!Number.isFinite(avgPrice) || avgPrice < 0) {
@@ -507,18 +544,32 @@ export default function StocksSection() {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
-      const method = "PUT";
-      const payload = {
-        id: editingStock.id,
-        company_name: formCompanyName.trim() || editingStock.company_name,
-        sector: formSector.trim() || "Other",
-        quantity: qty,
-        avg_buy_price: avgPrice,
-        target_price: parsedTarget,
-        stop_loss: parsedStop,
-        account_id: formAccountId || null,
-        notes: formNotes.trim() || null,
-      };
+      const method = editingStock ? "PUT" : "POST";
+      const payload = editingStock
+        ? {
+            id: editingStock.id,
+            company_name: formCompanyName.trim() || editingStock.company_name,
+            sector: formSector.trim() || "Other",
+            quantity: qty,
+            avg_buy_price: avgPrice,
+            target_price: parsedTarget,
+            stop_loss: parsedStop,
+            account_id: formAccountId || null,
+            notes: formNotes.trim() || null,
+          }
+        : {
+            symbol: formSymbol.trim().toUpperCase(),
+            exchange: formExchange,
+            company_name: formCompanyName.trim() || formSymbol.trim().toUpperCase(),
+            sector: formSector.trim() || "Other",
+            quantity: qty,
+            avg_buy_price: avgPrice,
+            target_price: parsedTarget,
+            stop_loss: parsedStop,
+            account_id: formAccountId || null,
+            transaction_date: formTransactionDate || undefined,
+            notes: formNotes.trim() || null,
+          };
 
       const res = await fetch("/api/v1/stocks/holdings", {
         method,
@@ -531,8 +582,10 @@ export default function StocksSection() {
       }
 
       showToast(
-        "Stock Updated",
-        `Updated ${editingStock.symbol} holding details.`,
+        editingStock ? "Stock Updated" : "Stock Added",
+        editingStock
+          ? `Updated ${editingStock.symbol} holding details.`
+          : `Added ${formSymbol.trim().toUpperCase()} (${formExchange}) to your portfolio.`,
         "success"
       );
       setStockModalOpen(false);
@@ -951,6 +1004,24 @@ export default function StocksSection() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={openAddStockModal}
+              title="Add a new equity stock holding lot manually"
+            >
+              Add Stock
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={() => setTradeActionOpen(true)}
+              title="Record Buy, Sell, Dividend, Split, Bonus, Rights, Demerger or Buyback"
+            >
+              Record Trade / Action
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -2042,12 +2113,16 @@ export default function StocksSection() {
         </div>
       )}
 
-      {/* Edit Stock Holding Modal */}
+      {/* Add / Edit Stock Holding Modal */}
       <Modal
         isOpen={stockModalOpen}
         onClose={() => !savingStock && setStockModalOpen(false)}
-        title={editingStock ? `Edit ${editingStock.symbol} (${editingStock.exchange})` : "Edit Stock Holding"}
-        description="Update shares, average cost, price alerts, or research notes."
+        title={editingStock ? `Edit ${editingStock.symbol} (${editingStock.exchange})` : "Add Equity Stock Lot"}
+        description={
+          editingStock
+            ? "Update shares, average cost, price alerts, or research notes."
+            : "Record a BUY lot — if this stock already exists on the selected exchange, arthaX automatically computes weighted average buy price."
+        }
         size="lg"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -2055,7 +2130,7 @@ export default function StocksSection() {
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" form="stock-edit-form" disabled={savingStock}>
-              {savingStock ? "Saving..." : "Save Changes"}
+              {savingStock ? "Saving..." : editingStock ? "Save Changes" : "Add Stock Holding"}
             </Button>
           </div>
         }
@@ -2067,14 +2142,14 @@ export default function StocksSection() {
               placeholder="e.g. RELIANCE"
               value={formSymbol}
               onChange={(e) => setFormSymbol(e.target.value.toUpperCase())}
-              disabled
+              disabled={Boolean(editingStock)}
               required
             />
             <Select
               label="Exchange"
               value={formExchange}
               onChange={(e) => setFormExchange(e.target.value as "NSE" | "BSE")}
-              disabled
+              disabled={Boolean(editingStock)}
             >
               <option value="NSE">NSE</option>
               <option value="BSE">BSE</option>
@@ -2092,7 +2167,7 @@ export default function StocksSection() {
               label="Quantity (Shares) *"
               type="number"
               step="any"
-              min="0"
+              min={editingStock ? "0" : "0.0001"}
               placeholder="e.g. 25"
               value={formQuantity}
               onChange={(e) => setFormQuantity(e.target.value)}
@@ -2108,8 +2183,32 @@ export default function StocksSection() {
               onChange={(e) => setFormAvgBuyPrice(e.target.value)}
               required
             />
+            {!editingStock ? (
+              <Input
+                label="Trade Date"
+                type="date"
+                value={formTransactionDate}
+                onChange={(e) => setFormTransactionDate(e.target.value)}
+              />
+            ) : (
+              <Select
+                label="Demat Account"
+                value={formAccountId}
+                onChange={(e) => setFormAccountId(e.target.value)}
+              >
+                <option value="">Unlinked / External Demat</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+
+          {!editingStock && accounts.length > 0 && (
             <Select
-              label="Demat Account"
+              label="Demat / Investment Account"
               value={formAccountId}
               onChange={(e) => setFormAccountId(e.target.value)}
             >
@@ -2120,7 +2219,7 @@ export default function StocksSection() {
                 </option>
               ))}
             </Select>
-          </div>
+          )}
 
           <OptionalFormSection
             key={editingStock?.id ?? "closed-stock"}
@@ -2204,6 +2303,119 @@ export default function StocksSection() {
             from your equity portfolio? This removes the holding record and recalculates your Dashboard net worth.
           </p>
         )}
+      </Modal>
+
+      {/* Record Trade / Corporate Action Modal */}
+      <Modal
+        isOpen={tradeActionOpen}
+        onClose={() => !savingTradeAction && setTradeActionOpen(false)}
+        title="Record Trade or Corporate Action"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!taSymbol.trim()) {
+              showToast("Symbol Required", "Enter a stock symbol (e.g. RELIANCE).", "warning");
+              return;
+            }
+            setSavingTradeAction(true);
+            try {
+              const token = await getFreshAccessToken();
+              const res = await fetch("/api/v1/investments/transactions", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                  assetClass: "STOCK",
+                  symbolOrCode: taSymbol.trim().toUpperCase(),
+                  exchange: taExchange,
+                  type: taType,
+                  quantity: Number(taQty || 0),
+                  priceOrNav: Number(taPrice || 0),
+                  amount: taAmount.trim() ? Number(taAmount) : undefined,
+                  splitRatio: taSplitRatio.trim() ? Number(taSplitRatio) : undefined,
+                  charges: taCharges.trim() ? Number(taCharges) : undefined,
+                  transactionDate: taDate,
+                  notes: taNotes.trim() || undefined,
+                }),
+              });
+              const j = await readJsonSafe<{ success?: boolean }>(res);
+              if (!res.ok || !j?.success) {
+                showToast("Action Failed", extractApiErrorMessage(j, "Could not record transaction."), "error");
+                return;
+              }
+              showToast("Recorded", `${taType} logged for ${taSymbol.trim().toUpperCase()}.`, "success");
+              setTradeActionOpen(false);
+              setTaSymbol("");
+              setTaQty("");
+              setTaPrice("");
+              setTaAmount("");
+              setTaSplitRatio("");
+              setTaCharges("");
+              setTaNotes("");
+              if (user?.id) await invalidateAllFinancialCache(user.id);
+              await fetchData();
+              await loadCrossLedger();
+            } catch (err: unknown) {
+              showToast("Action Failed", err instanceof Error ? err.message : "Failed to save transaction.", "error");
+            } finally {
+              setSavingTradeAction(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              label="Stock Symbol *"
+              placeholder="e.g. TCS"
+              value={taSymbol}
+              onChange={(e) => setTaSymbol(e.target.value.toUpperCase())}
+              required
+            />
+            <Select
+              label="Exchange"
+              value={taExchange}
+              onChange={(e) => setTaExchange(e.target.value === "BSE" ? "BSE" : "NSE")}
+              options={[
+                { value: "NSE", label: "NSE" },
+                { value: "BSE", label: "BSE" },
+              ]}
+            />
+            <Select
+              label="Action Type"
+              value={taType}
+              onChange={(e) => setTaType(e.target.value)}
+              options={[
+                { value: "BUY", label: "BUY" },
+                { value: "SELL", label: "SELL" },
+                { value: "DIVIDEND", label: "DIVIDEND" },
+                { value: "SPLIT", label: "STOCK SPLIT" },
+                { value: "BONUS", label: "BONUS ISSUE" },
+                { value: "RIGHTS", label: "RIGHTS ISSUE" },
+                { value: "DEMERGER", label: "DEMERGER" },
+                { value: "BUYBACK", label: "BUYBACK" },
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <Input label="Quantity" type="number" min="0" step="0.0001" value={taQty} onChange={(e) => setTaQty(e.target.value)} />
+            <Input label="Price (₹)" type="number" min="0" step="0.01" value={taPrice} onChange={(e) => setTaPrice(e.target.value)} />
+            <Input label="Total Amount (₹)" type="number" min="0" step="0.01" placeholder="Auto" value={taAmount} onChange={(e) => setTaAmount(e.target.value)} />
+            <Input label="Date" type="date" value={taDate} onChange={(e) => setTaDate(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <Input label="Split Ratio (if Split, e.g. 5 for 1:5)" type="number" min="0" step="0.01" value={taSplitRatio} onChange={(e) => setTaSplitRatio(e.target.value)} />
+            <Input label="Brokerage / Charges (₹)" type="number" min="0" step="0.01" value={taCharges} onChange={(e) => setTaCharges(e.target.value)} />
+          </div>
+          <Input label="Notes" placeholder="Ex-date / Corporate action remark" value={taNotes} onChange={(e) => setTaNotes(e.target.value)} />
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border)]">
+            <Button variant="ghost" size="sm" type="button" onClick={() => setTradeActionOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" type="submit" loading={savingTradeAction}>Record Entry</Button>
+          </div>
+        </form>
       </Modal>
 
     </div>

@@ -37,8 +37,6 @@ export interface BankingIdentitySummary {
   dobMasked: string | null;
   hasPhone: boolean;
   phoneMasked: string | null;
-  hasAccountNumber?: boolean;
-  accountNumberMasked?: string | null;
 }
 
 export interface StoredBankPasswordItem {
@@ -78,8 +76,6 @@ interface SettingsProfileTabProps {
   setDobInput: (v: string) => void;
   phoneInput: string;
   setPhoneInput: (v: string) => void;
-  accountNumberInput: string;
-  setAccountNumberInput: (v: string) => void;
   storedBankPasswords: StoredBankPasswordItem[];
   handleDeleteCustomBankPassword: (bank: string, hintPattern?: string) => void;
   newBankName: string;
@@ -123,8 +119,6 @@ export function SettingsProfileTab({
   setDobInput,
   phoneInput,
   setPhoneInput,
-  accountNumberInput,
-  setAccountNumberInput,
   storedBankPasswords,
   handleDeleteCustomBankPassword,
   newBankName,
@@ -147,11 +141,10 @@ export function SettingsProfileTab({
     bankingIdentity &&
       (bankingIdentity.hasPan ||
         bankingIdentity.hasDob ||
-        bankingIdentity.hasPhone ||
-        bankingIdentity.hasAccountNumber)
+        bankingIdentity.hasPhone)
   );
   const hasAnyInput = Boolean(
-    panInput.trim() || dobInput.trim() || phoneInput.trim() || accountNumberInput.trim()
+    panInput.trim() || dobInput.trim() || phoneInput.trim()
   );
   const isPanValid = panInput.length === 10 ? /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panInput.trim()) : null;
 
@@ -292,7 +285,7 @@ export function SettingsProfileTab({
                 </h2>
               </div>
               <p className="text-xs text-[var(--app-fg-muted)] mt-0.5">
-                AES-256 encrypted identity details for tax reconciliation and e-statement decryption
+                AES-256 encrypted identity details for tax reconciliation and CAS statement decryption
               </p>
             </div>
           </div>
@@ -325,7 +318,7 @@ export function SettingsProfileTab({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {/* PAN Card Status */}
             <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
               <div className="flex items-center justify-between">
@@ -394,80 +387,29 @@ export function SettingsProfileTab({
                 <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono">10 digits</span>
               </div>
             </div>
-
-            {/* Account Number Status */}
-            <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
-              <div className="flex items-center justify-between">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="w-6 h-6 rounded-lg bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center">
-                    <Landmark size={13} />
-                  </div>
-                  <span className="text-[11px] font-medium text-[var(--app-fg-muted)]">Account Number</span>
-                </div>
-                {bankingIdentity?.hasAccountNumber ? (
-                  <Badge variant="emerald" size="sm">Encrypted</Badge>
-                ) : (
-                  <Badge variant="neutral" size="sm">Not Configured</Badge>
-                )}
-              </div>
-              <div className="flex items-baseline justify-between mt-1">
-                <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-[var(--app-fg)]">
-                  {bankingIdentity?.accountNumberMasked || "••••••••••••"}
-                </span>
-                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--app-fg-muted)] font-mono">
-                  <BankLogo name="Indian Bank" size={13} />
-                  <span>Indian Bank</span>
-                </span>
-              </div>
-            </div>
           </div>
         </div>
 
-        {/* Automated Bank Statement Decryption Showcase */}
+        {/* Automatic CAS Statement Decryption Showcase */}
         <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/40 space-y-3 relative">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)]">
               <Zap size={14} className="text-amber-700 dark:text-amber-400" />
-              <span>Automatic Statement Decryption</span>
+              <span>Automatic CAS Statement Decryption</span>
             </div>
             <span className="text-[11px] text-[var(--app-fg-muted)] font-mono">In-Memory Matching</span>
           </div>
 
           <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
-            ArthaX automatically compiles standard decryption passwords on-the-fly in memory when parsing PDF e-statements from supported banks and monthly investment CAS statements (NSDL/CDSL e-CAS, CAMS, KFintech). Saving your PAN below unlocks e-CAS PDFs automatically and filters out mismatched family PANs during Gmail sync.
+            Saving your PAN unlocks monthly investment CAS PDFs (NSDL/CDSL e-CAS, CAMS, KFintech) automatically and filters out mismatched family PANs during Gmail sync.
           </p>
 
-          {/* Supported Bank Badges */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2 pt-1">
-            {[
-              { id: "sbi", name: "SBI", formula: "PAN/Mobile + DOB" },
-              { id: "indian_bank", name: "Indian Bank", formula: "Account Number" },
-              { id: "hdfc", name: "HDFC", formula: "PAN / Cust ID" },
-              { id: "icici", name: "ICICI", formula: "Name + DOB" },
-              { id: "axis", name: "Axis", formula: "Name + Mobile" },
-              { id: "kotak", name: "Kotak", formula: "CRN or DOB" },
-              { id: "pnb", name: "PNB", formula: "Auto-Derived" },
-            ].map((b) => (
-              <div
-                key={b.id}
-                className="flex flex-col items-center p-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card)]/80 text-center gap-1.5 hover:border-[var(--app-border)] transition-colors"
-                title={`${b.name}: ${b.formula}`}
-              >
-                <div className="w-7 h-7 flex items-center justify-center">
-                  <BankLogo name={b.id} size={20} />
-                </div>
-                <span className="font-semibold text-[11px] text-[var(--app-fg)]">{b.name}</span>
-                <span className="text-[11px] font-mono text-[var(--app-fg-subtle)] truncate max-w-full">{b.formula}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Stored Bank Decryption Passwords */}
+          {/* Stored CAS Decryption Passwords */}
           <div className="pt-3 border-t border-[var(--app-border-subtle)] space-y-2.5">
             <div className="flex items-center justify-between text-xs font-semibold text-[var(--app-fg)]">
               <div className="flex flex-wrap items-center gap-2">
                 <KeyRound size={13} className="text-emerald-700 dark:text-emerald-400" />
-                <span>Saved Bank Statement Passwords</span>
+                <span>Saved CAS / Investment PDF Passwords</span>
               </div>
               <span className="text-[11px] font-mono text-[var(--app-fg-muted)]">
                 {storedBankPasswords.length} custom key(s)
@@ -479,8 +421,8 @@ export function SettingsProfileTab({
                 compact
                 headingLevel="h3"
                 icon={<KeyRound size={20} />}
-                title="No Custom Statement Passwords Saved"
-                description="Add custom encrypted bank or CAS PDF passwords below for automatic decryption."
+                title="No Custom CAS Passwords Saved"
+                description="Add encrypted CAS or broker PDF passwords below for automatic Gmail decryption."
               />
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
@@ -496,7 +438,6 @@ export function SettingsProfileTab({
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-[var(--app-fg)] truncate">
                           {sp.bank.replace(/_/g, " ")}
-                          {sp.hintPattern === "ACCOUNT_NUMBER" ? " (Account #)" : ""}
                         </div>
                         <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono flex items-center gap-1">
                           <Check size={10} /> Saved &amp; Encrypted
@@ -517,29 +458,19 @@ export function SettingsProfileTab({
               </div>
             )}
 
-            {/* Add Custom Bank Password Form */}
+            {/* Add Custom CAS Password Form */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
               <select
-                aria-label="Select bank or CAS provider"
+                aria-label="Select CAS provider"
                 value={newBankName}
                 onChange={(e) => setNewBankName(e.target.value)}
                 className="text-xs bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 cursor-pointer min-w-[140px]"
               >
-                <option value="INDIAN_BANK">Indian Bank</option>
-                <option value="SBI">State Bank of India (SBI)</option>
-                <option value="HDFC">HDFC Bank</option>
-                <option value="ICICI">ICICI Bank</option>
-                <option value="AXIS">Axis Bank</option>
-                <option value="KOTAK">Kotak Mahindra Bank</option>
-                <option value="PNB">Punjab National Bank</option>
-                <option value="CANARA">Canara Bank</option>
-                <option value="BOB">Bank of Baroda</option>
-                <option value="UNION">Union Bank of India</option>
                 <option value="NSDL_ECAS">NSDL e-CAS</option>
                 <option value="CDSL_ECAS">CDSL e-CAS</option>
                 <option value="CAMS_CAS">CAMS CAS</option>
                 <option value="KFINTECH_CAS">KFintech CAS</option>
-                <option value="OTHER">Other Bank / CAS</option>
+                <option value="OTHER">Other Investment PDF</option>
               </select>
 
               <div className="relative flex-1">
@@ -596,7 +527,6 @@ export function SettingsProfileTab({
                   setPanInput("");
                   setDobInput("");
                   setPhoneInput("");
-                  setAccountNumberInput("");
                 }}
                 className="min-h-10 px-2 text-[11px] text-[var(--app-fg-muted)] hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer rounded-lg fintech-focus"
               >
@@ -605,7 +535,7 @@ export function SettingsProfileTab({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
               <Input
                 label={
@@ -648,7 +578,7 @@ export function SettingsProfileTab({
                 max={getLocalDateString(new Date(), "Asia/Kolkata")}
                 onChange={(e) => setDobInput(e.target.value)}
                 className="font-mono text-xs"
-                helperText={bankingIdentity?.dobMasked ? `Saved: ${bankingIdentity.dobMasked}` : "Used for SBI & ICICI decryption"}
+                helperText={bankingIdentity?.dobMasked ? `Saved: ${bankingIdentity.dobMasked}` : "Used for CAS & tax decryption"}
               />
             </div>
 
@@ -675,34 +605,7 @@ export function SettingsProfileTab({
                 maxLength={10}
                 onChange={(e) => setPhoneInput(e.target.value.replace(/\D/g, ""))}
                 className="font-mono text-xs tracking-wider"
-                helperText="Primary mobile linked with bank"
-              />
-            </div>
-
-            <div>
-              <Input
-                label={
-                  <div className="flex items-center justify-between">
-                    <span>Account Number</span>
-                    {accountNumberInput.length >= 9 ? (
-                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono font-normal flex items-center gap-0.5">
-                        <Check size={11} /> Valid Digits
-                      </span>
-                    ) : accountNumberInput.length > 0 ? (
-                      <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono font-normal">
-                        {accountNumberInput.length} digits
-                      </span>
-                    ) : null}
-                  </div>
-                }
-                type="text"
-                leftIcon={<BankLogo name="Indian Bank" size={14} />}
-                placeholder={bankingIdentity?.accountNumberMasked ? `Saved: ${bankingIdentity.accountNumberMasked}` : "e.g. 11-16 digits"}
-                value={accountNumberInput}
-                maxLength={25}
-                onChange={(e) => setAccountNumberInput(e.target.value.replace(/[^0-9]/g, ""))}
-                className="font-mono text-xs tracking-wider"
-                helperText="Used for Indian Bank statement"
+                helperText="Primary registered mobile"
               />
             </div>
           </div>
@@ -724,7 +627,7 @@ export function SettingsProfileTab({
               loading={savingIdentity}
               disabled={
                 savingIdentity ||
-                (!panInput.trim() && !dobInput.trim() && !phoneInput.trim() && !accountNumberInput.trim())
+                (!panInput.trim() && !dobInput.trim() && !phoneInput.trim())
               }
               onClick={handleSaveBankingIdentity}
               icon={savingIdentity ? undefined : <Lock size={13} />}

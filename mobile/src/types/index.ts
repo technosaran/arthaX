@@ -276,16 +276,3 @@ export interface TaxHarvestingMetrics {
   confirmedHarvestingLoss?: number;
   harvestingCandidates: TaxHarvestingCandidate[];
 }
-
-export interface ReconciliationChecksumResult {
-  openingBalance: number;
-  closingBalance: number;
-  totalCredits: number;
-  totalDebits: number;
-  expectedClosing: number | null;
-  variance: number | null;
-  isBalanced: boolean;
-  source?: 'SERVER_STATEMENT' | 'UNAVAILABLE' | 'DEMO';
-  reconciliationStatus?: string;
-  reconciliationError?: string | null;
-}

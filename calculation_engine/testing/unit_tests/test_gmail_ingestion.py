@@ -5,20 +5,20 @@ URL-safe base64 decoding, password decryptor, and error handling.
 """
 
 
-from calculation_engine.bank_ingestion.gmail_service import (
+from calculation_engine.gmail_ingestion.gmail_service import (
     GmailStatementIngestor,
     detect_bank_from_metadata,
 )
 
 
-def test_build_query_default_and_after_date():
+def test_build_queries_default_and_after_date():
     ingestor = GmailStatementIngestor()
-    default_q = ingestor.build_query()
-    assert "from:sbi.co.in" in default_q
-    assert "has:attachment" in default_q
-
-    dated_q = ingestor.build_query(after_date="2026/11/01")
-    assert "after:2026/11/01" in dated_q
+    cas_q = ingestor.build_cas_query(after_date="2026/11/01")
+    alert_q = ingestor.build_alert_query(after_date="2026/11/01")
+    assert "after:2026/11/01" in cas_q
+    assert "after:2026/11/01" in alert_q
+    assert "camsonline.com" in cas_q
+    assert "alerts.sbi.co.in" in alert_q
 
 
 def test_detect_bank_from_headers_and_filename():
@@ -77,29 +77,6 @@ def test_extract_attachment_parts_from_multipart_mime():
     assert attachments[0]["mimeType"] == "application/pdf"
 
 
-def test_process_raw_csv_attachments():
-    ingestor = GmailStatementIngestor()
-    csv_content = (
-        "Date,Description,Debit,Credit,Balance\n"
-        "01/11/2026,Opening Balance,,,10000.00\n"
-        "05/11/2026,Salary Credit,,25000.00,35000.00\n"
-        "10/11/2026,Swiggy UPI,500.00,,34500.00\n"
-    ).encode("utf-8")
-
-    attachments = [
-        {
-            "filename": "generic_bank.csv",
-            "content_bytes": csv_content,
-        }
-    ]
-
-    results = ingestor.process_raw_attachments(attachments)
-    assert len(results) == 1
-    res = results[0]
-    assert res.success is True
-    assert len(res.transactions) >= 2
-
-
 def test_checkpoint_state_structure():
     ingestor = GmailStatementIngestor()
     chk = ingestor.compute_sync_checkpoint("hist_123456", 2)
@@ -111,16 +88,16 @@ def test_checkpoint_state_structure():
 
 def test_indian_bank_new_domain_discovery_and_detection():
     ingestor = GmailStatementIngestor()
-    default_q = ingestor.build_query()
-    assert "from:indianbank.bank.in" in default_q
-    assert "from:indianbank.co.in" in default_q
+    alert_q = ingestor.build_alert_query()
+    assert "from:indianbank.bank.in" in alert_q
+    assert "from:indianbank.co.in" in alert_q
     assert detect_bank_from_metadata("alerts@indianbank.bank.in", "Notification", "statement.pdf") == "INDIAN_BANK"
     assert detect_bank_from_metadata("noreply@bank.com", "Statement", "idib_dec26.pdf") == "INDIAN_BANK"
 
 
 def test_parse_sbi_debit_card_and_cdm_alert_emails():
-    from calculation_engine.bank_ingestion.gmail_service import parse_transaction_alert_email
-    from calculation_engine.bank_ingestion.pdf_decryptor import prioritize_passwords_by_hint
+    from calculation_engine.gmail_ingestion.gmail_service import parse_transaction_alert_email
+    from calculation_engine.investment_ingestion.pdf_decryptor import prioritize_passwords_by_hint
 
     sbi_pos_html = """
     <html><head><style>.x{color:red}</style></head><body>
@@ -207,71 +184,16 @@ def test_parse_sbi_debit_card_and_cdm_alert_emails():
     assert ranked[0] == "54321160982"
 
 
-def test_demat_sot_and_broker_funds_pdfs_rejected_never_create_bank_accounts():
-    """
-    Regression test for bogus 'BANK Account •••• 7346' creation from
-    Zerodha/CDSL demat SoT & funds PDFs (HXH648-1208160146717346-sot.pdf).
-    """
-    import pymupdf
-    from calculation_engine.bank_ingestion.base_adapter import is_demat_or_broker_document
-    from calculation_engine.bank_ingestion.generic_pdf_adapter import GenericPdfBankAdapter
-    from calculation_engine.bank_ingestion.indian_bank_adapter import IndianBankAdapter
-    from calculation_engine.bank_ingestion.gmail_service import is_non_statement_attachment
+def test_non_statement_attachment_filtering():
+    from calculation_engine.gmail_ingestion.gmail_service import is_non_statement_attachment
 
-    # Synthesize a Demat Statement of Transactions PDF resembling HXH648-1208160146717346-sot.pdf
-    doc_sot = pymupdf.open()
-    p1 = doc_sot.new_page()
-    for idx, ln in enumerate([
-        "Zerodha Broking Ltd - Monthly Demat Transaction with Holding Statement",
-        "Account Number: 1208160146717346   BO ID: 1208160146717346   DP ID: 12081601",
-        "Central Depository Services (India) Limited (CDSL)",
-        "Opening Balance: 0.00   Closing Balance: 0.00",
-        "22 Oct 2026 IPO 1208160146717346 25.00 Cr",
-        "26 Oct 2026 Irreversible Delivery Out Instruction / Early Pay-in 2026200 25.00 Dr",
-    ]):
-        p1.insert_text((40, 50 + idx * 18), ln, fontsize=9)
-    sot_bytes = doc_sot.tobytes()
-    doc_sot.close()
-
-    res_sot = GenericPdfBankAdapter().parse(sot_bytes, "HXH648-1208160146717346-sot.pdf")
-    assert res_sot.success is False
-    assert "NON_BANK_INVESTMENT_DOCUMENT" in res_sot.errors
-    assert res_sot.transactions == []
-
-    # Synthesize a broker funds PDF mentioning client bank 'INDIAN BANK'
-    doc_funds = pymupdf.open()
-    p2 = doc_funds.new_page()
-    for idx, ln in enumerate([
-        "ZERODHA BROKING LTD - Weekly Funds Statement (UCC: HXH648)",
-        "Registered Bank: INDIAN BANK Account: XXXXXXX333",
-        "Opening Balance: 13,182.30   Closing Balance: 0.01",
-        "01 Dec 2026 Pay-in 13,182.29 Dr",
-    ]):
-        p2.insert_text((40, 50 + idx * 18), ln, fontsize=9)
-    funds_bytes = doc_funds.tobytes()
-    doc_funds.close()
-
-    assert IndianBankAdapter().can_parse(funds_bytes, "HXH648-funds.pdf") is False
-    res_funds = IndianBankAdapter().parse(funds_bytes, "HXH648-funds.pdf")
-    assert res_funds.success is False
-    assert "NON_BANK_INVESTMENT_DOCUMENT" in res_funds.errors
-
-    # Genuine Indian Bank statement mentioning ZERODHA in a UPI narration must NOT be blocked
-    genuine_bank_text = (
-        "INDIAN BANK Statement for Account Number XXXXXXX333\n"
-        "IFSC: IDIB000A001 Branch: CHENNAI\n"
-        "05 Dec 2026 UPI/DR/123456789012/ZERODHA BROKING/HDFC 5000.00 20000.00\n"
-    )
-    assert is_demat_or_broker_document(genuine_bank_text, "Statement_for_Account_XXXXXXX333.pdf") is False
-
-    # Non-statement bank attachments (nominee additions, newsletters) must be skipped
     assert is_non_statement_attachment("00000091452236398_Nominee_Addition.pdf") is True
     assert is_non_statement_attachment("IndNavya_Newsletter_Oct2026.pdf") is True
     assert is_non_statement_attachment("Email_Statement_11122026.pdf") is False
 
 
 def test_parse_upi_app_and_extended_bank_alert_emails():
-    from calculation_engine.bank_ingestion.gmail_service import (
+    from calculation_engine.gmail_ingestion.gmail_service import (
         DEFAULT_GMAIL_ALERT_QUERY,
         parse_transaction_alert_email,
     )

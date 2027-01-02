@@ -23,7 +23,6 @@ flowchart TB
 
     subgraph PyAFCE["Authoritative Calculation & Ingestion Tier"]
         VercelPy["Vercel Serverless Python (/api/py/* -> api/index.py)"]
-        RenderPy["Render Docker FastAPI + Tesseract OCR<br/>(python_service/main.py + calculation_engine/)"]
     end
 
     subgraph DataPlane["Persistence & Distributed State"]
@@ -34,12 +33,10 @@ flowchart TB
     Web --> Proxy --> ApiRouter
     Mobile --> ApiRouter
     Telegram --> ApiRouter
-    ApiRouter -->|"Delegation JWT (Single-Use JTI)"| RenderPy
-    ApiRouter -.->|"Serverless Fallback (No OCR)"| VercelPy
+    ApiRouter -->|"Delegation JWT (Single-Use JTI)"| VercelPy
     ApiRouter --> SupaDB
     ApiRouter --> Redis
     Outbox --> SupaDB
-    Outbox --> RenderPy
 ```
 
 ---
@@ -52,7 +49,7 @@ flowchart TB
 - **API Contract (`scripts/generateOpenApiSpec.mjs`, `scripts/openapi.arthax.json`):** Automated OpenAPI 3.1.0 scanner inspects all `src/app/api/**/route.ts` files (`94` route files / `94` paths / `201` operations / `0` empty routes) and emits standard `ApiSuccessEnvelope` / `ApiErrorEnvelope` and security scheme definitions (`bearerAuth`, `cookieAuth`, `cronSecret`, `adminKey`, `telegramWebhookSecret`).
 
 ### 2.2 Python Financial Calculation & Ingestion Engine (`api/index.py`, `calculation_engine/**`)
-- **Dual Deployment:** `api/index.py` runs natively on Vercel Serverless (`maxDuration: 60` in `vercel.json`) for fast deterministic math and text-PDF/CSV parsing, while `Dockerfile` / `render.yaml` deploys the identical FastAPI app on Render (`singapore`) with `tesseract-ocr` + `tesseract-ocr-eng` for scanned PDF OCR.
+- **Deployment:** `api/index.py` runs natively on Vercel Serverless (`maxDuration: 60` in `vercel.json`) for deterministic math and text-PDF/CSV parsing; there is no external Python service and no Tesseract OCR binary (scanned PDFs use the Gemini fallback or fail cleanly). Local dev runs the same app via `python_service/main.py`.
 - **Trust Boundary:** Next.js mints short-lived HMAC-SHA256 delegation JWTs with mandatory `jti` claims; `calculation_engine/api/auth.py` enforces fail-closed Redis `jti` replay protection in production, and `calculation_engine/api/rate_limit.py` enforces fail-closed Redis sliding-window throttling.
 - **TypeScript Parity Fallback:** `src/app/api/v1/calculations/[...path]/route.ts` enforces a `2500ms` timeout and falls back cleanly to integer-paise TypeScript engines (`src/lib/engine/embeddedEngine.ts`) tagged `_engine: "ts_embedded_fallback"`. Statement parsers fail closed (`503`) rather than inventing fallback parses.
 

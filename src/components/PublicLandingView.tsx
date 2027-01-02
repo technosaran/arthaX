@@ -134,9 +134,9 @@ export default function PublicLandingView() {
               <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                 <FileText size={22} />
               </div>
-              <h3 className="text-base font-bold">Email Statement Auto-Parser</h3>
+              <h3 className="text-base font-bold">Email Sync & CAS Auto-Parser</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                Automatically discover and parse bank e-statements, broker contract notes, and mutual fund CAS statements directly from Gmail.
+                Automatically capture bank alert emails and parse mutual fund CAS statements and broker contract notes directly from Gmail.
               </p>
             </Card>
 
@@ -156,7 +156,7 @@ export default function PublicLandingView() {
               </div>
               <h3 className="text-base font-bold">No Ads or Data Selling</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                We never display ads or sell your financial data. Data is processed only by core infrastructure and user-connected integrations (Supabase, Vercel, Render, Sentry, and optional Google or broker APIs).
+                We never display ads or sell your financial data. Data is processed only by core infrastructure and user-connected integrations (Supabase, Vercel, Sentry, and optional Google or broker APIs).
               </p>
             </Card>
           </div>
